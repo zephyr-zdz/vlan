@@ -8,9 +8,11 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +23,15 @@ import (
 const (
 	magic     = "VLN1"
 	headerLen = len(magic) + 32
-	keyLabel  = "vlan v1 control"
+
+	// Relayed tunnel packets have their own framing; see SealTunnel.
+	magicRelay      = "VLNT"
+	magicRelayed    = "VLNF"
+	macLen          = 16
+	tunnelHeaderLen = len(magicRelay) + 32 + 32 + macLen
+
+	controlLabel = "vlan v1 control"
+	tunnelLabel  = "vlan v1 tunnel relay"
 
 	// MaxPacket is the receive buffer size, large enough for any UDP datagram.
 	MaxPacket = 65535
@@ -131,6 +141,9 @@ func newIdentity(private *ecdh.PrivateKey) *Identity {
 // Public returns the public key.
 func (id *Identity) Public() Key { return id.public }
 
+// PrivateBytes returns the private key, for use as the WireGuard key.
+func (id *Identity) PrivateBytes() []byte { return id.private.Bytes() }
+
 // EncodePrivate returns the private key in base64, for storage in a key file.
 func (id *Identity) EncodePrivate() string {
 	return base64.StdEncoding.EncodeToString(id.private.Bytes())
@@ -141,6 +154,8 @@ func (id *Identity) EncodePrivate() string {
 type Channel struct {
 	self, peer Key
 	send, recv cipher.AEAD
+	// Keys that authenticate relayed tunnel packets.
+	macSend, macRecv []byte
 }
 
 // Channel derives the channel to peer.
@@ -153,20 +168,28 @@ func (id *Identity) Channel(peer Key) (*Channel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unusable public key %s: %w", peer, err)
 	}
-	send, err := newAEAD(secret, id.public, peer)
-	if err != nil {
+	c := &Channel{self: id.public, peer: peer}
+	if c.send, err = newAEAD(secret, id.public, peer); err != nil {
 		return nil, err
 	}
-	recv, err := newAEAD(secret, peer, id.public)
-	if err != nil {
+	if c.recv, err = newAEAD(secret, peer, id.public); err != nil {
 		return nil, err
 	}
-	return &Channel{self: id.public, peer: peer, send: send, recv: recv}, nil
+	if c.macSend, err = deriveKey(secret, tunnelLabel, id.public, peer); err != nil {
+		return nil, err
+	}
+	if c.macRecv, err = deriveKey(secret, tunnelLabel, peer, id.public); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func deriveKey(secret []byte, label string, from, to Key) ([]byte, error) {
+	return hkdf.Key(sha256.New, secret, nil, label+string(from[:])+string(to[:]), 32)
 }
 
 func newAEAD(secret []byte, from, to Key) (cipher.AEAD, error) {
-	info := keyLabel + string(from[:]) + string(to[:])
-	key, err := hkdf.Key(sha256.New, secret, nil, info, 32)
+	key, err := deriveKey(secret, controlLabel, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -220,6 +243,99 @@ func Sender(packet []byte) (Key, bool) {
 	}
 	copy(key[:], packet[len(magic):])
 	return key, true
+}
+
+// IsTunnel reports whether a packet looks like a WireGuard message.
+func IsTunnel(packet []byte) bool {
+	return len(packet) >= 32 && packet[0] >= 1 && packet[0] <= 4 &&
+		packet[1] == 0 && packet[2] == 0 && packet[3] == 0
+}
+
+// SealTunnel frames a WireGuard message for a relay (TypeRelay, where other is
+// the destination) or for the destination (TypeRelayed, where other is the
+// origin):
+//
+//	magic (4) | sender key (32) | other key (32) | MAC (16) | message
+//
+// The message is encrypted already, so the frame only authenticates the hop. It
+// uses a MAC and not the AEAD because the random nonces of that would wear out
+// under bulk traffic.
+func (c *Channel) SealTunnel(t Type, other Key, message []byte) []byte {
+	magic := magicRelay
+	if t == TypeRelayed {
+		magic = magicRelayed
+	}
+	frame := make([]byte, 0, tunnelHeaderLen+len(message))
+	frame = append(frame, magic...)
+	frame = append(frame, c.self[:]...)
+	frame = append(frame, other[:]...)
+	mac := tunnelMAC(c.macSend, frame, message)
+	frame = append(frame, mac...)
+	return append(frame, message...)
+}
+
+// OpenTunnel authenticates a frame made by SealTunnel on the peer's side.
+func (c *Channel) OpenTunnel(frame []byte) (t Type, other Key, message []byte, ok bool) {
+	sender, ok := TunnelSender(frame)
+	if !ok || sender != c.peer {
+		return 0, other, nil, false
+	}
+	const macStart = tunnelHeaderLen - macLen
+	message = frame[tunnelHeaderLen:]
+	if !hmac.Equal(frame[macStart:tunnelHeaderLen], tunnelMAC(c.macRecv, frame[:macStart], message)) {
+		return 0, other, nil, false
+	}
+	copy(other[:], frame[macStart-len(other):])
+	t = TypeRelay
+	if string(frame[:len(magicRelayed)]) == magicRelayed {
+		t = TypeRelayed
+	}
+	return t, other, message, IsTunnel(message)
+}
+
+func tunnelMAC(key, header, message []byte) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write(header)
+	h.Write(message)
+	return h.Sum(nil)[:macLen]
+}
+
+// TunnelSender returns the claimed, not yet authenticated, sender of a frame
+// made by SealTunnel. It reports false for any other packet.
+func TunnelSender(frame []byte) (Key, bool) {
+	var key Key
+	if len(frame) < tunnelHeaderLen {
+		return key, false
+	}
+	if m := string(frame[:len(magicRelay)]); m != magicRelay && m != magicRelayed {
+		return key, false
+	}
+	copy(key[:], frame[len(magicRelay):])
+	return key, true
+}
+
+// CheckNetwork accepts only private IPv4 prefixes. Nodes install a route for the
+// prefix that the server names, so this keeps a server from capturing their
+// internet traffic.
+func CheckNetwork(network netip.Prefix) error {
+	if !network.IsValid() || network != network.Masked() || network.Bits() > 30 {
+		return fmt.Errorf("network %q must be a prefix such as 10.77.0.0/24", network)
+	}
+	for _, private := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"} {
+		p := netip.MustParsePrefix(private)
+		if p.Contains(network.Addr()) && network.Bits() >= p.Bits() {
+			return nil
+		}
+	}
+	return fmt.Errorf("network %v is not a private IPv4 range", network)
+}
+
+// Broadcast returns the last address of an IPv4 prefix.
+func Broadcast(network netip.Prefix) netip.Addr {
+	a := network.Addr().As4()
+	host := ^uint32(0) >> network.Bits()
+	binary.BigEndian.PutUint32(a[:], binary.BigEndian.Uint32(a[:])|host)
+	return netip.AddrFrom4(a)
 }
 
 // RelayBody builds the body of a TypeRelay or TypeRelayed packet.

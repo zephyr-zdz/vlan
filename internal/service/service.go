@@ -1,0 +1,151 @@
+// Package service installs the node or the server as a background service that
+// starts with the machine: systemd on Linux, launchd on macOS and a Windows service
+// on Windows.
+//
+// The service runs with high privileges, so the program, its configuration and its
+// key are copied to places that only administrators can write to.
+package service
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// Role is what the service runs.
+type Role string
+
+const (
+	Node   Role = "node"
+	Server Role = "server"
+)
+
+// Options describes an installation.
+type Options struct {
+	Role   Role
+	Config string // validated configuration file to copy, together with its key
+	// User may read the status of the node: a user ID, or a SID on Windows.
+	User string
+}
+
+// convert adapts a configuration file for its new place. The key is renamed to key
+// beside it, and the control socket is the given one, or the default if empty. It
+// returns the new configuration and the path of the present key.
+func convert(path, key, socket string) (config []byte, keyPath string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	fields := map[string]any{}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fields); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", path, err)
+	}
+	keyPath, _ = fields["private_key_file"].(string)
+	if keyPath == "" {
+		return nil, "", fmt.Errorf("%s: private_key_file is missing", path)
+	}
+	if !filepath.IsAbs(keyPath) {
+		keyPath = filepath.Join(filepath.Dir(path), keyPath)
+	}
+	fields["private_key_file"] = key
+	delete(fields, "control_socket")
+	if socket != "" {
+		fields["control_socket"] = socket
+	}
+	config, err = json.MarshalIndent(fields, "", "  ")
+	return append(config, '\n'), keyPath, err
+}
+
+// copyConfig installs a configuration and its key in dir. It keeps the previous
+// configuration as a backup and never replaces a different key.
+func copyConfig(o Options, dir, socket string) error {
+	key := string(o.Role) + ".key"
+	config, keyPath, err := convert(o.Config, key, socket)
+	if err != nil {
+		return err
+	}
+	secret, err := os.ReadFile(keyPath)
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(dir, key)
+	switch old, err := os.ReadFile(target); {
+	case errors.Is(err, os.ErrNotExist):
+		if err := writeFile(target, secret, 0o600); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case !bytes.Equal(bytes.TrimSpace(old), bytes.TrimSpace(secret)):
+		return fmt.Errorf("%s holds a different key; move it away first if it is no longer needed", target)
+	}
+	target = filepath.Join(dir, string(o.Role)+".json")
+	if old, err := os.ReadFile(target); err == nil && !bytes.Equal(old, config) {
+		if err := writeFile(target+".bak", old, 0o600); err != nil {
+			return err
+		}
+	}
+	return writeFile(target, config, 0o600)
+}
+
+// copyProgram installs a file from the directory of the running program.
+func copyProgram(name, target string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return err
+	}
+	if name != "" {
+		self = filepath.Join(filepath.Dir(self), name)
+	}
+	if same, err := sameFile(self, target); same || err != nil {
+		return err // the installed program installs itself again
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		return err
+	}
+	return writeFile(target, data, 0o755)
+}
+
+func sameFile(a, b string) (bool, error) {
+	infoA, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	infoB, err := os.Stat(b)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && os.SameFile(infoA, infoB), err
+}
+
+// writeFile replaces a file in one step, so that a running program or a reader
+// never sees half of it.
+func writeFile(path string, data []byte, mode os.FileMode) error {
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".new-*") // mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temporary.Name())
+	_, err = temporary.Write(data)
+	if err := errors.Join(err, temporary.Close()); err != nil {
+		return err
+	}
+	if err := os.Chmod(temporary.Name(), mode); err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), path)
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}

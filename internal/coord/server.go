@@ -69,8 +69,8 @@ type Server struct {
 // New validates the membership list and returns a server.
 func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 	network := config.Network
-	if !network.IsValid() || network != network.Masked() {
-		return nil, fmt.Errorf("network %q must be a prefix such as 10.77.0.0/24", network)
+	if err := wire.CheckNetwork(network); err != nil {
+		return nil, err
 	}
 	s := &Server{network: network, relay: config.Relay, members: map[wire.Key]*member{}, log: log}
 	names, ips := map[string]bool{}, map[netip.Addr]bool{}
@@ -80,7 +80,7 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 			return nil, fmt.Errorf("node name %q must have 1 to 63 bytes", n.Name)
 		case names[n.Name]:
 			return nil, fmt.Errorf("duplicate node name %q", n.Name)
-		case !network.Contains(n.IP) || n.IP == network.Addr():
+		case !network.Contains(n.IP) || n.IP == network.Addr() || n.IP == wire.Broadcast(network):
 			return nil, fmt.Errorf("node %q: IP %v is not a host address in %v", n.Name, n.IP, network)
 		case ips[n.IP]:
 			return nil, fmt.Errorf("node %q: duplicate IP %v", n.Name, n.IP)
@@ -123,6 +123,12 @@ func (s *Server) Serve(ctx context.Context, conn Conn) error {
 }
 
 func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
+	if key, ok := wire.TunnelSender(packet); ok {
+		if from := s.members[key]; from != nil && s.relay {
+			s.relayTunnel(conn, from, packet)
+		}
+		return
+	}
 	key, ok := wire.Sender(packet)
 	if !ok {
 		return
@@ -151,6 +157,14 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 		if ok && sealed && origin == from.PublicKey && to != nil && to != from && to.online() {
 			s.write(conn, to.addr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
 		}
+	}
+}
+
+func (s *Server) relayTunnel(conn Conn, from *member, frame []byte) {
+	typ, key, message, ok := from.channel.OpenTunnel(frame)
+	to := s.members[key]
+	if ok && typ == wire.TypeRelay && to != nil && to != from && to.online() {
+		s.write(conn, to.addr, to.channel.SealTunnel(wire.TypeRelayed, from.PublicKey, message))
 	}
 }
 

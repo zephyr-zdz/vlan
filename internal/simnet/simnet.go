@@ -27,6 +27,7 @@ type Network struct {
 	hosts   map[netip.Addr]*Host
 	drop    func(from, to netip.AddrPort) bool
 	latency func(from, to netip.Addr) time.Duration
+	tap     func(data []byte)
 }
 
 // Host is a UDP socket with its own public IP address.
@@ -73,6 +74,13 @@ func (n *Network) SetDrop(drop func(from, to netip.AddrPort) bool) {
 	n.drop = drop
 }
 
+// SetTap sees the content of every datagram that is sent.
+func (n *Network) SetTap(tap func(data []byte)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.tap = tap
+}
+
 // SetLatency sets the one-way delay between public addresses.
 func (n *Network) SetLatency(latency func(from, to netip.Addr) time.Duration) {
 	n.mu.Lock()
@@ -107,6 +115,9 @@ func (h *Host) WriteToUDPAddrPort(data []byte, to netip.AddrPort) (int, error) {
 	port := h.mapPort(to)
 	h.allowed[port][to] = true
 	from := netip.AddrPortFrom(h.ip, port)
+	if n.tap != nil {
+		n.tap(data)
+	}
 	if n.drop != nil && n.drop(from, to) {
 		return len(data), nil
 	}

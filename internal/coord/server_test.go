@@ -140,8 +140,20 @@ func TestIntroducesPeersAndRelays(t *testing.T) {
 		t.Fatalf("got %v %v %q %v", typ, from, inner, err)
 	}
 
+	message := append([]byte{4}, make([]byte, 40)...)
+	conn.sent = nil
+	s.handle(&conn, addrA, a.SealTunnel(wire.TypeRelay, keyB, message))
+	if len(conn.sent) != 1 || conn.sent[0].to != addrB {
+		t.Fatalf("relayed %d tunnel packets", len(conn.sent))
+	}
+	typ, from, inner, ok = b.OpenTunnel(conn.sent[0].packet)
+	if !ok || typ != wire.TypeRelayed || from != peer.Key || !bytes.Equal(inner, message) {
+		t.Fatalf("got %v %v %x %v", typ, from, inner, ok)
+	}
+
 	conn.sent = nil
 	s.relay = false
+	s.handle(&conn, addrA, a.SealTunnel(wire.TypeRelay, keyB, message))
 	s.handle(&conn, addrA, a.Seal(wire.TypeRelay, wire.RelayBody(keyB, fromA)))
 	if len(conn.sent) != 0 {
 		t.Fatal("relayed although relaying is off")
@@ -156,6 +168,7 @@ func TestNewRejectsBadMembership(t *testing.T) {
 		"duplicate ip":   {{"a", k1, ip("10.77.0.2")}, {"b", k2, ip("10.77.0.2")}},
 		"duplicate key":  {{"a", k1, ip("10.77.0.2")}, {"b", k1, ip("10.77.0.3")}},
 		"outside":        {{"a", k1, ip("10.78.0.2")}},
+		"broadcast ip":   {{"a", k1, ip("10.77.0.255")}},
 		"missing ip":     {{"a", k1, netip.Addr{}}},
 		"server key":     {{"a", id.Public(), ip("10.77.0.2")}},
 		"zero key":       {{"a", wire.Key{}, ip("10.77.0.2")}},

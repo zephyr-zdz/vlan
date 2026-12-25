@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/node"
@@ -18,8 +19,36 @@ import (
 
 const statusPath = "/v1/status"
 
-// DefaultSocket returns the per-user socket path.
-func DefaultSocket() (string, error) {
+// SystemSocket returns the socket of a node that runs as a service or as root.
+func SystemSocket() (string, error) {
+	if runtime.GOOS != "windows" {
+		return "/var/run/vlan/control.sock", nil
+	}
+	dir := os.Getenv("ProgramFiles")
+	if dir == "" {
+		return "", errors.New("the environment variable ProgramFiles is not set")
+	}
+	return filepath.Join(dir, "vlan", "run", "control.sock"), nil
+}
+
+// ListenSocket returns the default socket for a node to listen on. The Windows
+// service names its socket explicitly.
+func ListenSocket() (string, error) {
+	if os.Geteuid() == 0 { // never on Windows
+		return SystemSocket()
+	}
+	return userSocket()
+}
+
+// ClientSocket returns the default socket for finding a running node.
+func ClientSocket() (string, error) {
+	if socket, err := SystemSocket(); err == nil && isSocket(socket) {
+		return socket, nil
+	}
+	return userSocket()
+}
+
+func userSocket() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
@@ -28,9 +57,18 @@ func DefaultSocket() (string, error) {
 }
 
 // Listen creates the control socket. It replaces the socket of a node that did
-// not shut down cleanly but refuses to take over from a running one.
-func Listen(socket string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+// not shut down cleanly but refuses to take over from a running one. A node that
+// runs as root gives access to the user with the ID owner, unless that is negative.
+func Listen(socket string, owner int) (net.Listener, error) {
+	mode := os.FileMode(0o700)
+	system, err := SystemSocket()
+	if err != nil {
+		return nil, err
+	}
+	if socket == system {
+		mode = 0o755 // the socket itself is protected
+	}
+	if err := os.MkdirAll(filepath.Dir(socket), mode); err != nil {
 		return nil, err
 	}
 	if _, err := os.Lstat(socket); err == nil {
@@ -50,19 +88,26 @@ func Listen(socket string) (net.Listener, error) {
 		listener.Close()
 		return nil, err
 	}
+	if owner >= 0 && socket == system {
+		if err := os.Lchown(socket, owner, -1); err != nil {
+			listener.Close()
+			return nil, err
+		}
+	}
 	return listener, nil
 }
 
 func removeSocket(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	// Windows reports sockets as irregular files on some versions.
-	if info.Mode()&(os.ModeSocket|os.ModeIrregular) == 0 {
+	if !isSocket(path) {
 		return fmt.Errorf("%s exists and is not a socket", path)
 	}
 	return os.Remove(path)
+}
+
+func isSocket(path string) bool {
+	info, err := os.Lstat(path)
+	// Windows reports sockets as irregular files on some versions.
+	return err == nil && info.Mode()&(os.ModeSocket|os.ModeIrregular) != 0
 }
 
 // Serve answers requests until ctx is cancelled. It closes listener.
@@ -95,7 +140,7 @@ func Status(ctx context.Context, socket string) (node.Status, error) {
 	}
 	resp, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Do(req)
 	if err != nil {
-		return status, fmt.Errorf("no running node at %s: %w", socket, err)
+		return status, fmt.Errorf("cannot reach a running node at %s: %w", socket, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

@@ -1,0 +1,218 @@
+//go:build !windows
+
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type fixture struct {
+	*system
+	t     *testing.T
+	calls []string
+	fail  map[string]int // failures left per command
+}
+
+func newFixture(t *testing.T, goos string) *fixture {
+	f := &fixture{t: t, fail: map[string]int{}}
+	f.system = &system{goos: goos, root: t.TempDir(), run: func(command string, args ...string) error {
+		call := command + " " + strings.Join(args, " ")
+		f.calls = append(f.calls, call)
+		if f.fail[call] > 0 {
+			f.fail[call]--
+			return errors.New("failed")
+		}
+		return nil
+	}}
+	return f
+}
+
+func (f *fixture) read(path string) string {
+	f.t.Helper()
+	data, err := os.ReadFile(f.path(path))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(data)
+}
+
+// source writes a configuration and a key to install.
+func source(t *testing.T, role Role, secret string) Options {
+	dir := t.TempDir()
+	config := `{"private_key_file": "my.key", "control_socket": "/tmp/x", "listen": ":1", "big": 12345678901234567890}`
+	for name, data := range map[string]string{"my.key": secret, "my.json": config} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return Options{Role: role, Config: filepath.Join(dir, "my.json"), User: "501"}
+}
+
+func TestInstall(t *testing.T) {
+	for _, test := range []struct {
+		goos       string
+		role       Role
+		program    string
+		dir        string
+		definition string
+		wants      []string
+		lastCall   string
+	}{
+		{"linux", Node, "/usr/local/bin/vlan", "/etc/vlan", "/etc/systemd/system/vlan.service",
+			[]string{"node -config /etc/vlan/node.json -socket-user 501\n"}, "systemctl restart vlan.service"},
+		{"linux", Server, "/usr/local/bin/vlan", "/etc/vlan", "/etc/systemd/system/vlan-server.service",
+			[]string{"DynamicUser=yes", "LoadCredential=server.key:/etc/vlan/server.key"}, "systemctl restart vlan-server.service"},
+		{"darwin", Node, darwinDir + "/vlan", darwinDir, "/Library/LaunchDaemons/" + launchdLabel + ".plist",
+			[]string{"<string>" + darwinDir + "/node.json</string>", "<string>501</string>"},
+			"/bin/launchctl bootstrap system /Library/LaunchDaemons/" + launchdLabel + ".plist"},
+	} {
+		t.Run(test.goos+"-"+string(test.role), func(t *testing.T) {
+			f := newFixture(t, test.goos)
+			o := source(t, test.role, "secret\n")
+			if err := f.install(o); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range test.wants {
+				if got := f.read(test.definition); !strings.Contains(got, want) {
+					t.Errorf("the definition lacks %q:\n%s", want, got)
+				}
+			}
+			if got := f.calls[len(f.calls)-1]; got != test.lastCall {
+				t.Errorf("last call is %q", got)
+			}
+			config := test.dir + "/" + string(test.role) + ".json"
+			key := test.dir + "/" + string(test.role) + ".key"
+			for path, mode := range map[string]os.FileMode{test.program: 0o755, config: 0o600, key: 0o600, test.definition: 0o644} {
+				info, err := os.Stat(f.path(path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm() != mode {
+					t.Errorf("%s has mode %v", path, info.Mode())
+				}
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(f.read(config)), &fields); err != nil {
+				t.Fatal(err)
+			}
+			if string(fields["private_key_file"]) != `"`+string(test.role)+`.key"` || string(fields["big"]) != "12345678901234567890" || fields["control_socket"] != nil {
+				t.Errorf("configuration: %s", f.read(config))
+			}
+
+			// Installing again with a changed configuration keeps the old one.
+			before := f.read(config)
+			changed, _ := os.ReadFile(o.Config)
+			if err := os.WriteFile(o.Config, []byte(strings.Replace(string(changed), ":1", ":2", 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.install(o); err != nil {
+				t.Fatal(err)
+			}
+			if f.read(config+".bak") != before || !strings.Contains(f.read(config), ":2") {
+				t.Error("the update did not keep a backup")
+			}
+
+			// A different key would change the identity of the machine.
+			calls := len(f.calls)
+			if err := f.install(source(t, test.role, "other")); err == nil {
+				t.Error("replaced a different key")
+			}
+			if f.read(key) != "secret\n" || len(f.calls) != calls {
+				t.Error("a refused installation changed something")
+			}
+
+			if err := f.uninstall(test.role); err != nil {
+				t.Fatal(err)
+			}
+			if exists(f.path(test.definition)) || exists(f.path(test.program)) || !exists(f.path(key)) || !exists(f.path(config)) {
+				t.Error("uninstalling has to remove the service and keep configuration and key")
+			}
+			if err := f.uninstall(test.role); err == nil {
+				t.Error("uninstalled twice")
+			}
+		})
+	}
+}
+
+func TestProgramIsSharedOnLinux(t *testing.T) {
+	f := newFixture(t, "linux")
+	for _, role := range []Role{Node, Server} {
+		if err := f.install(source(t, role, "secret")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.uninstall(Node); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(f.path(f.program())) {
+		t.Error("removed the program that the server still needs")
+	}
+}
+
+func TestDarwin(t *testing.T) {
+	f := newFixture(t, "darwin")
+	if err := f.install(source(t, Server, "secret")); err == nil {
+		t.Error("installed a server on macOS")
+	}
+	o := source(t, Node, "secret")
+	if err := f.install(o); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(f.path(linkPath)); err != nil || target != f.program() {
+		t.Errorf("link: %q, %v", target, err)
+	}
+	// An update stops the old instance and waits for it.
+	f.calls = nil
+	bootstrap := "/bin/launchctl bootstrap system " + f.definition(Node)
+	f.fail[bootstrap] = 3
+	if err := f.install(o); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls[0] != "/bin/launchctl bootout system/"+launchdLabel || len(f.calls) != 6 {
+		t.Errorf("calls: %q", f.calls)
+	}
+	if err := f.uninstall(Node); err != nil {
+		t.Fatal(err)
+	}
+	if exists(f.path(linkPath)) {
+		t.Error("the link remains")
+	}
+
+	// A file of someone else at the place of the link stays.
+	if err := os.WriteFile(f.path(linkPath), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(f.install(o), f.uninstall(Node)); err != nil {
+		t.Fatal(err)
+	}
+	if f.read(linkPath) != "mine" {
+		t.Error("replaced a foreign file")
+	}
+	if slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, "systemctl") }) {
+		t.Error("used systemctl on macOS")
+	}
+}
+
+// TestWriteDefinitions writes the definitions for checking them with the tools of
+// the systems.
+func TestWriteDefinitions(t *testing.T) {
+	dir := os.Getenv("VLAN_DEFINITIONS")
+	if dir == "" {
+		t.Skip("VLAN_DEFINITIONS is not set")
+	}
+	for name, text := range map[string]string{
+		"vlan.service":        unit(Options{Role: Node, User: "1000"}),
+		"vlan-server.service": unit(Options{Role: Server}),
+		"vlan.plist":          plist(Options{Role: Node, User: "501"}),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

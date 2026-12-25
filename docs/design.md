@@ -1,6 +1,23 @@
 # Design
 
-Status: draft. Milestone M1 is implemented; everything marked M2 or later is a plan.
+Status: draft. M1 and the code of M2 are implemented. The services of M4
+are implemented too. Everything else marked M3 or later is a plan. Tested on real machines so far (2026-12-26): macOS 27 (arm64) and Ubuntu
+26.04 (amd64) on one LAN, with a server on a VPS. Ping, full-size packets and TCP
+work in both directions, at about the speed of the Wi-Fi underneath (230 to 300
+Mbit/s). Broadcast and multicast work from Linux to macOS. In the other direction
+the packets reached the Linux interface, but its firewall dropped them. Not tested
+on real networks: Windows, relaying and `capture_broadcast`.
+
+NAT traversal worked between an iPhone hotspot and the home LAN. One side used IPv6
+and the other IPv4 through a NAT that rewrote the port. 40 pings had no loss and the
+same latency as Tailscale on the same link (68 ms on average). Short TCP transfers
+reached 6 to 15 Mbit/s, against 9 to 16 for Tailscale. That is too few and too noisy
+a sample to tell whether there is a real difference.
+
+The services were installed on both machines and the VPS. Both nodes started while
+the server was down, kept trying for more than three minutes, and connected by
+themselves within a second of each other once it was up. Restarting after a crash or
+a reboot has not been tried yet.
 
 ## 1. Goal
 
@@ -24,22 +41,22 @@ exit nodes, subnet routing and any interoperation with ZeroTier.
 | Topic | Choice | Reason |
 | --- | --- | --- |
 | Language | Go | One static binary per platform, simple cross-compilation, and `wireguard-go` is a Go library. |
-| Overlay layer | L3 (IP), not L2 (Ethernet) | macOS has no native TAP device and Wintun on Windows is L3 only. L3 covers SSH, RDP, SMB, HTTP and so on. The cost is no broadcast or LAN discovery; see section 11. |
+| Overlay layer | L3 (IP), not L2 (Ethernet), plus forwarding of broadcast and multicast | macOS has no native TAP device and Wintun on Windows is L3 only. Forwarding covers most discovery; section 5 lists what it does not. |
 | Data plane | Embedded `wireguard-go` with a custom `conn.Bind` | Audited protocol and forward secrecy. We do not design our own bulk encryption. |
 | Control channel | UDP, on the same socket as data | The VPS has to observe the NAT mapping that peers will actually use. |
 | Membership | Explicit allow-list on the VPS | Fits a personal network and leaves no open join endpoint to abuse. |
 | User interface | Headless `vlan` binary plus a separate `vlan-ui` front end | Servers get a binary with no UI code at all. macOS and Windows are the targets of the front end; it also builds on Linux. |
 | Direct first | A working direct path is left only if a relay is clearly better | Direct paths cost nobody else bandwidth and have the fewest parts that can fail. |
 | Relaying | By other nodes. The VPS does not relay unless its `relay` option is on | Gets around symmetric NAT, CGNAT and bad routes. Every node relays by default and can opt out with `no_relay`. |
-| Route metric | Latency and packet loss | These are the goals of relaying. Adding up bandwidth is secondary; see section 8. |
+| Route metric | Latency and packet loss | These are the goals of relaying. Adding up bandwidth is secondary; see section 9. |
 
 ## 3. Components
 
 ```
         node A                      VPS                      node B
   +----------------+        +------------------+       +----------------+
-  | TUN (M2)       |        | vlan server      |       | TUN (M2)       |
-  | WireGuard (M2) |        |  - allow-list    |       | WireGuard (M2) |
+  | TUN            |        | vlan server      |       | TUN            |
+  | WireGuard      |        |  - allow-list    |       | WireGuard      |
   | path manager   |<------>|  - rendezvous    |<----->| path manager   |
   | UDP socket     |        |  - no traffic    |       | UDP socket     |
   +-------+--------+        +------------------+       +--------+-------+
@@ -56,8 +73,16 @@ There are two binaries:
 
 A node serves its state as HTTP on a local control socket (`GET /v1/status`). The
 socket is a Unix domain socket on all three platforms, since Windows 10 and later
-support them. It sits in a directory only the owner can access. `vlan status` and
-`vlan-ui` are both clients of it, and it is read-only for now.
+support them. Only the owner can access it. A node that runs as root uses
+`/var/run/vlan/control.sock` and gives access to the user who ran `sudo`, or who
+installed the service. `vlan status` and `vlan-ui` are both clients of it, and it is
+read-only for now.
+
+`vlan service install` sets up a service of systemd, launchd or Windows. It copies the
+program, configuration and key to directories that only administrators can write to,
+because a service must not run a program that an ordinary user can replace. On Linux
+the node keeps only the capabilities it needs, and the server runs as a temporary
+user without privileges.
 
 `vlan-ui` serves an embedded page on a random loopback port and opens it in the
 default browser. The URL contains a random token and the `Host` header is
@@ -67,7 +92,8 @@ window and a tray icon need a third-party toolkit and are planned for M4.
 ## 4. Identity and packet format
 
 Each node and the server own one X25519 key pair. The public key is the
-identity. In M2 the same key becomes the WireGuard static key.
+identity. The same key is the WireGuard static key. The control protocol derives its
+keys with its own labels, so the two protocols never share a symmetric key.
 
 ```
 magic "VLN1" (4) | sender public key (32) | nonce (12) | AES-256-GCM(type (1) | body)
@@ -84,13 +110,61 @@ magic "VLN1" (4) | sender public key (32) | nonce (12) | AES-256-GCM(type (1) | 
 Known limits of this layer:
 
 - The keys are static, so control *metadata* (endpoints, names) has no forward
-  secrecy. User traffic will have it, through WireGuard.
-- Random 96-bit nonces are safe for about 2^32 messages per key. That is ample
-  for control traffic but not for bulk relay data. M2 must therefore use
-  per-session keys, or an authenticated relay session, for relayed WireGuard
-  packets.
+  secrecy. User traffic has it, through WireGuard.
+- Random 96-bit nonces are safe for about 2^32 messages per key. That is ample for
+  control traffic but not for bulk data, so relayed WireGuard messages use a frame
+  of their own:
 
-## 5. Rendezvous
+```
+magic "VLNT" or "VLNF" (4) | sender key (32) | other key (32) | MAC (16) | WireGuard message
+```
+
+The other key is the destination on the way to a relay (`VLNT`) and the origin on
+the way out (`VLNF`). The MAC is HMAC-SHA256, truncated to 128 bits, with a key per
+hop and direction. It makes sure that only members can use a relay. It has no nonce
+to wear out. A replayed frame leads to a duplicate that WireGuard drops.
+
+## 5. Virtual LAN
+
+**Interface.** A node creates a TUN device and assigns the address it gets from the
+server, with a route to the virtual prefix only. The prefix has to be a private IPv4
+range, which nodes check themselves: a rogue server cannot capture other traffic.
+The node also refuses a prefix that overlaps a network in use. All of this vanishes
+with the interface when the node stops. IPv6 inside the virtual network is not
+supported; the underlay can be IPv6.
+
+**Encryption.** Packets go through `wireguard-go`. Each peer may only use its own
+virtual IP. WireGuard sees peers instead of addresses: the node picks the path for
+each message, so a path can change without a new handshake. A node accepts only
+packets addressed to itself; it is not a router.
+
+**MTU.** 1280 bytes. All headers together add at most 196 bytes, which fits
+underlays with an MTU of 1476 or more, PPPoE included.
+
+**Broadcast and multicast.** WireGuard sends a packet to the one owner of its
+destination address. The node therefore wraps each broadcast or multicast in one
+packet per reachable peer (IP in IP, RFC 2003), and the receiver unwraps it.
+
+- It covers the subnet's broadcast address, 255.255.255.255 and 224.0.0.0/4.
+- Only UDP is forwarded, at most 100 packets per second with bursts of 200, since
+  each one costs a copy per peer.
+- The receiver checks that the inner packet has the peer's own source address and
+  really is a broadcast. Nothing is forwarded twice, so there are no loops.
+
+Whether a program's broadcasts reach the virtual interface at all is up to the
+program and its operating system:
+
+| Case | Works? |
+| --- | --- |
+| Programs that use the interface's broadcast address or bind to its IP | Expected on all platforms |
+| Programs that send to 255.255.255.255 without choosing an interface, as many games do | The system picks one interface, normally the physical one. `capture_broadcast` redirects these to the virtual network on Linux and Windows, and away from the physical LAN. Not available on macOS, where it would mean changing existing routes; sending to 255.255.255.255 from the virtual IP fails there with "No route to host". |
+| Bonjour on macOS (`.local` names) | **No.** The system service skips point-to-point interfaces. Checked on macOS 27: it had joined 224.0.0.251 on Ethernet and ZeroTier's L2 interface, but not on a utun interface. |
+| Avahi on Linux | Only with `allow-point-to-point=yes` in `avahi-daemon.conf`; the default is `no`. |
+
+A way to support Bonjour without an L2 device is a small mDNS responder in the node,
+which could also resolve the names of the nodes. It is not planned in detail yet.
+
+## 6. Rendezvous
 
 1. Every 25 s a node sends `Register` with its local endpoints. If the server
    name has both A and AAAA records, it registers over both families.
@@ -107,7 +181,7 @@ captured one cannot be replayed to a running server. The server keeps these
 timestamps in memory only: after a restart, an old packet could set a wrong
 endpoint until the next genuine registration.
 
-## 6. Path selection
+## 7. Path selection
 
 - Candidates: local interface addresses, server-observed addresses, and the
   source addresses of authenticated pings (peer-reflexive).
@@ -133,7 +207,7 @@ Expected result by NAT type, which the simulated-network tests check:
 If both sides have working IPv6 and their firewalls allow punching, the NAT type
 does not matter.
 
-## 7. Relaying through other nodes
+## 8. Relaying through other nodes
 
 Implemented in M1:
 
@@ -170,7 +244,7 @@ Planned for M3:
 Probing costs O(N) packets per peer, so O(N^2) per node. This is fine for tens of
 nodes.
 
-## 8. Splitting traffic (maximum flow)
+## 9. Splitting traffic (maximum flow)
 
 Package `internal/flow` computes how to split traffic between two nodes over many
 paths at once. It solves a minimum-cost maximum-flow problem with latency as the
@@ -186,7 +260,7 @@ It is tested but deliberately not connected, for these reasons:
 - It needs bandwidth estimates, and it reorders packets, which slows TCP. That
   requires a resequencing buffer or keeping each connection on one path.
 
-## 9. Trust model
+## 10. Trust model
 
 - Relays carry only ciphertext they cannot read.
 - The VPS **is** trusted to report the right public key for each peer. A
@@ -194,35 +268,35 @@ It is tested but deliberately not connected, for these reasons:
   connections. ZeroTier controllers have the same property.
 - Planned fix (M5): an offline network key signs each membership record and
   nodes verify the signature, which removes the need to trust the VPS.
-- Private keys live in files with mode 0600. Windows does not enforce that mode,
-  so the installer (M4) has to set an ACL.
+- Removing a member on the VPS stops new introductions, but nodes that know the
+  member keep accepting it until they restart. M5 has to fix this.
+- Private keys live in files with mode 0600. Windows does not enforce that mode.
+  There, installing the service puts the key in a directory that only the system and
+  administrators can read, but the original file keeps its permissions.
 
-## 10. Milestones
+## 11. Milestones
 
 | | Content | Done when |
 | --- | --- | --- |
 | M1 | Identity, rendezvous, punching, relay, relaying through any node, route choice by latency and loss, simulated-NAT tests, control socket, `vlan status`, browser-based `vlan-ui` | Tests pass; two real machines behind different NATs report a direct path |
-| M2 | TUN on three platforms, `wireguard-go`, address and virtual-prefix route setup, MTU | `ping` and `iperf3` work between all platform pairs, direct and through another node |
+| M2 | TUN on three platforms, `wireguard-go`, address and virtual-prefix route setup, broadcast forwarding | `ping` and `iperf3` work between all platform pairs, direct and through another node |
 | M3 | Duplicate sending under loss, relay limits, perhaps several hops | Measured latency and loss between real nodes improve over direct paths alone |
-| M4 | systemd, launchd and Windows service, installers, native window and tray icon for `vlan-ui`, control socket access when the daemon runs as root | Survives reboot, sleep and network change unattended |
+| M4 | systemd, launchd and Windows service (implemented; installed and running on macOS and Linux, Windows untested), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
 | M5 | Signed membership, enrolment without a restart, ACLs, peer names (through the hosts file or opt-in DNS) | A node can be added and revoked without touching the others |
 | Later | TCP/443 fallback, UPnP/NAT-PMP, flow splitting, mobile | |
 
-M2 needs two third-party Go modules (`golang.zx2c4.com/wireguard` and its
-Windows counterpart) plus the signed `wintun.dll`. M1 uses only the standard
-library.
+Dependencies: `golang.zx2c4.com/wireguard` and what it needs (`wintun`,
+`golang.org/x/crypto`, `x/net`, `x/sys`). Windows also needs the signed
+`wintun.dll`, which is not part of this repository.
 
-## 11. Open questions
+## 12. Open questions
 
-1. **Does the virtual LAN need broadcast or discovery** (LAN games, Bonjour,
-   Windows network neighbourhood)? To be decided before M2. If so, the preferred
-   design keeps the L3 device and forwards broadcast and multicast IP packets to
-   all nodes. A real L2 device would need a TAP driver on Windows and an
-   undocumented interface on macOS, and is needed only for non-IP protocols.
+1. Is Bonjour discovery on macOS needed? If so, add the mDNS responder from
+   section 5.
 2. How many nodes are there, and which are usually online to relay for others?
 3. Do any networks block or throttle UDP? If so, the TCP fallback moves up.
 
-## 12. Alternatives considered
+## 13. Alternatives considered
 
 Headscale with Tailscale clients, NetBird, Nebula, EasyTier and a self-hosted
 ZeroTier controller already solve much of this. They are the better choice if the

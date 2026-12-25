@@ -6,7 +6,7 @@ const text = navigator.language.startsWith("zh") ? {
   direct: "直连", relay: "转发", none: "未连通", viaServer: "服务器",
   connected: "已连接服务器", disconnected: "服务器未连接", stopped: "节点未运行",
   unnamed: "等待服务器登记", empty: "还没有其他设备上线。",
-  network: "虚拟网段", observed: "公网地址", key: "本机公钥",
+  network: "虚拟网段", interface: "虚拟网卡", noInterface: "无（只转发）", observed: "公网地址", key: "本机公钥",
   copy: "点击复制", copied: "已复制",
   noNode: "这台电脑上没有正在运行的节点。请先启动：\nvlan node -config node.json",
   closed: "界面程序已退出，请重新运行 vlan-ui。",
@@ -16,7 +16,7 @@ const text = navigator.language.startsWith("zh") ? {
   direct: "Direct", relay: "Relayed", none: "Unreachable", viaServer: "server",
   connected: "Server connected", disconnected: "Server not connected", stopped: "Node not running",
   unnamed: "Waiting for the server", empty: "No other device has come online yet.",
-  network: "Virtual network", observed: "Public address", key: "Public key",
+  network: "Virtual network", interface: "Virtual interface", noInterface: "none (relay only)", observed: "Public address", key: "Public key",
   copy: "Click to copy", copied: "Copied",
   noNode: "No node is running on this computer. Start one first:\nvlan node -config node.json",
   closed: "The front end has exited. Run vlan-ui again.",
@@ -84,6 +84,7 @@ function show(status) {
   $("empty").hidden = status.peers.length > 0;
   $("details").replaceChildren(...[
     [text.network, status.network],
+    [text.interface, status.interface || text.noInterface],
     [text.observed, status.observed.join(", ")],
     [text.key, status.key],
   ].flatMap(([name, value]) => [element("dt", name), element("dd", value || "–")]));

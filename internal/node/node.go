@@ -1,6 +1,6 @@
 // Package node implements the client side: it registers with the server, punches
-// direct paths to peers, and relays for others. See docs/design.md, sections 5
-// to 7.
+// direct paths to peers, and relays for others. See docs/design.md, sections 6
+// to 8.
 package node
 
 import (
@@ -77,7 +77,16 @@ type Config struct {
 	LocalEndpoints func(overlay netip.Prefix) []netip.AddrPort
 	// NoRelay stops this node from relaying for others.
 	NoRelay bool
-	Log     *slog.Logger
+	// OnTunnel receives the WireGuard messages for this node, if set. It must not
+	// block or keep the message.
+	OnTunnel func(message []byte, from Source)
+	Log      *slog.Logger
+}
+
+// Source is where a tunnel message came from, so that it can be answered.
+type Source struct {
+	Addr   netip.AddrPort // of a message that arrived directly
+	Origin wire.Key       // of a relayed message
 }
 
 // PathKind says how packets reach a peer.
@@ -95,7 +104,8 @@ type Status struct {
 	Key       wire.Key         `json:"key"`
 	IP        netip.Addr       `json:"ip"`
 	Network   netip.Prefix     `json:"network"`
-	Observed  []netip.AddrPort `json:"observed"` // as seen by the server
+	Interface string           `json:"interface"` // empty if there is none
+	Observed  []netip.AddrPort `json:"observed"`  // as seen by the server
 	Connected bool             `json:"connected"`
 	Peers     []PeerStatus     `json:"peers"` // sorted by name
 }
@@ -190,12 +200,14 @@ type Node struct {
 	mu           sync.Mutex
 	conn         Conn
 	serverAddrs  []netip.AddrPort
+	unresolved   bool // the latest attempt failed
 	lastRegister time.Time
 	lastAck      time.Time
 	lastTime     int64
 	self         wire.Registered
 	observed     [2]netip.AddrPort // IPv4, IPv6
 	peers        map[wire.Key]*peer
+	changed      chan struct{}
 }
 
 // New returns a node that is not running yet.
@@ -204,7 +216,7 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server public key: %w", err)
 	}
-	return &Node{cfg: cfg, server: server, peers: map[wire.Key]*peer{}}, nil
+	return &Node{cfg: cfg, server: server, peers: map[wire.Key]*peer{}, changed: make(chan struct{}, 1)}, nil
 }
 
 // Run operates the node on conn until ctx is cancelled. It closes conn.
@@ -241,6 +253,87 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 		return err
 	}
 	return nil
+}
+
+// Changed receives a value after the result of Members may have changed.
+func (n *Node) Changed() <-chan struct{} { return n.changed }
+
+func (n *Node) notify() {
+	select {
+	case n.changed <- struct{}{}:
+	default:
+	}
+}
+
+// Members returns this node's virtual IP, which is invalid until the server has
+// answered, the virtual network, and the virtual IPs of all known peers.
+func (n *Node) Members() (netip.Addr, netip.Prefix, map[wire.Key]netip.Addr) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	peers := map[wire.Key]netip.Addr{}
+	for key, p := range n.peers {
+		if p.info.IP != n.self.IP && n.self.Network.Contains(p.info.IP) {
+			peers[key] = p.info.IP
+		}
+	}
+	return n.self.IP, n.self.Network, peers
+}
+
+// Reachable returns the virtual IPs of the peers that have a working path.
+func (n *Node) Reachable() []netip.Addr {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var ips []netip.Addr
+	for _, p := range n.peers {
+		if p.active.kind() != PathNone {
+			ips = append(ips, p.info.IP)
+		}
+	}
+	return ips
+}
+
+// SendTunnel sends WireGuard messages to a peer over its active path. Messages
+// to unreachable peers are lost, as on any network.
+func (n *Node) SendTunnel(to wire.Key, messages [][]byte) {
+	n.mu.Lock()
+	conn := n.conn
+	var addr netip.AddrPort
+	var relay *wire.Channel
+	if p := n.peers[to]; p != nil {
+		switch {
+		case p.active.addr.IsValid():
+			addr = p.active.addr
+		case p.active.via == n.cfg.ServerKey && len(n.serverAddrs) > 0:
+			addr, relay = n.serverAddrs[0], n.server
+		case n.peers[p.active.via] != nil:
+			via := n.peers[p.active.via]
+			addr, relay = via.directAddr, via.channel
+		}
+	}
+	n.mu.Unlock()
+	if conn == nil || !addr.IsValid() {
+		return
+	}
+	for _, m := range messages {
+		if relay != nil {
+			m = relay.SealTunnel(wire.TypeRelay, to, m)
+		}
+		n.writeTo(conn, addr, m)
+	}
+}
+
+// AnswerTunnel sends WireGuard messages back to where one came from.
+func (n *Node) AnswerTunnel(to Source, messages [][]byte) {
+	if !to.Addr.IsValid() {
+		n.SendTunnel(to.Origin, messages)
+		return
+	}
+	n.mu.Lock()
+	conn := n.conn
+	n.mu.Unlock()
+	for _, m := range messages {
+		n.writeTo(conn, to.Addr, m)
+	}
 }
 
 // Status returns a snapshot of the node and all peers it has heard of.
@@ -302,13 +395,16 @@ func (n *Node) resolve(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	addrs, err := n.cfg.Resolve(ctx)
-	if err != nil {
-		n.cfg.Log.Warn("cannot resolve the server address", "err", err)
-		return
-	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.serverAddrs = addrs
+	if err != nil {
+		if !n.unresolved { // once per outage, which can last for days
+			n.cfg.Log.Warn("cannot resolve the server address, will keep trying", "err", err)
+		}
+		n.unresolved = true
+		return
+	}
+	n.serverAddrs, n.unresolved = addrs, false
 }
 
 func (n *Node) readLoop(ctx context.Context, conn Conn) error {
@@ -332,6 +428,16 @@ func (n *Node) readLoop(ctx context.Context, conn Conn) error {
 }
 
 func (n *Node) handle(src netip.AddrPort, packet []byte) {
+	if wire.IsTunnel(packet) {
+		if n.cfg.OnTunnel != nil {
+			n.cfg.OnTunnel(packet, Source{Addr: src})
+		}
+		return
+	}
+	if sender, ok := wire.TunnelSender(packet); ok {
+		n.handleTunnelFrame(sender, packet)
+		return
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	key, ok := wire.Sender(packet)
@@ -383,9 +489,51 @@ func (n *Node) forward(from *peer, body []byte, now time.Time) {
 	n.write(to.directAddr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(sender, inner)))
 }
 
+// handleTunnelFrame delivers a relayed WireGuard message or passes it on.
+func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
+	n.mu.Lock()
+	channel := n.server
+	if sender != n.cfg.ServerKey {
+		p := n.peers[sender]
+		if p == nil {
+			n.mu.Unlock()
+			return
+		}
+		channel = p.channel
+	}
+	n.mu.Unlock()
+	typ, key, message, ok := channel.OpenTunnel(frame)
+	if !ok || key == sender {
+		return
+	}
+	n.mu.Lock()
+	conn, other := n.conn, n.peers[key]
+	var next netip.AddrPort
+	if other != nil && other.direct.alive(time.Now()) {
+		next = other.directAddr
+	}
+	n.mu.Unlock()
+	switch {
+	case other == nil:
+	case typ == wire.TypeRelayed:
+		if n.cfg.OnTunnel != nil {
+			n.cfg.OnTunnel(message, Source{Origin: key})
+		}
+	case !n.cfg.NoRelay && sender != n.cfg.ServerKey && next.IsValid():
+		n.writeTo(conn, next, other.channel.SealTunnel(wire.TypeRelayed, sender, message))
+	}
+}
+
 func (n *Node) handleRegistered(r wire.Registered) {
 	if r.Time > n.lastTime || r.Time <= n.self.Time {
 		return // not an answer to one of our recent registrations
+	}
+	if err := wire.CheckNetwork(r.Network); err != nil || !r.Network.Contains(r.IP) {
+		n.cfg.Log.Error("the server assigned an unusable address", "ip", r.IP, "network", r.Network, "err", err)
+		return
+	}
+	if r.IP != n.self.IP || r.Network != n.self.Network {
+		n.notify()
 	}
 	family := 0
 	if r.Observed.Addr().Is6() {
@@ -422,6 +570,9 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 	info.Endpoints = info.Endpoints[:min(len(info.Endpoints), maxCandidates)]
 	if p.infoAt.IsZero() || !slices.Equal(info.Endpoints, p.info.Endpoints) {
 		p.punchStart = now
+	}
+	if p.infoAt.IsZero() || info.IP != p.info.IP {
+		n.notify()
 	}
 	p.info, p.infoAt = info, now
 	n.maintain(p, now)
@@ -663,7 +814,11 @@ func (n *Node) sendPeer(p *peer, over route, t wire.Type, message any) {
 }
 
 func (n *Node) write(to netip.AddrPort, packet []byte) {
-	if _, err := n.conn.WriteToUDPAddrPort(packet, to); err != nil {
+	n.writeTo(n.conn, to, packet)
+}
+
+func (n *Node) writeTo(conn Conn, to netip.AddrPort, packet []byte) {
+	if _, err := conn.WriteToUDPAddrPort(packet, to); err != nil {
 		n.cfg.Log.Debug("write failed", "to", to, "err", err)
 	}
 }

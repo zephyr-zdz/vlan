@@ -16,15 +16,21 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/coord"
+	"github.com/zephyr-zdz/vlan/internal/netif"
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/service"
+	"github.com/zephyr-zdz/vlan/internal/tunnel"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
+
+const socketBuffer = 4 << 20
 
 const usage = `Usage: vlan <command> [flags]
 
@@ -33,6 +39,10 @@ const usage = `Usage: vlan <command> [flags]
   server -config FILE   run the server that introduces nodes (on the VPS)
   node   -config FILE   run a node
   status [-json]        show the node running on this machine
+
+  service install node|server -config FILE   run in the background from now on
+  service restart node|server                read a changed configuration
+  service uninstall node|server              stop running in the background
 `
 
 type serverConfig struct {
@@ -43,24 +53,36 @@ type serverConfig struct {
 	Relay          bool               `json:"relay"` // also relay traffic
 }
 
+func (c serverConfig) coord() coord.Config {
+	return coord.Config{Network: c.Network, Nodes: c.Nodes, Relay: c.Relay}
+}
+
 type nodeConfig struct {
 	Listen         string `json:"listen"`
 	PrivateKeyFile string `json:"private_key_file"`
 	ControlSocket  string `json:"control_socket"` // optional
 	NoRelay        bool   `json:"no_relay"`       // do not relay for other nodes
-	Server         struct {
+	NoInterface    bool   `json:"no_interface"`   // only relay; needs no root rights
+	// CaptureBroadcast sends general broadcasts to the virtual network.
+	CaptureBroadcast bool `json:"capture_broadcast"`
+	Server           struct {
 		Address   string   `json:"address"`
 		PublicKey wire.Key `json:"public_key"`
 	} `json:"server"`
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
+	err := supervise(func(ctx context.Context) error { return run(ctx, os.Args[1:], os.Stdout) })
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "vlan:", err)
 		os.Exit(1)
 	}
+}
+
+func interactive(program func(context.Context) error) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return program(ctx)
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
@@ -90,6 +112,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	case "server", "node":
 		file := flags.String("config", "", "configuration file")
 		verbose := flags.Bool("v", false, "log debug messages")
+		logTo := flags.String("log", "", "log file (default: standard error)")
+		socketUser := -1
+		if command == "node" {
+			if uid, err := strconv.Atoi(os.Getenv("SUDO_UID")); err == nil {
+				socketUser = uid
+			}
+			flags.IntVar(&socketUser, "socket-user", socketUser, "ID of the user who may read the status of a node that runs as root")
+		}
 		if err := parse(flags, args, file); err != nil {
 			return err
 		}
@@ -97,13 +127,36 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if *verbose {
 			level = slog.LevelDebug
 		}
-		log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-		if command == "server" {
-			return runServer(ctx, *file, log)
+		var target io.Writer = os.Stderr
+		if *logTo != "" {
+			file, err := openLog(*logTo)
+			if err != nil {
+				return err
+			}
+			target = file
 		}
-		return runNode(ctx, *file, log)
+		log := slog.New(slog.NewTextHandler(target, &slog.HandlerOptions{Level: level}))
+		var err error
+		if command == "server" {
+			err = runServer(ctx, *file, log)
+		} else {
+			err = runNode(ctx, *file, socketUser, log)
+		}
+		if err != nil && *logTo != "" {
+			log.Error("stopped", "err", err)
+		}
+		return err
+	case "service":
+		if len(args) < 2 {
+			return errors.New("missing arguments\n\n" + usage)
+		}
+		config := flags.String("config", "", "configuration file to install")
+		if err := parse(flags, args[2:]); err != nil {
+			return err
+		}
+		return manageService(ctx, args[0], service.Role(args[1]), *config, out)
 	case "status":
-		socket := flags.String("socket", "", "control socket (default: the per-user socket)")
+		socket := flags.String("socket", "", "control socket (default: that of the running node)")
 		asJSON := flags.Bool("json", false, "print JSON")
 		if err := parse(flags, args); err != nil {
 			return err
@@ -155,7 +208,11 @@ func loadIdentity(path string) (*wire.Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+	// systemd protects credentials with an access control list, which shows up as
+	// group permissions.
+	credentials := os.Getenv("CREDENTIALS_DIRECTORY")
+	fromSystemd := credentials != "" && filepath.Dir(path) == filepath.Clean(credentials)
+	if runtime.GOOS != "windows" && !fromSystemd && info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("%s is accessible by other users; run: chmod 600 %s", path, path)
 	}
 	text, err := os.ReadFile(path)
@@ -197,7 +254,14 @@ func listen(address string) (*net.UDPConn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen address: %w", err)
 	}
-	return net.ListenUDP("udp", addr)
+	conn, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		return nil, err
+	}
+	// Larger buffers absorb bursts. The system may grant less, which is fine.
+	_ = conn.SetReadBuffer(socketBuffer)
+	_ = conn.SetWriteBuffer(socketBuffer)
+	return conn, nil
 }
 
 func runServer(ctx context.Context, path string, log *slog.Logger) error {
@@ -209,7 +273,7 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	server, err := coord.New(id, coord.Config{Network: config.Network, Nodes: config.Nodes, Relay: config.Relay}, log)
+	server, err := coord.New(id, config.coord(), log)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
@@ -221,7 +285,7 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 	return server.Serve(ctx, conn)
 }
 
-func runNode(ctx context.Context, path string, log *slog.Logger) error {
+func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger) error {
 	config := nodeConfig{Listen: ":0"}
 	if err := loadConfig(path, &config); err != nil {
 		return err
@@ -233,7 +297,7 @@ func runNode(ctx context.Context, path string, log *slog.Logger) error {
 	socket := config.ControlSocket
 	if socket != "" {
 		socket = beside(path, socket)
-	} else if socket, err = control.DefaultSocket(); err != nil {
+	} else if socket, err = control.ListenSocket(); err != nil {
 		return err
 	}
 	conn, err := listen(config.Listen)
@@ -242,7 +306,7 @@ func runNode(ctx context.Context, path string, log *slog.Logger) error {
 	}
 	defer conn.Close()
 	port := conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
-	n, err := node.New(node.Config{
+	nodeSettings := node.Config{
 		Identity:  id,
 		ServerKey: config.Server.PublicKey,
 		Resolve: func(ctx context.Context) ([]netip.AddrPort, error) {
@@ -253,32 +317,70 @@ func runNode(ctx context.Context, path string, log *slog.Logger) error {
 		},
 		NoRelay: config.NoRelay,
 		Log:     log,
-	})
+	}
+	name := ""
+	var parts []func() error // what runs until the node stops
+	var data *tunnel.Tunnel
+	if !config.NoInterface {
+		device, err := netif.Create(tunnel.MTU)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if parts == nil { // otherwise the tunnel closes it
+				device.Close()
+			}
+		}()
+		if name, err = device.Name(); err != nil {
+			return err
+		}
+		data = tunnel.New(id, device, func(ip netip.Addr, network netip.Prefix) error {
+			return netif.Configure(netif.Config{
+				Name: name, IP: ip, Network: network, MTU: tunnel.MTU, CaptureBroadcast: config.CaptureBroadcast,
+			})
+		}, log)
+		nodeSettings.OnTunnel = data.Deliver
+	}
+	n, err := node.New(nodeSettings)
 	if err != nil {
 		return err
 	}
-	listener, err := control.Listen(socket)
+	listener, err := control.Listen(socket, socketUser)
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	served := make(chan error, 1)
-	go func() {
-		defer cancel()
-		served <- control.Serve(ctx, listener, n.Status)
-	}()
-	log.Info("node started", "listen", conn.LocalAddr(), "public_key", id.Public(), "control", socket)
-	err = n.Run(ctx, conn)
-	cancel()
-	return errors.Join(err, <-served)
+	status := func() node.Status {
+		s := n.Status()
+		s.Interface = name
+		return s
+	}
+	parts = []func() error{
+		func() error { return control.Serve(ctx, listener, status) },
+		func() error { return n.Run(ctx, conn) },
+	}
+	if data != nil {
+		parts = append(parts, func() error { return data.Run(ctx, n) })
+	}
+	log.Info("node started", "listen", conn.LocalAddr(), "public_key", id.Public(), "interface", name, "control", socket)
+	// The parts depend on each other, so the first one to stop ends them all.
+	results := make(chan error)
+	for _, part := range parts {
+		go func() { results <- part() }()
+	}
+	for range parts {
+		err = errors.Join(err, <-results)
+		cancel()
+	}
+	return err
 }
 
 func printStatus(ctx context.Context, socket string, asJSON bool, out io.Writer) error {
 	if socket == "" {
 		var err error
-		if socket, err = control.DefaultSocket(); err != nil {
+		if socket, err = control.ClientSocket(); err != nil {
 			return err
 		}
 	}
@@ -302,7 +404,11 @@ func printStatus(ctx context.Context, socket string, asJSON bool, out io.Writer)
 	if status.IP.IsValid() {
 		ip = status.IP.String()
 	}
-	fmt.Fprintf(out, "node    %s\nip      %s\nserver  %s\n\n", name, ip, server)
+	virtual := status.Interface
+	if virtual == "" {
+		virtual = "none (relay only)"
+	}
+	fmt.Fprintf(out, "node       %s\nip         %s\ninterface  %s\nserver     %s\n\n", name, ip, virtual, server)
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "PEER\tIP\tPATH\tENDPOINT OR RELAY\tRTT\tLOSS")
 	for _, p := range status.Peers {

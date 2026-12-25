@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,5 +44,30 @@ func TestConfigRejectsUnknownField(t *testing.T) {
 	var config nodeConfig
 	if err := loadConfig(file, &config); err == nil {
 		t.Fatal("accepted a misspelled field")
+	}
+}
+
+func TestKeyPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "node.key")
+	if err := run(t.Context(), []string{"keygen", "-out", path}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadIdentity(path); err == nil {
+		t.Error("accepted a key that others can read")
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", dir)
+	if _, err := loadIdentity(path); err != nil {
+		t.Errorf("rejected a key from systemd: %v", err)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", t.TempDir())
+	if _, err := loadIdentity(path); err == nil {
+		t.Error("accepted a key from outside the credentials directory")
 	}
 }

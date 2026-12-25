@@ -23,11 +23,11 @@ func tempSocket(t *testing.T) string {
 
 func TestStatusRoundTrip(t *testing.T) {
 	socket := tempSocket(t)
-	listener, err := Listen(socket)
+	listener, err := Listen(socket, -1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Listen(socket); err == nil {
+	if _, err := Listen(socket, -1); err == nil {
 		t.Fatal("a second node took over the socket")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -58,7 +58,7 @@ func TestListenKeepsRegularFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Listen(path); err == nil {
+	if _, err := Listen(path, -1); err == nil {
 		t.Fatal("Listen replaced a regular file")
 	}
 	if data, _ := os.ReadFile(path); string(data) != "data" {

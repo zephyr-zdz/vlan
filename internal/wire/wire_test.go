@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"net/netip"
 	"testing"
 )
 
@@ -92,5 +93,58 @@ func TestChannelRejectsLowOrderKey(t *testing.T) {
 	_, _, id, _ := pair(t)
 	if _, err := id.Channel(Key{}); err == nil {
 		t.Fatal("accepted the all-zero public key")
+	}
+}
+
+func TestTunnelFrame(t *testing.T) {
+	a, b, ida, _ := pair(t)
+	message := append([]byte{4, 0, 0, 0}, make([]byte, 60)...)
+	other := Key{7}
+	for _, want := range []Type{TypeRelay, TypeRelayed} {
+		frame := a.SealTunnel(want, other, message)
+		if sender, ok := TunnelSender(frame); !ok || sender != ida.Public() {
+			t.Fatalf("got sender %v %v", sender, ok)
+		}
+		typ, gotOther, got, ok := b.OpenTunnel(frame)
+		if !ok || typ != want || gotOther != other || !bytes.Equal(got, message) {
+			t.Fatalf("got %v %v %x %v", typ, gotOther, got, ok)
+		}
+		if _, _, _, ok := a.OpenTunnel(frame); ok {
+			t.Fatal("accepted a reflected frame")
+		}
+		for i := range frame {
+			bad := bytes.Clone(frame)
+			bad[i] ^= 1
+			if _, _, _, ok := b.OpenTunnel(bad); ok {
+				t.Fatalf("accepted a frame with byte %d modified", i)
+			}
+			if _, _, _, ok := b.OpenTunnel(frame[:i]); ok {
+				t.Fatalf("accepted a frame truncated to %d bytes", i)
+			}
+		}
+	}
+	if _, _, _, ok := b.OpenTunnel(a.SealTunnel(TypeRelay, other, make([]byte, 64))); ok {
+		t.Fatal("accepted a message that is not WireGuard")
+	}
+	if IsTunnel(a.Seal(TypePing, nil)) {
+		t.Fatal("a control packet looks like WireGuard")
+	}
+}
+
+func TestCheckNetwork(t *testing.T) {
+	for network, valid := range map[string]bool{
+		"10.77.0.0/24": true, "10.0.0.0/8": true, "172.20.0.0/16": true, "192.168.7.0/24": true, "100.64.0.0/10": true,
+		"0.0.0.0/0": false, "10.0.0.0/7": false, "8.8.8.0/24": false, "10.77.0.1/24": false, "10.77.0.0/31": false,
+		"fd00::/64": false, "172.0.0.0/8": false,
+	} {
+		if err := CheckNetwork(netip.MustParsePrefix(network)); (err == nil) != valid {
+			t.Errorf("%s: %v", network, err)
+		}
+	}
+	if CheckNetwork(netip.Prefix{}) == nil {
+		t.Error("accepted no network")
+	}
+	if got := Broadcast(netip.MustParsePrefix("10.77.4.0/22")); got != netip.MustParseAddr("10.77.7.255") {
+		t.Errorf("got broadcast address %v", got)
 	}
 }

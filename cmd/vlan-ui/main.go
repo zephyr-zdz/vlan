@@ -32,7 +32,7 @@ const idleExit = 5 * time.Minute
 var page embed.FS
 
 func main() {
-	socket := flag.String("socket", "", "control socket of the node (default: the per-user socket)")
+	socket := flag.String("socket", "", "control socket of the node (default: that of the running node)")
 	noBrowser := flag.Bool("no-browser", false, "print the address instead of opening it")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -46,7 +46,7 @@ func main() {
 func run(ctx context.Context, socket string, noBrowser bool) error {
 	if socket == "" {
 		var err error
-		if socket, err = control.DefaultSocket(); err != nil {
+		if socket, err = control.ClientSocket(); err != nil {
 			return err
 		}
 	}

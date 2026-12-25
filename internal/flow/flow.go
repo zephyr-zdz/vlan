@@ -1,7 +1,7 @@
 // Package flow plans how to split traffic between two nodes over several paths
 // through the mesh. It solves a minimum-cost maximum-flow problem: the total rate
 // is as high as the network allows, and among all such plans the traffic-weighted
-// latency is lowest. See docs/design.md, section 8.
+// latency is lowest. See docs/design.md, section 9.
 //
 // Splitting serves to add up bandwidth. Low latency and loss need only a good
 // single route, which package node selects, so the node does not use this yet.
