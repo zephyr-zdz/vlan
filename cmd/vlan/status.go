@@ -1,0 +1,256 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/control"
+	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/service"
+)
+
+func statusCommand(flags *flag.FlagSet) runner {
+	asJSON := flags.Bool("json", false, "print JSON, for scripts")
+	watch := flags.Bool("w", false, "update every second until Ctrl-C")
+	verbose := flags.Bool("v", false, "also show addresses and keys")
+	socket := flags.String("socket", "", "control socket `FILE` of the node, if it is not the usual one")
+	return func(ctx context.Context, _ []string, out io.Writer) error {
+		if *watch && *asJSON {
+			return errors.New("-w and -json do not go together")
+		}
+		path := *socket
+		if path == "" {
+			var err error
+			if path, err = control.ClientSocket(); err != nil {
+				return err
+			}
+		}
+		if *asJSON {
+			status, err := control.Status(ctx, path)
+			if err != nil {
+				return explain(err, *socket)
+			}
+			encoder := json.NewEncoder(out)
+			encoder.SetIndent("", "  ")
+			return encoder.Encode(status)
+		}
+		style := statusStyle{color: useColor(out), verbose: *verbose}
+		if *watch {
+			return watchStatus(ctx, path, *socket, style, out)
+		}
+		status, err := control.Status(ctx, path)
+		if err != nil {
+			return explain(err, *socket)
+		}
+		writeStatus(out, status, style)
+		return nil
+	}
+}
+
+// watchStatus redraws the status. It goes on while the node restarts.
+func watchStatus(ctx context.Context, socket, named string, style statusStyle, out io.Writer) error {
+	file, ok := out.(*os.File)
+	redraw := ok && isTerminal(file) && enableEscapes(file)
+	for {
+		var screen strings.Builder
+		if status, err := control.Status(ctx, socket); err != nil {
+			fmt.Fprintln(&screen, explain(err, named))
+		} else {
+			writeStatus(&screen, status, style)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		text := screen.String() + time.Now().Format("\n15:04:05, Ctrl-C to stop\n")
+		if redraw {
+			// Clear what is left of each line and of the screen, which avoids flicker.
+			text = "\x1b[H" + strings.ReplaceAll(text, "\n", "\x1b[K\n") + "\x1b[J"
+		}
+		if _, err := io.WriteString(out, text); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// explain turns the failure to reach the node into what to do about it. The socket is
+// empty unless the user named one.
+func explain(err error, socket string) error {
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return errors.New("the node belongs to another user; use sudo")
+	case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED):
+		return err
+	case socket != "":
+		return fmt.Errorf("no node answers at %s", socket)
+	case service.Installed(service.Node):
+		return errors.New("the node is installed but does not run\n" +
+			"See why with:   vlan logs\nStart it with:  sudo vlan service restart node")
+	case service.Installed(service.Server):
+		return errors.New("this machine runs the server and no node; see its log with: vlan logs")
+	}
+	return errors.New("no node runs on this machine\nTo set one up, see: vlan help init")
+}
+
+type statusStyle struct {
+	color   bool
+	verbose bool
+}
+
+const (
+	green  = "32"
+	yellow = "33"
+	red    = "31"
+	bold   = "1"
+	dim    = "2"
+)
+
+func (s statusStyle) paint(code, text string) string {
+	if !s.color {
+		return text
+	}
+	return "\x1b[" + code + "m" + text + "\x1b[0m"
+}
+
+func useColor(out io.Writer) bool {
+	file, ok := out.(*os.File)
+	return ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && isTerminal(file) && enableEscapes(file)
+}
+
+func writeStatus(out io.Writer, s node.Status, style statusStyle) {
+	server := style.paint(green, "connected")
+	if !s.Connected {
+		server = style.paint(red, "not connected")
+	}
+	if s.Name == "" {
+		fmt.Fprintf(out, "Server:  %s\n\n", server)
+		fmt.Fprintf(out, "This device has not been let into the virtual LAN yet.\n"+
+			"If it is new, run this on the VPS, with a name of your choice:\n\n"+
+			"  sudo vlan member add NAME %s\n\n"+
+			"Otherwise the server is down or its UDP port is blocked. Its log tells more:\n\n"+
+			"  sudo vlan logs server\n", s.Key)
+		return
+	}
+
+	fmt.Fprintf(out, "%s  %s\n\n", style.paint(bold, s.Name), s.IP)
+	fmt.Fprintf(out, "Server:     %s\n", server)
+	if !s.Connected {
+		fmt.Fprint(out, "            Existing connections go on, new ones have to wait for it.\n")
+	}
+	if s.Interface == "" {
+		fmt.Fprint(out, "Interface:  none, this device only relays for others\n")
+	} else {
+		fmt.Fprintf(out, "Interface:  %s, network %s\n", s.Interface, s.Network)
+	}
+	if style.verbose {
+		var observed []string
+		for _, e := range s.Observed {
+			observed = append(observed, e.String())
+		}
+		fmt.Fprintf(out, "Public key: %s\nSeen as:    %s\n", s.Key, strings.Join(observed, ", "))
+	}
+	fmt.Fprintln(out)
+	if len(s.Peers) == 0 {
+		fmt.Fprintln(out, "No other device has been online since this one started.")
+		return
+	}
+
+	header := []string{"DEVICE", "IP", "CONNECTION", "LATENCY", "LOSS"}
+	if style.verbose {
+		header = append(header, "ADDRESS")
+	}
+	rows := [][]cell{{}}
+	for _, title := range header {
+		rows[0] = append(rows[0], cell{title, dim})
+	}
+	for _, p := range s.Peers {
+		connection, latency, loss, address := cell{"direct", green}, cell{latencyText(p.RTT), ""}, lossCell(p.Loss), "-"
+		switch p.Path {
+		case node.PathRelay:
+			connection = cell{"via " + p.Via, yellow}
+		case node.PathNone:
+			connection, latency, loss = cell{"unreachable", red}, cell{"-", ""}, cell{"-", ""}
+		}
+		if p.Endpoint.IsValid() {
+			address = p.Endpoint.String()
+		}
+		row := []cell{{p.Name, bold}, {p.IP.String(), ""}, connection, latency, loss}
+		if style.verbose {
+			row = append(row, cell{address, ""})
+		}
+		rows = append(rows, row)
+	}
+	writeTable(out, rows, style)
+}
+
+func latencyText(d time.Duration) string {
+	ms := float64(d) / float64(time.Millisecond)
+	if ms < 10 {
+		return fmt.Sprintf("%.1f ms", ms)
+	}
+	return fmt.Sprintf("%.0f ms", ms)
+}
+
+func lossCell(loss float64) cell {
+	c := cell{fmt.Sprintf("%.0f%%", 100*loss), ""}
+	if loss >= 0.1 {
+		c.color = red
+	} else if loss >= 0.02 {
+		c.color = yellow
+	}
+	return c
+}
+
+type cell struct{ text, color string }
+
+// writeTable aligns columns. Unlike text/tabwriter it copes with colors and with
+// characters that take two columns.
+func writeTable(out io.Writer, rows [][]cell, style statusStyle) {
+	var widths []int
+	for _, row := range rows {
+		for i, c := range row {
+			if i == len(widths) {
+				widths = append(widths, 0)
+			}
+			widths[i] = max(widths[i], width(c.text))
+		}
+	}
+	for _, row := range rows {
+		var line strings.Builder
+		for i, c := range row {
+			text := c.text
+			if c.color != "" {
+				text = style.paint(c.color, text)
+			}
+			line.WriteString(text)
+			if i < len(row)-1 {
+				line.WriteString(strings.Repeat(" ", widths[i]-width(c.text)+2))
+			}
+		}
+		fmt.Fprintln(out, line.String())
+	}
+}
+
+// width approximates how many columns a terminal uses for text.
+func width(text string) int {
+	n := 0
+	for _, r := range text {
+		n++
+		if r >= 0x1100 && r <= 0x115f || r >= 0x2e80 && r <= 0xd7a3 || r >= 0xf900 && r <= 0xfaff || r >= 0xff00 && r <= 0xff60 || r >= 0x1f300 && r <= 0x1faff {
+			n++
+		}
+	}
+	return n
+}

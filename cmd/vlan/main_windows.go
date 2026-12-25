@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"os"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -48,4 +50,13 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 			}
 		}
 	}
+}
+
+// enableEscapes makes a console understand escape sequences. It fails on versions of
+// Windows that cannot.
+func enableEscapes(file *os.File) bool {
+	console := windows.Handle(file.Fd())
+	var mode uint32
+	return windows.GetConsoleMode(console, &mode) == nil &&
+		windows.SetConsoleMode(console, mode|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING) == nil
 }

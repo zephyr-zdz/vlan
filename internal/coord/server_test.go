@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
@@ -178,4 +181,29 @@ func TestNewRejectsBadMembership(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+}
+
+func TestReportsUnknownNodes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _, _, _ := setup(t)
+		var log bytes.Buffer
+		s.log = slog.New(slog.NewTextHandler(&log, nil))
+		var serverKey wire.Key
+		for _, m := range s.members {
+			serverKey, _ = wire.Sender(m.channel.Seal(wire.TypePeer, nil))
+		}
+		stranger := newID(t)
+		packet := register(t, channel(t, stranger, serverKey), 1)
+		for range 5 {
+			s.handle(&recorder{}, evil, packet)
+		}
+		if strings.Count(log.String(), "\n") != 1 || !strings.Contains(log.String(), stranger.Public().String()) {
+			t.Errorf("log: %s", &log)
+		}
+		time.Sleep(unknownInterval)
+		s.handle(&recorder{}, evil, packet)
+		if strings.Count(log.String(), "\n") != 2 {
+			t.Error("did not report again later")
+		}
+	})
 }

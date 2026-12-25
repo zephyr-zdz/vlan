@@ -689,9 +689,27 @@ func (n *Node) choose(p *peer, now time.Time) {
 	if next == p.active {
 		return
 	}
+	// Moving between addresses of a direct path is common and changes little.
+	level := slog.LevelInfo
+	if next.kind() == PathDirect && p.active.kind() == PathDirect {
+		level = slog.LevelDebug
+	}
 	p.active = next
 	s := n.peerStatus(p)
-	n.cfg.Log.Info("peer path", "peer", s.Name, "ip", s.IP, "path", s.Path, "endpoint", s.Endpoint, "via", s.Via, "rtt", s.RTT, "loss", s.Loss)
+	attrs := []slog.Attr{slog.String("peer", s.Name), slog.Any("ip", s.IP)}
+	message := "peer unreachable"
+	switch s.Path {
+	case PathDirect:
+		message = "peer connected directly"
+		attrs = append(attrs, slog.Any("endpoint", s.Endpoint))
+	case PathRelay:
+		message = "peer connected through a relay"
+		attrs = append(attrs, slog.String("via", s.Via))
+	}
+	if s.Path != PathNone {
+		attrs = append(attrs, slog.Duration("rtt", s.RTT.Round(100*time.Microsecond)))
+	}
+	n.cfg.Log.LogAttrs(context.Background(), level, message, attrs...)
 }
 
 func (n *Node) tick(now time.Time) {

@@ -2,66 +2,158 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/user"
 	"runtime"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/coord"
+	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/service"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
 const startTimeout = 15 * time.Second
 
-func manageService(ctx context.Context, action string, role service.Role, config string, out io.Writer) error {
-	if role != service.Node && role != service.Server {
-		return fmt.Errorf("unknown service %q; use node or server", role)
+func installService(ctx context.Context, role service.Role, config string, out io.Writer) error {
+	if err := checkConfig(role, config); err != nil {
+		return err
 	}
-	if (config != "") != (action == "install") {
-		return errors.New("-config is needed for install, and only for that")
-	}
-	switch action {
-	case "install":
-		if err := checkConfig(role, config); err != nil {
-			return err
-		}
+	if role == service.Node && !service.Installed(role) {
 		socket, err := control.SystemSocket()
 		if err != nil {
 			return err
 		}
-		if role == service.Node && !service.Installed(role) {
-			if _, err := control.Status(ctx, socket); err == nil {
-				return errors.New("a node is running already, probably in a terminal; stop it first")
-			}
+		if _, err := control.Status(ctx, socket); err == nil {
+			return errors.New("a node is running already, probably in a terminal; stop it there with Ctrl-C first")
 		}
-		if err := service.Install(service.Options{Role: role, Config: config, User: statusUser()}); err != nil {
-			return err
-		}
-		return waitForService(ctx, role, socket, out)
-	case "restart":
-		if err := service.Restart(role); err != nil {
-			return err
-		}
-		socket, err := control.SystemSocket()
-		if err != nil {
-			return err
-		}
-		return waitForService(ctx, role, socket, out)
-	case "uninstall":
-		dir, err := service.Uninstall(role)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "The service is removed. Its configuration and key remain in %s\n", dir)
-		return nil
 	}
-	return fmt.Errorf("unknown action %q; use install, restart or uninstall", action)
+	if err := service.Install(service.Options{Role: role, Config: config, User: statusUser()}); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Installed the %s service. It starts with the machine.\nIts configuration is now %s\n", role, service.ConfigFile(role))
+	return waitForService(ctx, role, out)
+}
+
+func restartService(ctx context.Context, role service.Role, out io.Writer) error {
+	if service.Installed(role) && canRead(service.ConfigFile(role)) {
+		if err := checkConfig(role, service.ConfigFile(role)); err != nil {
+			return fmt.Errorf("not restarted, because the configuration has a mistake: %w", err)
+		}
+	}
+	if err := service.Restart(role); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Restarted the %s service.\n", role)
+	return waitForService(ctx, role, out)
+}
+
+func uninstallService(role service.Role, out io.Writer) error {
+	dir, err := service.Uninstall(role)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Removed the %s service. Its configuration and key remain in %s\n", role, dir)
+	return nil
+}
+
+// canRead is false for ordinary users, who then get the error about missing rights.
+func canRead(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	file.Close()
+	return true
+}
+
+// installedRole returns the given role or else the one that is installed.
+func installedRole(args []string) (service.Role, error) {
+	if role, err := givenRole(args); role != "" || err != nil {
+		return role, err
+	}
+	node, server := service.Installed(service.Node), service.Installed(service.Server)
+	switch {
+	case node && server:
+		return "", errors.New("both services are installed; add node or server to the command")
+	case node:
+		return service.Node, nil
+	case server:
+		return service.Server, nil
+	}
+	return "", errors.New("no service is installed on this machine; install one with: vlan service install")
+}
+
+// roleToInstall finds out what to install from what is given and from the files in
+// the current directory.
+func roleToInstall(args []string, config string) (service.Role, string, error) {
+	role, err := givenRole(args)
+	if err != nil {
+		return "", "", err
+	}
+	if role == "" && config != "" {
+		var fields struct {
+			Server  any `json:"server"`
+			Network any `json:"network"`
+		}
+		data, err := os.ReadFile(config)
+		if err != nil {
+			return "", "", err
+		}
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return "", "", fmt.Errorf("%s: %w", config, err)
+		}
+		if (fields.Server != nil) == (fields.Network != nil) {
+			return "", "", fmt.Errorf("cannot tell what %s is for; add node or server to the command", config)
+		}
+		if role = service.Node; fields.Network != nil {
+			role = service.Server
+		}
+	}
+	if role == "" {
+		node, server := exists(nodeFile), exists(serverFile)
+		switch {
+		case node && server:
+			return "", "", fmt.Errorf("this directory has both %s and %s; add node or server to the command", nodeFile, serverFile)
+		case node:
+			role = service.Node
+		case server:
+			role = service.Server
+		default:
+			return "", "", fmt.Errorf("there is no %s or %s in this directory; change to the right directory, use -config FILE, or create one with: vlan init", nodeFile, serverFile)
+		}
+	}
+	if config == "" {
+		config = string(role) + ".json"
+	}
+	return role, config, nil
+}
+
+func givenRole(args []string) (service.Role, error) {
+	if len(args) == 0 {
+		return "", nil
+	}
+	if role := service.Role(args[0]); role == service.Node || role == service.Server {
+		return role, nil
+	}
+	return "", fmt.Errorf("unknown service %q; use node or server", args[0])
+}
+
+func showLogs(ctx context.Context, role service.Role, follow bool, out io.Writer) error {
+	command := service.LogCommand(role, follow)
+	program := exec.CommandContext(ctx, command[0], command[1:]...)
+	program.Stdout, program.Stderr = out, os.Stderr
+	if err := program.Run(); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("cannot show the log: %w", err)
+	}
+	return nil
 }
 
 // checkConfig finds mistakes before a working service is replaced.
@@ -100,22 +192,25 @@ func statusUser() string {
 	return ""
 }
 
-func waitForService(ctx context.Context, role service.Role, socket string, out io.Writer) error {
+func waitForService(ctx context.Context, role service.Role, out io.Writer) error {
 	if role == service.Server {
-		fmt.Fprintf(out, "The server is started and will start with the machine. For its log, %s\n", service.LogHint(role))
+		fmt.Fprintln(out, "Check that it runs with: vlan logs server")
 		return nil
 	}
-	var err error
-	for deadline := time.Now().Add(startTimeout); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
-		status, statusErr := control.Status(ctx, socket)
-		if err = statusErr; err == nil && status.Connected {
-			fmt.Fprintf(out, "The node is running as %s (%v) and will start with the machine.\n", status.Name, status.IP)
-			return nil
+	socket, err := control.SystemSocket()
+	if err != nil {
+		return err
+	}
+	var status node.Status
+	for deadline := time.Now().Add(startTimeout); time.Now().Before(deadline) && ctx.Err() == nil; time.Sleep(500 * time.Millisecond) {
+		if status, err = control.Status(ctx, socket); err == nil && status.Connected {
+			break
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("the service is installed but the node does not run; %s", service.LogHint(role))
+		return errors.New("the service is installed but the node does not run; see why with: vlan logs")
 	}
-	fmt.Fprintf(out, "The node is running and will start with the machine, but it has not reached the server yet; %s\n", service.LogHint(role))
+	fmt.Fprintln(out)
+	writeStatus(out, status, statusStyle{color: useColor(out)})
 	return nil
 }

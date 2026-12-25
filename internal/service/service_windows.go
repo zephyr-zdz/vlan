@@ -193,5 +193,15 @@ func Installed(role Role) bool {
 	return role == Node && exists(filepath.Join(programDir(), "vlan.exe"))
 }
 
-// LogHint tells how to see the log of the service.
-func LogHint(Role) string { return "see " + logFile() }
+// ConfigFile returns the configuration file of the installed service.
+func ConfigFile(role Role) string { return filepath.Join(configDir(), string(role)+".json") }
+
+// LogCommand returns a program that shows the end of the log and, with follow,
+// continues with new lines.
+func LogCommand(_ Role, follow bool) []string {
+	script := "Get-Content -Tail 50 -LiteralPath '" + strings.ReplaceAll(logFile(), "'", "''") + "'"
+	if follow {
+		script += " -Wait"
+	}
+	return []string{filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-Command", script}
+}

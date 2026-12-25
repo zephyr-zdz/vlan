@@ -16,8 +16,9 @@ a sample to tell whether there is a real difference.
 
 The services were installed on both machines and the VPS. Both nodes started while
 the server was down, kept trying for more than three minutes, and connected by
-themselves within a second of each other once it was up. Restarting after a crash or
-a reboot has not been tried yet.
+themselves within a second of each other once it was up. After a reboot of the Ubuntu
+machine, its service started and had a direct path to the Mac 17 seconds after boot.
+Restarting after a crash has not been tried yet.
 
 ## 1. Goal
 
@@ -83,6 +84,12 @@ program, configuration and key to directories that only administrators can write
 because a service must not run a program that an ordinary user can replace. On Linux
 the node keeps only the capabilities it needs, and the server runs as a temporary
 user without privileges.
+
+`vlan member` edits the configuration of the server and restarts it. This interrupts
+no connection, since nodes keep their direct paths and register again. The server
+does not answer unknown nodes, but logs the key of one at most every 30 seconds, so
+that a forgotten device can be told from a blocked port. Such a key is not proven to
+belong to anyone; compare it with the device before adding it.
 
 `vlan-ui` serves an embedded page on a random loopback port and opens it in the
 default browser. The URL contains a random token and the `Host` header is

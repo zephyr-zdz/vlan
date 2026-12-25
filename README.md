@@ -39,73 +39,80 @@ GOOS=windows GOARCH=amd64 go build -o bin/windows/ ./cmd/...
 
 ## Set up
 
-1. On the VPS and on every machine, create a key. The command prints the public
-   key. The private key never leaves the machine.
+Each command prints the next steps, with the keys already filled in.
+
+1. **On the VPS** (Linux with systemd 247 or later), create the configuration and
+   start the server:
 
    ```bash
-   vlan keygen -out node.key
+   vlan init server
    ```
-
-2. On the VPS, copy [examples/server.json](examples/server.json), list the public
-   key, name and virtual IP of each machine, open the UDP port (47700 by default) in
-   the firewall of the system and of the provider, and start the server:
 
    ```bash
-   vlan server -config server.json
+   sudo vlan service install server
    ```
 
-3. On Windows, download Wintun from [wintun.net](https://www.wintun.net) and put the
-   `wintun.dll` for your processor next to `vlan.exe`.
+   Open UDP port 47700 in the firewall of the system and of the provider.
 
-4. On each machine, copy [examples/node.json](examples/node.json), enter the
-   address and public key of the server, and start the node. It needs root rights to
-   create the network interface; on Windows, use a terminal that runs as
-   administrator.
+2. **On each device**, create its configuration with the key and the address of the
+   server:
 
    ```bash
-   sudo vlan node -config node.json
+   vlan init node SERVER-KEY@vps.example.com
    ```
 
-5. Look at the result with `vlan status` or `vlan-ui`, without `sudo`. Then `ping`
-   the virtual IP of another machine. Windows blocks incoming pings and connections
-   on new networks until its firewall allows them.
+   The private key never leaves the device.
 
-Paths in a configuration file are relative to that file. Restart the server after
-changing its list of nodes.
+3. **On the VPS**, let the device in. It gets the next free IP address:
 
-### Run in the background
+   ```bash
+   sudo vlan member add laptop PUBLIC-KEY
+   ```
 
-A node in a terminal ends with the terminal or the SSH session. Once it works, stop
-it there and install it as a service that starts with the machine:
+4. **On the device**, start the node:
 
-```bash
-sudo vlan service install node -config node.json
-```
+   ```bash
+   sudo vlan service install node
+   ```
 
-On the VPS (Linux with systemd 247 or later):
+   On Windows, use a terminal that runs as administrator, without `sudo`. First
+   download Wintun from [wintun.net](https://www.wintun.net) and put the `wintun.dll`
+   for your processor next to `vlan.exe`. Windows also blocks incoming pings and
+   connections on new networks until its firewall allows them.
 
-```bash
-sudo vlan service install server -config server.json
-```
+To try a node without installing it, run `sudo vlan node` in the directory of
+`node.json`. It ends with the terminal or the SSH session.
 
-On Windows, use a terminal that runs as administrator, without `sudo`, and keep
-`wintun.dll` next to `vlan.exe`. The Windows service has not been tested yet.
+## Everyday commands
 
-The command copies the program, the configuration and the key to places that only
-administrators can change. From then on edit the installed configuration, and run
-`vlan service restart node` or `server` afterwards. To update the program, run
-`install` again with the new one; it replaces the installed configuration with the
-given one and keeps the old one as `.bak`.
+| Command | Purpose |
+| --- | --- |
+| `vlan status` | Show the connections. `-w` keeps updating, `-v` adds addresses and keys, `-json` is for scripts. |
+| `vlan logs` | Show the log of the service. `-f` keeps following it. |
+| `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within half a minute. |
+| `vlan service restart` | Read a configuration that you have edited. |
+| `vlan help COMMAND` | Explain a command. |
+
+`vlan status` and `vlan-ui` work without `sudo` for the user who installed the node.
+
+A removed device cannot join again, but devices that know it already accept it until
+their own node restarts.
+
+### Files of the service
+
+Installing copies the program, the configuration and the key to places that only
+administrators can change. From then on edit the installed configuration. To update
+the program, run `vlan service install` again with the new one; it replaces the
+installed configuration with the given one and keeps the old one as `.bak`.
 
 | | Configuration and key | Log |
 | --- | --- | --- |
-| Linux | `/etc/vlan` | `journalctl -u vlan` or `-u vlan-server` |
+| Linux | `/etc/vlan` | systemd journal |
 | macOS | `/Library/Application Support/vlan` | `/Library/Logs/vlan/vlan.log` |
 | Windows | `C:\Program Files\vlan\config` | `C:\Program Files\vlan\logs\vlan.log` |
 
-`vlan service uninstall node` removes the service and the program and keeps the
-configuration and the key. The user who installs a node can run `vlan status` and
-`vlan-ui` without administrator rights.
+`vlan service uninstall` removes the service and the program and keeps the
+configuration and the key. The Windows service has not been tested yet.
 
 ### Options
 
@@ -118,7 +125,8 @@ configuration and the key. The user who installs a node can run `vlan status` an
 | `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else in the user's configuration directory. |
 
 If two machines cannot connect directly, no third machine reaches both, and the
-VPS does not relay, they have no connection. `vlan status` then shows `none`.
+VPS does not relay, they have no connection. `vlan status` then shows
+`unreachable`.
 
 ### Broadcast and discovery
 
@@ -129,10 +137,10 @@ virtual IPs. Avahi on Linux needs `allow-point-to-point=yes`. Section 5 of the
 
 ### If something does not work
 
-- **`server  not connected`**: the server does not answer unknown nodes, so a blocked
-  port and a wrong key look the same. On the VPS, `tcpdump -ni any udp port 47700`
-  shows whether packets arrive. If they do and get no answer, check the system's
-  firewall, then compare the keys, then restart the server.
+- **The server is `not connected`**: on the VPS, run `sudo vlan logs server`. If it
+  says that it ignored a device that is not a member, compare the key with the one that
+  `vlan status` shows on your device and add it. If the device does not show up at all,
+  its packets do not arrive: check both firewalls and the address in `node.json`.
 - **`ping` works but programs cannot connect**: the firewall of the other machine
   blocks the virtual interface. With ufw, `sudo ufw allow in on vlan-net` opens it
   for all members of the virtual LAN.

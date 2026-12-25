@@ -22,6 +22,7 @@ const (
 	onlineFor = 80 * time.Second
 	// maxLocalEndpoints bounds what one node can make the others probe.
 	maxLocalEndpoints = 12
+	unknownInterval   = 30 * time.Second
 )
 
 // Conn is the part of *net.UDPConn that the server needs.
@@ -64,6 +65,8 @@ type Server struct {
 	relay   bool
 	members map[wire.Key]*member
 	log     *slog.Logger
+
+	lastUnknown time.Time // when an unknown node was last reported
 }
 
 // New validates the membership list and returns a server.
@@ -135,6 +138,7 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 	}
 	from := s.members[key]
 	if from == nil {
+		s.reportUnknown(key, src)
 		return
 	}
 	typ, body, err := from.channel.Open(packet)
@@ -157,6 +161,15 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 		if ok && sealed && origin == from.PublicKey && to != nil && to != from && to.online() {
 			s.write(conn, to.addr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
 		}
+	}
+}
+
+// reportUnknown helps to notice a node that is not a member yet. Anyone can send such
+// packets, so it reports only one per interval.
+func (s *Server) reportUnknown(key wire.Key, src netip.AddrPort) {
+	if now := time.Now(); now.Sub(s.lastUnknown) >= unknownInterval {
+		s.lastUnknown = now
+		s.log.Warn("ignored a device that is not a member", "public_key", key, "from", src)
 	}
 }
 

@@ -164,6 +164,9 @@ func TestDarwin(t *testing.T) {
 	if err := f.install(o); err != nil {
 		t.Fatal(err)
 	}
+	if !f.installed(Node) || f.installed(Server) || f.uninstall(Server) == nil {
+		t.Error("mistook the node for a server")
+	}
 	if target, err := os.Readlink(f.path(linkPath)); err != nil || target != f.program() {
 		t.Errorf("link: %q, %v", target, err)
 	}

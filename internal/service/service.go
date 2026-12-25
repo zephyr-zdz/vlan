@@ -84,13 +84,21 @@ func copyConfig(o Options, dir, socket string) error {
 	case !bytes.Equal(bytes.TrimSpace(old), bytes.TrimSpace(secret)):
 		return fmt.Errorf("%s holds a different key; move it away first if it is no longer needed", target)
 	}
-	target = filepath.Join(dir, string(o.Role)+".json")
-	if old, err := os.ReadFile(target); err == nil && !bytes.Equal(old, config) {
-		if err := writeFile(target+".bak", old, 0o600); err != nil {
+	return ReplaceConfig(filepath.Join(dir, string(o.Role)+".json"), config)
+}
+
+// ReplaceConfig writes a configuration file and keeps the previous one as a backup.
+func ReplaceConfig(path string, config []byte) error {
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	if old, err := os.ReadFile(path); err == nil && !bytes.Equal(old, config) {
+		if err := writeFile(path+".bak", old, mode); err != nil {
 			return err
 		}
 	}
-	return writeFile(target, config, 0o600)
+	return writeFile(path, config, mode)
 }
 
 // copyProgram installs a file from the directory of the running program.

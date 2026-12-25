@@ -65,7 +65,7 @@ func Restart(role Role) error {
 	if err != nil {
 		return err
 	}
-	if !exists(s.path(s.definition(role))) {
+	if !s.installed(role) {
 		return fmt.Errorf("the %s service is not installed", role)
 	}
 	if s.goos == "darwin" {
@@ -77,15 +77,34 @@ func Restart(role Role) error {
 // Installed reports whether the service is installed.
 func Installed(role Role) bool {
 	s := system{goos: runtime.GOOS}
-	return exists(s.definition(role))
+	return s.installed(role)
 }
 
-// LogHint tells how to see the log of a service.
-func LogHint(role Role) string {
+func (s *system) installed(role Role) bool {
+	// macOS has a single service, which is always a node.
+	return (s.goos != "darwin" || role == Node) && exists(s.path(s.definition(role)))
+}
+
+// ConfigFile returns the configuration file of an installed service.
+func ConfigFile(role Role) string {
+	s := system{goos: runtime.GOOS}
+	return s.configDir() + "/" + string(role) + ".json"
+}
+
+// LogCommand returns a program that shows the end of the log and, with follow,
+// continues with new lines.
+func LogCommand(role Role, follow bool) []string {
+	command, option := []string{"journalctl", "--unit", unitName(role), "--lines", "50", "--no-pager"}, "--follow"
 	if runtime.GOOS == "darwin" {
-		return "see " + darwinLog
+		command, option = []string{"/usr/bin/tail", "-n", "50"}, "-F"
 	}
-	return "run: journalctl -u " + unitName(role) + " -n 30"
+	if follow {
+		command = append(command, option)
+	}
+	if runtime.GOOS == "darwin" {
+		command = append(command, darwinLog)
+	}
+	return command
 }
 
 const (
@@ -146,7 +165,7 @@ func (s *system) install(o Options) error {
 	if s.goos == "darwin" {
 		text = plist(o)
 	}
-	installed := exists(s.path(s.definition(o.Role)))
+	installed := s.installed(o.Role)
 	if err := writeFile(s.path(s.definition(o.Role)), []byte(text), 0o644); err != nil {
 		return err
 	}
@@ -191,7 +210,7 @@ func (s *system) link() {
 
 func (s *system) uninstall(role Role) error {
 	definition := s.path(s.definition(role))
-	if !exists(definition) || s.goos == "darwin" && role != Node {
+	if !s.installed(role) {
 		return fmt.Errorf("the %s service is not installed", role)
 	}
 	if s.goos == "darwin" {
@@ -209,7 +228,7 @@ func (s *system) uninstall(role Role) error {
 	if err := os.Remove(definition); err != nil {
 		return err
 	}
-	if !exists(s.path(s.definition(Node))) && !exists(s.path(s.definition(Server))) {
+	if !s.installed(Node) && !s.installed(Server) {
 		if err := os.Remove(s.path(s.program())); err != nil {
 			return err
 		}
