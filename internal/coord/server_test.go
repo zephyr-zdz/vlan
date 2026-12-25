@@ -1,0 +1,168 @@
+package coord
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/netip"
+	"testing"
+
+	"github.com/zephyr-zdz/vlan/internal/wire"
+)
+
+type sent struct {
+	to     netip.AddrPort
+	packet []byte
+}
+
+// recorder is a Conn that records writes; tests call handle directly.
+type recorder struct {
+	Conn
+	sent []sent
+}
+
+func (r *recorder) WriteToUDPAddrPort(packet []byte, to netip.AddrPort) (int, error) {
+	r.sent = append(r.sent, sent{to, packet})
+	return len(packet), nil
+}
+
+func newID(t *testing.T) *wire.Identity {
+	t.Helper()
+	id, err := wire.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func channel(t *testing.T, id *wire.Identity, peer wire.Key) *wire.Channel {
+	t.Helper()
+	c, err := id.Channel(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func register(t *testing.T, c *wire.Channel, time int64, endpoints ...netip.AddrPort) []byte {
+	t.Helper()
+	packet, err := c.SealJSON(wire.TypeRegister, wire.Register{Time: time, Endpoints: endpoints})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return packet
+}
+
+var (
+	network = netip.MustParsePrefix("10.77.0.0/24")
+	addrA   = netip.MustParseAddrPort("198.51.100.1:1")
+	addrB   = netip.MustParseAddrPort("198.51.100.2:2")
+	evil    = netip.MustParseAddrPort("192.0.2.9:9")
+)
+
+func setup(t *testing.T) (s *Server, a, b *wire.Channel, keyB wire.Key) {
+	t.Helper()
+	server, ida, idb := newID(t), newID(t), newID(t)
+	s, err := New(server, Config{Network: network, Relay: true, Nodes: []NodeConfig{
+		{"a", ida.Public(), netip.MustParseAddr("10.77.0.2")},
+		{"b", idb.Public(), netip.MustParseAddr("10.77.0.3")},
+	}}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, channel(t, ida, server.Public()), channel(t, idb, server.Public()), idb.Public()
+}
+
+func TestIgnoresUnknownAndReplayedPackets(t *testing.T) {
+	s, a, _, _ := setup(t)
+	var conn recorder
+	stranger := newID(t)
+	var serverKey wire.Key
+	first := register(t, a, 100)
+	for _, m := range s.members {
+		// Any member channel reveals the server key as the sender it seals with.
+		serverKey, _ = wire.Sender(m.channel.Seal(wire.TypePeer, nil))
+	}
+	s.handle(&conn, evil, register(t, channel(t, stranger, serverKey), 1))
+	s.handle(&conn, evil, []byte("garbage"))
+	if len(conn.sent) != 0 {
+		t.Fatal("answered an unknown sender")
+	}
+
+	s.handle(&conn, addrA, first)
+	if len(conn.sent) != 1 || conn.sent[0].to != addrA {
+		t.Fatalf("got %d answers", len(conn.sent))
+	}
+	s.handle(&conn, evil, first)
+	if len(conn.sent) != 1 {
+		t.Fatal("accepted a replayed registration")
+	}
+}
+
+func TestIntroducesPeersAndRelays(t *testing.T) {
+	s, a, b, keyB := setup(t)
+	var conn recorder
+	local := netip.MustParseAddrPort("192.168.1.5:1")
+	multicast := netip.MustParseAddrPort("224.0.0.1:1")
+	s.handle(&conn, addrA, register(t, a, 1, local, multicast))
+	conn.sent = nil
+	s.handle(&conn, addrB, register(t, b, 1))
+
+	// b gets its acknowledgement and a's record; a gets b's record.
+	if len(conn.sent) != 3 {
+		t.Fatalf("got %d packets, want 3", len(conn.sent))
+	}
+	typ, body, err := b.Open(conn.sent[1].packet)
+	if err != nil || typ != wire.TypePeer {
+		t.Fatalf("got %v %v", typ, err)
+	}
+	var peer wire.Peer
+	if err := json.Unmarshal(body, &peer); err != nil {
+		t.Fatal(err)
+	}
+	if peer.Name != "a" || len(peer.Endpoints) != 2 || peer.Endpoints[0] != local || peer.Endpoints[1] != addrA {
+		t.Fatalf("got %+v", peer)
+	}
+
+	conn.sent = nil
+	fromA, fromB := a.Seal(wire.TypePing, nil), b.Seal(wire.TypePing, nil)
+	s.handle(&conn, addrA, a.Seal(wire.TypeRelay, wire.RelayBody(keyB, fromB)))
+	if len(conn.sent) != 0 {
+		t.Fatal("relayed a packet that the sender did not seal")
+	}
+	s.handle(&conn, addrA, a.Seal(wire.TypeRelay, wire.RelayBody(keyB, fromA)))
+	if len(conn.sent) != 1 || conn.sent[0].to != addrB {
+		t.Fatalf("relayed %d packets", len(conn.sent))
+	}
+	typ, body, err = b.Open(conn.sent[0].packet)
+	from, inner, ok := wire.ParseRelayBody(body)
+	if err != nil || typ != wire.TypeRelayed || !ok || from != peer.Key || !bytes.Equal(inner, fromA) {
+		t.Fatalf("got %v %v %q %v", typ, from, inner, err)
+	}
+
+	conn.sent = nil
+	s.relay = false
+	s.handle(&conn, addrA, a.Seal(wire.TypeRelay, wire.RelayBody(keyB, fromA)))
+	if len(conn.sent) != 0 {
+		t.Fatal("relayed although relaying is off")
+	}
+}
+
+func TestNewRejectsBadMembership(t *testing.T) {
+	id, k1, k2 := newID(t), newID(t).Public(), newID(t).Public()
+	ip := netip.MustParseAddr
+	tests := map[string][]NodeConfig{
+		"duplicate name": {{"a", k1, ip("10.77.0.2")}, {"a", k2, ip("10.77.0.3")}},
+		"duplicate ip":   {{"a", k1, ip("10.77.0.2")}, {"b", k2, ip("10.77.0.2")}},
+		"duplicate key":  {{"a", k1, ip("10.77.0.2")}, {"b", k1, ip("10.77.0.3")}},
+		"outside":        {{"a", k1, ip("10.78.0.2")}},
+		"missing ip":     {{"a", k1, netip.Addr{}}},
+		"server key":     {{"a", id.Public(), ip("10.77.0.2")}},
+		"zero key":       {{"a", wire.Key{}, ip("10.77.0.2")}},
+	}
+	for name, nodes := range tests {
+		if _, err := New(id, Config{Network: network, Nodes: nodes}, slog.New(slog.DiscardHandler)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

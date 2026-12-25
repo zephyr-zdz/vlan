@@ -1,0 +1,233 @@
+// Package coord implements the server that runs on the VPS: it introduces nodes
+// to each other so that they can connect directly. It can also relay packets, but
+// does so only if configured to.
+package coord
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"slices"
+	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/wire"
+)
+
+const (
+	// onlineFor covers three missed registrations.
+	onlineFor = 80 * time.Second
+	// maxLocalEndpoints bounds what one node can make the others probe.
+	maxLocalEndpoints = 12
+)
+
+// Conn is the part of *net.UDPConn that the server needs.
+type Conn interface {
+	ReadFromUDPAddrPort([]byte) (int, netip.AddrPort, error)
+	WriteToUDPAddrPort([]byte, netip.AddrPort) (int, error)
+	Close() error
+}
+
+// NodeConfig admits one node to the network.
+type NodeConfig struct {
+	Name      string     `json:"name"`
+	PublicKey wire.Key   `json:"public_key"`
+	IP        netip.Addr `json:"ip"`
+}
+
+// Config describes the network.
+type Config struct {
+	Network netip.Prefix
+	Nodes   []NodeConfig
+	// Relay lets nodes exchange packets through the server.
+	Relay bool
+}
+
+type member struct {
+	NodeConfig
+	channel  *wire.Channel
+	lastSeen time.Time
+	addr     netip.AddrPort // source of the latest registration
+	local    []netip.AddrPort
+	// Indexed by address family: 0 for IPv4, 1 for IPv6. The two families take
+	// different routes, so ordering is only meaningful within one of them.
+	observed [2]netip.AddrPort
+	lastTime [2]int64
+}
+
+// Server is used by a single goroutine, the one that calls Serve.
+type Server struct {
+	network netip.Prefix
+	relay   bool
+	members map[wire.Key]*member
+	log     *slog.Logger
+}
+
+// New validates the membership list and returns a server.
+func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
+	network := config.Network
+	if !network.IsValid() || network != network.Masked() {
+		return nil, fmt.Errorf("network %q must be a prefix such as 10.77.0.0/24", network)
+	}
+	s := &Server{network: network, relay: config.Relay, members: map[wire.Key]*member{}, log: log}
+	names, ips := map[string]bool{}, map[netip.Addr]bool{}
+	for _, n := range config.Nodes {
+		switch {
+		case n.Name == "" || len(n.Name) > 63:
+			return nil, fmt.Errorf("node name %q must have 1 to 63 bytes", n.Name)
+		case names[n.Name]:
+			return nil, fmt.Errorf("duplicate node name %q", n.Name)
+		case !network.Contains(n.IP) || n.IP == network.Addr():
+			return nil, fmt.Errorf("node %q: IP %v is not a host address in %v", n.Name, n.IP, network)
+		case ips[n.IP]:
+			return nil, fmt.Errorf("node %q: duplicate IP %v", n.Name, n.IP)
+		case s.members[n.PublicKey] != nil:
+			return nil, fmt.Errorf("node %q: duplicate public key", n.Name)
+		case n.PublicKey == id.Public():
+			return nil, fmt.Errorf("node %q uses the server's public key", n.Name)
+		}
+		channel, err := id.Channel(n.PublicKey)
+		if err != nil {
+			return nil, fmt.Errorf("node %q: %w", n.Name, err)
+		}
+		names[n.Name], ips[n.IP] = true, true
+		s.members[n.PublicKey] = &member{NodeConfig: n, channel: channel}
+	}
+	return s, nil
+}
+
+// Serve handles packets until ctx is cancelled. It closes conn.
+func (s *Server) Serve(ctx context.Context, conn Conn) error {
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	defer conn.Close()
+	buf := make([]byte, wire.MaxPacket)
+	for {
+		n, src, err := conn.ReadFromUDPAddrPort(buf)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		if err != nil {
+			// Windows reports ICMP errors for earlier sends here.
+			s.log.Debug("read failed", "err", err)
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		s.handle(conn, wire.Normalize(src), buf[:n])
+	}
+}
+
+func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
+	key, ok := wire.Sender(packet)
+	if !ok {
+		return
+	}
+	from := s.members[key]
+	if from == nil {
+		return
+	}
+	typ, body, err := from.channel.Open(packet)
+	if err != nil {
+		return
+	}
+	switch typ {
+	case wire.TypeRegister:
+		var r wire.Register
+		if json.Unmarshal(body, &r) == nil {
+			s.register(conn, from, src, r)
+		}
+	case wire.TypeRelay:
+		if !s.relay {
+			return
+		}
+		key, inner, ok := wire.ParseRelayBody(body)
+		to := s.members[key]
+		origin, sealed := wire.Sender(inner)
+		if ok && sealed && origin == from.PublicKey && to != nil && to != from && to.online() {
+			s.write(conn, to.addr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
+		}
+	}
+}
+
+func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Register) {
+	family := 0
+	if src.Addr().Is6() {
+		family = 1
+	}
+	if r.Time <= m.lastTime[family] {
+		s.log.Debug("dropped stale registration", "node", m.Name, "from", src)
+		return
+	}
+	wasOnline, before := m.online(), m.endpoints()
+	if !wasOnline {
+		m.observed = [2]netip.AddrPort{}
+		before = nil
+	}
+	m.lastTime[family] = r.Time
+	m.lastSeen = time.Now()
+	m.addr = src
+	m.observed[family] = src
+	m.local = m.local[:0]
+	for _, e := range r.Endpoints {
+		if e = wire.Normalize(e); wire.UsableEndpoint(e) && len(m.local) < maxLocalEndpoints {
+			m.local = append(m.local, e)
+		}
+	}
+
+	s.send(conn, m, wire.TypeRegistered, wire.Registered{
+		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay,
+	})
+	changed := !wasOnline || !slices.Equal(before, m.endpoints())
+	if changed {
+		s.log.Info("node endpoints", "node", m.Name, "observed", src, "all", m.endpoints())
+	}
+	for _, other := range s.members {
+		if other == m || !other.online() {
+			continue
+		}
+		s.send(conn, m, wire.TypePeer, other.record())
+		if changed {
+			s.send(conn, other, wire.TypePeer, m.record())
+		}
+	}
+}
+
+func (m *member) online() bool {
+	return !m.lastSeen.IsZero() && time.Since(m.lastSeen) < onlineFor
+}
+
+func (m *member) endpoints() []netip.AddrPort {
+	all := slices.Clone(m.local)
+	for _, e := range m.observed {
+		if e.IsValid() && !slices.Contains(all, e) {
+			all = append(all, e)
+		}
+	}
+	return all
+}
+
+func (m *member) record() wire.Peer {
+	return wire.Peer{
+		Time: time.Now().UnixNano(), Key: m.PublicKey, Name: m.Name, IP: m.IP, Endpoints: m.endpoints(),
+	}
+}
+
+func (s *Server) send(conn Conn, to *member, t wire.Type, message any) {
+	packet, err := to.channel.SealJSON(t, message)
+	if err != nil {
+		s.log.Error("encode failed", "err", err)
+		return
+	}
+	s.write(conn, to.addr, packet)
+}
+
+func (s *Server) write(conn Conn, to netip.AddrPort, packet []byte) {
+	if _, err := conn.WriteToUDPAddrPort(packet, to); err != nil {
+		s.log.Debug("write failed", "to", to, "err", err)
+	}
+}

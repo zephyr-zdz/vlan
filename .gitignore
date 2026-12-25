@@ -1,0 +1,9 @@
+# Private keys and real configs must never be committed.
+*.key
+/server.json
+/node.json
+
+/bin/
+/dist/
+*.exe
+.DS_Store

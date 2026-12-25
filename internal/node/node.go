@@ -1,0 +1,669 @@
+// Package node implements the client side: it registers with the server, punches
+// direct paths to peers, and relays for others. See docs/design.md, sections 5
+// to 7.
+package node
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/wire"
+)
+
+const (
+	tickInterval     = 500 * time.Millisecond
+	registerInterval = 25 * time.Second
+	registerRetry    = 2 * time.Second
+	serverTimeout    = 40 * time.Second // one missed registration and its retries
+	resolveAfter     = time.Minute      // without an answer from the server
+
+	punchFor      = 10 * time.Second
+	punchInterval = time.Minute // start to start, while there is no direct path
+
+	pathPing    = 2 * time.Second // for the direct path and the relay in use
+	pathTimeout = 12 * time.Second
+	probeExpiry = 3 * time.Second // later answers count as lost
+
+	// Relays that are not in use are probed at these intervals, or as often as
+	// the path in use while that is lossy or missing.
+	serverScan = 5 * time.Second
+	relayScan  = time.Minute
+	lossy      = 0.02
+
+	// lossSmoothing is the weight of one probe in the loss estimate.
+	lossSmoothing = 1.0 / 32
+
+	peerExpiry    = 80 * time.Second // without news from the server
+	maxCandidates = 16
+	maxReflexive  = 4
+
+	// A relay replaces a working direct path only if it at least halves the cost
+	// and saves this much.
+	relayGain = 50 * time.Millisecond
+
+	// relayPenalty is added to the round-trip time of relayed paths, because
+	// they cost another machine's bandwidth.
+	relayPenalty = 10 * time.Millisecond
+	// lossPenalty is the cost of losing every packet; 1% loss costs as much as
+	// 10 ms of delay.
+	lossPenalty = time.Second
+)
+
+// Conn is the part of *net.UDPConn that a node needs.
+type Conn interface {
+	ReadFromUDPAddrPort([]byte) (int, netip.AddrPort, error)
+	WriteToUDPAddrPort([]byte, netip.AddrPort) (int, error)
+	Close() error
+}
+
+// Config configures a Node.
+type Config struct {
+	Identity  *wire.Identity
+	ServerKey wire.Key
+	// Resolve returns the server's addresses: at most one per address family.
+	Resolve func(context.Context) ([]netip.AddrPort, error)
+	// LocalEndpoints returns the endpoints on which the local network can reach
+	// this node. The overlay prefix is passed so that it can be excluded.
+	LocalEndpoints func(overlay netip.Prefix) []netip.AddrPort
+	// NoRelay stops this node from relaying for others.
+	NoRelay bool
+	Log     *slog.Logger
+}
+
+// PathKind says how packets reach a peer.
+type PathKind string
+
+const (
+	PathNone   PathKind = "none"
+	PathRelay  PathKind = "relay"
+	PathDirect PathKind = "direct"
+)
+
+// Status is a snapshot of the node.
+type Status struct {
+	Name      string           `json:"name"` // empty until the server answers
+	Key       wire.Key         `json:"key"`
+	IP        netip.Addr       `json:"ip"`
+	Network   netip.Prefix     `json:"network"`
+	Observed  []netip.AddrPort `json:"observed"` // as seen by the server
+	Connected bool             `json:"connected"`
+	Peers     []PeerStatus     `json:"peers"` // sorted by name
+}
+
+// PeerStatus is a snapshot of one peer.
+type PeerStatus struct {
+	Name     string         `json:"name"`
+	Key      wire.Key       `json:"key"`
+	IP       netip.Addr     `json:"ip"`
+	Path     PathKind       `json:"path"`
+	Endpoint netip.AddrPort `json:"endpoint"` // valid only for PathDirect
+	Via      string         `json:"via"`      // relay name, only for PathRelay
+	RTT      time.Duration  `json:"rtt_ns"`
+	Loss     float64        `json:"loss"` // 0 to 1, measured over the round trip
+}
+
+// route is a way to reach a peer: an address or a relay. The zero route means
+// that there is none.
+type route struct {
+	addr netip.AddrPort
+	via  wire.Key // the server or another peer
+}
+
+func (r route) kind() PathKind {
+	switch {
+	case r.addr.IsValid():
+		return PathDirect
+	case r != route{}:
+		return PathRelay
+	}
+	return PathNone
+}
+
+// path holds the measurements of one route. It must be used only while alive.
+type path struct {
+	rtt      time.Duration
+	loss     float64
+	since    time.Time // when it last came to life
+	lastPong time.Time
+	lastPing time.Time
+}
+
+func (p *path) alive(now time.Time) bool {
+	return p != nil && !p.lastPong.IsZero() && now.Sub(p.lastPong) < pathTimeout
+}
+
+func (p *path) answered(rtt time.Duration, now time.Time) {
+	if p.alive(now) {
+		p.rtt = (7*p.rtt + rtt) / 8
+		p.loss -= p.loss * lossSmoothing
+	} else {
+		p.rtt, p.loss, p.since = rtt, 0, now
+	}
+	p.lastPong = now
+}
+
+// lost records an unanswered probe. Probes sent before the path came to life do
+// not count: while punching, the first ones are expected to be dropped.
+func (p *path) lost(sent, now time.Time) {
+	if p.alive(now) && !sent.Before(p.since) {
+		p.loss += (1 - p.loss) * lossSmoothing
+	}
+}
+
+func (p *path) cost() time.Duration {
+	return p.rtt + time.Duration(p.loss*float64(lossPenalty))
+}
+
+type probe struct {
+	route route
+	sent  time.Time
+}
+
+type peer struct {
+	info       wire.Peer
+	infoAt     time.Time
+	channel    *wire.Channel
+	reflexive  []netip.AddrPort
+	probes     map[uint64]probe
+	directAddr netip.AddrPort
+	direct     path
+	relays     map[wire.Key]*path
+	active     route
+	punchStart time.Time
+}
+
+// Node is one member of the network.
+type Node struct {
+	cfg    Config
+	server *wire.Channel
+
+	mu           sync.Mutex
+	conn         Conn
+	serverAddrs  []netip.AddrPort
+	lastRegister time.Time
+	lastAck      time.Time
+	lastTime     int64
+	self         wire.Registered
+	observed     [2]netip.AddrPort // IPv4, IPv6
+	peers        map[wire.Key]*peer
+}
+
+// New returns a node that is not running yet.
+func New(cfg Config) (*Node, error) {
+	server, err := cfg.Identity.Channel(cfg.ServerKey)
+	if err != nil {
+		return nil, fmt.Errorf("server public key: %w", err)
+	}
+	return &Node{cfg: cfg, server: server, peers: map[wire.Key]*peer{}}, nil
+}
+
+// Run operates the node on conn until ctx is cancelled. It closes conn.
+func (n *Node) Run(ctx context.Context, conn Conn) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	n.mu.Lock()
+	n.conn = conn
+	n.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cancel(n.readLoop(ctx, conn))
+	}()
+
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+	resolvedAt := time.Time{}
+	for ctx.Err() == nil {
+		if n.needsResolve(resolvedAt) {
+			resolvedAt = time.Now()
+			n.resolve(ctx)
+		}
+		n.tick(time.Now())
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	conn.Close()
+	<-done
+	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+// Status returns a snapshot of the node and all peers it has heard of.
+func (n *Node) Status() Status {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := time.Now()
+	for _, p := range n.peers {
+		n.choose(p, now) // paths may have expired since the last tick
+	}
+	s := Status{
+		Name: n.self.Name, Key: n.cfg.Identity.Public(), IP: n.self.IP, Network: n.self.Network,
+		Observed:  []netip.AddrPort{},
+		Connected: n.connected(now),
+		Peers:     []PeerStatus{},
+	}
+	for _, addr := range n.observed {
+		if addr.IsValid() {
+			s.Observed = append(s.Observed, addr)
+		}
+	}
+	for _, p := range n.peers {
+		s.Peers = append(s.Peers, n.peerStatus(p))
+	}
+	slices.SortFunc(s.Peers, func(a, b PeerStatus) int { return cmp.Compare(a.Name, b.Name) })
+	return s
+}
+
+func (n *Node) peerStatus(p *peer) PeerStatus {
+	s := PeerStatus{Name: p.info.Name, Key: p.info.Key, IP: p.info.IP, Path: p.active.kind()}
+	switch s.Path {
+	case PathDirect:
+		s.Endpoint, s.RTT, s.Loss = p.directAddr, p.direct.rtt, p.direct.loss
+	case PathRelay:
+		r := p.relays[p.active.via]
+		s.RTT, s.Loss = r.rtt, r.loss
+		if s.Via = "server"; p.active.via != n.cfg.ServerKey {
+			s.Via = n.peers[p.active.via].info.Name
+		}
+	}
+	return s
+}
+
+func (n *Node) connected(now time.Time) bool {
+	return !n.lastAck.IsZero() && now.Sub(n.lastAck) < serverTimeout
+}
+
+func (n *Node) needsResolve(resolvedAt time.Time) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := time.Now()
+	if len(n.serverAddrs) == 0 {
+		return now.Sub(resolvedAt) >= registerRetry
+	}
+	return now.Sub(n.lastAck) >= resolveAfter && now.Sub(resolvedAt) >= resolveAfter
+}
+
+func (n *Node) resolve(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := n.cfg.Resolve(ctx)
+	if err != nil {
+		n.cfg.Log.Warn("cannot resolve the server address", "err", err)
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.serverAddrs = addrs
+}
+
+func (n *Node) readLoop(ctx context.Context, conn Conn) error {
+	buf := make([]byte, wire.MaxPacket)
+	for {
+		size, src, err := conn.ReadFromUDPAddrPort(buf)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		if err != nil {
+			// Windows reports ICMP errors for earlier sends here.
+			n.cfg.Log.Debug("read failed", "err", err)
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		n.handle(wire.Normalize(src), buf[:size])
+	}
+}
+
+func (n *Node) handle(src netip.AddrPort, packet []byte) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	key, ok := wire.Sender(packet)
+	if !ok {
+		return
+	}
+	if key != n.cfg.ServerKey {
+		n.handlePeer(key, route{addr: src}, packet)
+		return
+	}
+	typ, body, err := n.server.Open(packet)
+	if err != nil {
+		return
+	}
+	switch typ {
+	case wire.TypeRegistered:
+		var r wire.Registered
+		if json.Unmarshal(body, &r) == nil {
+			n.handleRegistered(r)
+		}
+	case wire.TypePeer:
+		var p wire.Peer
+		if json.Unmarshal(body, &p) == nil {
+			n.handlePeerInfo(p)
+		}
+	case wire.TypeRelayed:
+		n.handleRelayed(n.cfg.ServerKey, body)
+	}
+}
+
+// handleRelayed unwraps a packet that a relay delivered to this node.
+func (n *Node) handleRelayed(via wire.Key, body []byte) {
+	origin, inner, ok := wire.ParseRelayBody(body)
+	sender, sealed := wire.Sender(inner)
+	if ok && sealed && sender == origin && origin != via {
+		n.handlePeer(origin, route{via: via}, inner)
+	}
+}
+
+// forward relays a packet from one peer to another. Both must be connected to
+// this node directly, so a packet crosses at most one peer and cannot loop.
+func (n *Node) forward(from *peer, body []byte, now time.Time) {
+	key, inner, ok := wire.ParseRelayBody(body)
+	sender, sealed := wire.Sender(inner)
+	to := n.peers[key]
+	if n.cfg.NoRelay || !ok || !sealed || sender != from.info.Key || to == nil || to == from || !to.direct.alive(now) {
+		return
+	}
+	n.write(to.directAddr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(sender, inner)))
+}
+
+func (n *Node) handleRegistered(r wire.Registered) {
+	if r.Time > n.lastTime || r.Time <= n.self.Time {
+		return // not an answer to one of our recent registrations
+	}
+	family := 0
+	if r.Observed.Addr().Is6() {
+		family = 1
+	}
+	if r.Observed != n.observed[family] || r.IP != n.self.IP {
+		n.cfg.Log.Info("registered", "name", r.Name, "ip", r.IP, "observed", r.Observed)
+	}
+	n.observed[family] = r.Observed
+	n.self = r
+	n.lastAck = time.Now()
+}
+
+func (n *Node) handlePeerInfo(info wire.Peer) {
+	if info.Key == n.cfg.Identity.Public() || info.Key == n.cfg.ServerKey {
+		return
+	}
+	now := time.Now()
+	p := n.peers[info.Key]
+	if p == nil {
+		channel, err := n.cfg.Identity.Channel(info.Key)
+		if err != nil {
+			n.cfg.Log.Warn("ignored peer", "name", info.Name, "err", err)
+			return
+		}
+		p = &peer{channel: channel, probes: map[uint64]probe{}, relays: map[wire.Key]*path{}}
+		n.peers[info.Key] = p
+	} else if info.Time <= p.info.Time {
+		return
+	}
+	info.Endpoints = slices.DeleteFunc(info.Endpoints, func(e netip.AddrPort) bool {
+		return !wire.UsableEndpoint(e)
+	})
+	info.Endpoints = info.Endpoints[:min(len(info.Endpoints), maxCandidates)]
+	if p.infoAt.IsZero() || !slices.Equal(info.Endpoints, p.info.Endpoints) {
+		p.punchStart = now
+	}
+	p.info, p.infoAt = info, now
+	n.maintain(p, now)
+}
+
+// handlePeer processes a packet that a peer sealed and that arrived over from.
+func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
+	p := n.peers[key]
+	if p == nil {
+		return
+	}
+	typ, body, err := p.channel.Open(packet)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	switch typ {
+	case wire.TypePing:
+		var ping wire.Ping
+		if json.Unmarshal(body, &ping) != nil {
+			return
+		}
+		n.sendPeer(p, from, wire.TypePong, wire.Pong{Tx: ping.Tx})
+		if from.addr.IsValid() && !p.direct.alive(now) {
+			p.addReflexive(from.addr)
+			n.ping(p, from, now)
+		}
+	case wire.TypePong:
+		var pong wire.Pong
+		if json.Unmarshal(body, &pong) != nil {
+			return
+		}
+		sent, ok := p.probes[pong.Tx]
+		if !ok {
+			return
+		}
+		delete(p.probes, pong.Tx)
+		p.confirm(sent, now)
+		n.choose(p, now)
+	case wire.TypeRelay:
+		if from.addr.IsValid() {
+			n.forward(p, body, now)
+		}
+	case wire.TypeRelayed:
+		if from.addr.IsValid() {
+			n.handleRelayed(key, body)
+		}
+	}
+}
+
+func (p *peer) addReflexive(src netip.AddrPort) {
+	if slices.Contains(p.info.Endpoints, src) || slices.Contains(p.reflexive, src) {
+		return
+	}
+	if len(p.reflexive) == maxReflexive {
+		p.reflexive = slices.Delete(p.reflexive, 0, 1)
+	}
+	p.reflexive = append(p.reflexive, src)
+}
+
+// confirm records an answered probe. The path is the route that was probed, not
+// the one the answer came from.
+func (p *peer) confirm(sent probe, now time.Time) {
+	rtt := now.Sub(sent.sent)
+	if sent.route.kind() == PathRelay {
+		p.relays[sent.route.via].answered(rtt, now)
+		return
+	}
+	if sent.route.addr == p.directAddr {
+		p.direct.answered(rtt, now)
+	} else if !p.direct.alive(now) || rtt < p.direct.rtt*4/5 {
+		// Switch only for a clear gain, so that similar addresses do not flap.
+		p.directAddr = sent.route.addr
+		p.direct = path{rtt: rtt, since: now, lastPong: now, lastPing: now}
+	}
+}
+
+// choose selects the active route to a peer. The direct path wins unless it is
+// dead or clearly worse than the best relay. The cost of a path combines
+// round-trip time, loss and a penalty for relays.
+func (n *Node) choose(p *peer, now time.Time) {
+	const never = time.Duration(1<<63 - 1)
+	direct, relayed := never, never
+	var relay wire.Key
+	if p.direct.alive(now) {
+		direct = p.direct.cost()
+	}
+	for via, r := range p.relays {
+		if !r.alive(now) || via != n.cfg.ServerKey && !n.peers[via].direct.alive(now) {
+			continue
+		}
+		cost := r.cost() + relayPenalty
+		if via == p.active.via {
+			cost = cost * 4 / 5 // stay with the current relay
+		}
+		if cost < relayed {
+			relay, relayed = via, cost
+		}
+	}
+	if relay != (wire.Key{}) {
+		relayed = p.relays[relay].cost() + relayPenalty
+	}
+	next := route{}
+	switch {
+	case direct == never && relayed == never:
+	case direct == never:
+		next.via = relay
+	case relayed < direct/2 && direct-relayed > relayGain,
+		p.active.kind() == PathRelay && relayed < direct*3/4: // do not flap
+		next.via = relay
+	default:
+		next.addr = p.directAddr
+	}
+	if next == p.active {
+		return
+	}
+	p.active = next
+	s := n.peerStatus(p)
+	n.cfg.Log.Info("peer path", "peer", s.Name, "ip", s.IP, "path", s.Path, "endpoint", s.Endpoint, "via", s.Via, "rtt", s.RTT, "loss", s.Loss)
+}
+
+func (n *Node) tick(now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	wait := registerInterval
+	if n.lastAck.Before(n.lastRegister) {
+		wait = registerRetry
+	}
+	if now.Sub(n.lastRegister) >= wait {
+		n.register(now)
+	}
+	for _, p := range n.peers {
+		n.maintain(p, now)
+		n.choose(p, now)
+	}
+}
+
+func (n *Node) register(now time.Time) {
+	if len(n.serverAddrs) == 0 {
+		return
+	}
+	n.lastRegister = now
+	endpoints := n.cfg.LocalEndpoints(n.self.Network)
+	for _, addr := range n.serverAddrs {
+		// Strictly increasing even if the clock is coarse or steps back.
+		n.lastTime = max(n.lastTime+1, now.UnixNano())
+		packet, err := n.server.SealJSON(wire.TypeRegister, wire.Register{Time: n.lastTime, Endpoints: endpoints})
+		if err != nil {
+			n.cfg.Log.Error("encode failed", "err", err)
+			return
+		}
+		n.write(addr, packet)
+	}
+}
+
+// maintain sends the probes that are due for a peer.
+func (n *Node) maintain(p *peer, now time.Time) {
+	for tx, sent := range p.probes {
+		if now.Sub(sent.sent) > probeExpiry {
+			delete(p.probes, tx)
+			if sent.route.kind() == PathRelay {
+				p.relays[sent.route.via].lost(sent.sent, now)
+			} else if sent.route.addr == p.directAddr {
+				p.direct.lost(sent.sent, now)
+			}
+		}
+	}
+	// Paths in use are kept up even if the server is gone.
+	directAlive := p.direct.alive(now)
+	if directAlive && now.Sub(p.direct.lastPing) >= pathPing {
+		p.direct.lastPing = now
+		n.ping(p, route{addr: p.directAddr}, now)
+	}
+	if p.active.kind() == PathRelay {
+		n.pingRelay(p, p.active.via, pathPing, now)
+	}
+	if n.connected(now) && now.Sub(p.infoAt) > peerExpiry {
+		return // the server no longer lists the peer
+	}
+	serverWait, scanWait := serverScan, relayScan
+	if p.active.kind() == PathNone || n.peerStatus(p).Loss > lossy {
+		serverWait, scanWait = pathPing, pathPing
+	}
+	if n.self.Relay {
+		n.pingRelay(p, n.cfg.ServerKey, serverWait, now)
+	}
+	for via, relay := range n.peers {
+		if relay != p && relay.direct.alive(now) {
+			n.pingRelay(p, via, scanWait, now)
+		}
+	}
+	if !directAlive && now.Sub(p.punchStart) >= punchInterval {
+		p.punchStart = now
+	}
+	if now.Sub(p.punchStart) < punchFor {
+		for _, addr := range slices.Concat(p.info.Endpoints, p.reflexive) {
+			n.ping(p, route{addr: addr}, now)
+		}
+	}
+}
+
+// pingRelay probes the route through a relay unless it did so within wait.
+func (n *Node) pingRelay(p *peer, via wire.Key, wait time.Duration, now time.Time) {
+	r := p.relays[via]
+	if r == nil {
+		r = &path{}
+		p.relays[via] = r
+	}
+	if now.Sub(r.lastPing) >= wait {
+		r.lastPing = now
+		n.ping(p, route{via: via}, now)
+	}
+}
+
+func (n *Node) ping(p *peer, over route, now time.Time) {
+	tx := rand.Uint64()
+	p.probes[tx] = probe{route: over, sent: now}
+	n.sendPeer(p, over, wire.TypePing, wire.Ping{Tx: tx})
+}
+
+func (n *Node) sendPeer(p *peer, over route, t wire.Type, message any) {
+	packet, err := p.channel.SealJSON(t, message)
+	if err != nil {
+		n.cfg.Log.Error("encode failed", "err", err)
+		return
+	}
+	if over.addr.IsValid() {
+		n.write(over.addr, packet)
+		return
+	}
+	body := wire.RelayBody(p.info.Key, packet)
+	if over.via == n.cfg.ServerKey {
+		if len(n.serverAddrs) > 0 {
+			n.write(n.serverAddrs[0], n.server.Seal(wire.TypeRelay, body))
+		}
+	} else if relay := n.peers[over.via]; relay != nil && relay.directAddr.IsValid() {
+		n.write(relay.directAddr, relay.channel.Seal(wire.TypeRelay, body))
+	}
+}
+
+func (n *Node) write(to netip.AddrPort, packet []byte) {
+	if _, err := n.conn.WriteToUDPAddrPort(packet, to); err != nil {
+		n.cfg.Log.Debug("write failed", "to", to, "err", err)
+	}
+}

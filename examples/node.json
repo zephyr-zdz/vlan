@@ -1,0 +1,8 @@
+{
+  "private_key_file": "node.key",
+  "listen": ":0",
+  "server": {
+    "address": "vps.example.com:47700",
+    "public_key": "REPLACE_WITH_SERVER_PUBLIC_KEY"
+  }
+}

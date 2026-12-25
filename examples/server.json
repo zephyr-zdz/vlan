@@ -1,0 +1,9 @@
+{
+  "listen": ":47700",
+  "private_key_file": "server.key",
+  "network": "10.77.0.0/24",
+  "nodes": [
+    {"name": "laptop", "public_key": "REPLACE_WITH_LAPTOP_PUBLIC_KEY", "ip": "10.77.0.2"},
+    {"name": "desktop", "public_key": "REPLACE_WITH_DESKTOP_PUBLIC_KEY", "ip": "10.77.0.3"}
+  ]
+}
