@@ -110,6 +110,7 @@ find_platform() {
 	*) die "the processor type $machine is not supported, only amd64 and arm64" ;;
 	esac
 	program=vlan-$os-$arch
+	ui=vlan-ui-$os-$arch
 }
 
 # find_installed sets the services whose configuration is on this machine.
@@ -155,20 +156,34 @@ check_tools() {
 	fi
 }
 
-# download gets the program and runs it only after its checksum is right.
+# download gets the program and runs it only after its checksum is right. The graphical
+# front end is not published for every system.
 download() {
 	say "Downloading $program from $BASE_URL"
 	fetch SHA256SUMS
-	fetch "$program"
-	want=$(awk -v name="$program" '$2 == name { print $1 }' "$tmp/SHA256SUMS")
-	[ -n "$want" ] || die "SHA256SUMS has no entry for $program; nothing was installed"
-	got=$(sha256 <"$tmp/$program")
-	[ "${got%% *}" = "$want" ] || die "the checksum of $program is wrong; nothing was installed.
-If a new version is being published right now, try again in a moment."
-	mv "$tmp/$program" "$tmp/vlan"
-	chmod 700 "$tmp/vlan"
+	get "$program" vlan
+	if [ -n "$(checksum "$ui")" ]; then
+		say "Downloading $ui"
+		get "$ui" vlan-ui
+	fi
 	"$tmp/vlan" version || die "the program does not run; nothing was installed.
 If programs may not run in ${TMPDIR:-/tmp}, set TMPDIR to another directory."
+}
+
+checksum() {
+	awk -v name="$1" '$2 == name { print $1 }' "$tmp/SHA256SUMS"
+}
+
+# get downloads and checks a program, and gives it another name.
+get() {
+	want=$(checksum "$1")
+	[ -n "$want" ] || die "SHA256SUMS has no entry for $1; nothing was installed"
+	fetch "$1"
+	got=$(sha256 <"$tmp/$1")
+	[ "${got%% *}" = "$want" ] || die "the checksum of $1 is wrong; nothing was installed.
+If a new version is being published right now, try again in a moment."
+	mv "$tmp/$1" "$tmp/$2"
+	chmod 700 "$tmp/$2"
 }
 
 fetch() {

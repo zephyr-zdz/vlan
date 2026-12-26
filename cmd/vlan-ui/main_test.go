@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -14,7 +16,7 @@ import (
 func TestHandler(t *testing.T) {
 	const host = "127.0.0.1:1234"
 	var failure error
-	handler := newHandler(host, "secret", func(context.Context) (node.Status, error) {
+	handler := newHandler(host, "secret", "my-laptop", func(context.Context) (node.Status, error) {
 		return node.Status{Name: "laptop"}, failure
 	})
 	get := func(host, path string) *httptest.ResponseRecorder {
@@ -32,6 +34,7 @@ func TestHandler(t *testing.T) {
 		{host, "/secret/", 200, "app.js"},
 		{host, "/secret/app.js", 200, "fetch"},
 		{host, "/secret/status", 200, `"name":"laptop"`},
+		{host, "/secret/status", 200, `"suggested_name":"my-laptop"`},
 		{host, "/", 404, ""},
 		{host, "/status", 404, ""},
 		{host, "/wrong/status", 404, ""},
@@ -43,8 +46,13 @@ func TestHandler(t *testing.T) {
 			t.Errorf("%s%s: got %d %.80q", test.host, test.path, w.Code, w.Body)
 		}
 	}
-	failure = errors.New("no running node")
-	if w := get(host, "/secret/status"); w.Code != http.StatusBadGateway {
-		t.Errorf("got %d without a node", w.Code)
+	for want, err := range map[string]error{
+		`"problem":"unknown","error":"no running node"`: errors.New("no running node"),
+		`"problem":"no-access"`:                         fmt.Errorf("cannot connect: %w", os.ErrPermission),
+	} {
+		failure = err
+		if w := get(host, "/secret/status"); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("without a node: got %d %s, want %s", w.Code, w.Body, want)
+		}
 	}
 }

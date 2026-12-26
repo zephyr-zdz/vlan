@@ -101,17 +101,41 @@ func ReplaceConfig(path string, config []byte) error {
 	return writeFile(path, config, mode)
 }
 
-// copyProgram installs a file from the directory of the running program.
-func copyProgram(name, target string) error {
+// UI returns the installed graphical front end, which is optional.
+func UI() string { return beside(Program(), "vlan-ui") }
+
+// beside returns the path of another program in the same directory.
+func beside(program, name string) string {
+	return filepath.Join(filepath.Dir(program), name+filepath.Ext(program))
+}
+
+// neighbour returns the running program, or another file from its directory.
+func neighbour(name string) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
+		return "", err
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil || name == "" {
+		return self, err
+	}
+	return filepath.Join(filepath.Dir(self), name), nil
+}
+
+// copyUI installs the graphical front end if it is in the directory of the running
+// program. Without it, one that is installed already stays.
+func copyUI(target string) error {
+	file, err := neighbour(filepath.Base(target))
+	if err != nil || !exists(file) {
 		return err
 	}
-	if self, err = filepath.EvalSymlinks(self); err != nil {
+	return copyProgram(filepath.Base(target), target)
+}
+
+// copyProgram installs a file from the directory of the running program.
+func copyProgram(name, target string) error {
+	self, err := neighbour(name)
+	if err != nil {
 		return err
-	}
-	if name != "" {
-		self = filepath.Join(filepath.Dir(self), name)
 	}
 	if same, err := sameFile(self, target); same || err != nil {
 		return err // the installed program installs itself again

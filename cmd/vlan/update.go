@@ -34,6 +34,7 @@ type updater struct {
 	url      string
 	platform string // as in the names of the published files
 	program  string // the installed one
+	ui       string // where the graphical front end belongs, if this machine should have it
 	roles    []service.Role
 	builtAt  func(program string) time.Time
 	// install lets the new program install itself for a role.
@@ -61,6 +62,9 @@ func updateCommand(flags *flag.FlagSet) runner {
 				u.roles = append(u.roles, role)
 			}
 		}
+		if service.Installed(service.Node) {
+			u.ui = service.UI()
+		}
 		if u.roles == nil {
 			return errors.New("no service is installed on this machine; install one with: vlan service install")
 		}
@@ -77,50 +81,70 @@ func updateCommand(flags *flag.FlagSet) runner {
 func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
 	defer cancel()
-	name := "vlan-" + u.platform
+	extension := ""
 	if strings.HasPrefix(u.platform, "windows-") {
-		name += ".exe"
+		extension = ".exe"
 	}
+	name, ui := "vlan-"+u.platform+extension, "vlan-ui-"+u.platform+extension
 	sums, err := u.fetch(ctx, "SHA256SUMS", 1<<20)
 	if err != nil {
 		return err
 	}
-	want := ""
+	want := map[string]string{}
 	for line := range strings.Lines(string(sums)) {
-		if fields := strings.Fields(line); len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == name {
-			want = fields[0]
+		if fields := strings.Fields(line); len(fields) == 2 {
+			want[strings.TrimPrefix(fields[1], "*")] = fields[0]
 		}
 	}
-	if want == "" {
+	if want[name] == "" {
 		return fmt.Errorf("there is no published program for %s; nothing was changed", u.platform)
 	}
 	installed, err := os.ReadFile(u.program)
 	if err != nil {
 		return err
 	}
-	if checksum(installed) == want {
+	newest := checksum(installed) == want[name]
+	files := []string{name}
+	if u.ui != "" && want[ui] != "" { // not published for every platform
+		present, err := os.ReadFile(u.ui)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if checksum(present) != want[ui] {
+			files = append(files, ui)
+		}
+	}
+	if newest && len(files) == 1 {
 		fmt.Fprintln(out, "This is the newest version.")
 		return nil
 	}
+	if newest && check {
+		fmt.Fprintln(out, "This is the newest version, but its graphical front end vlan-ui is not installed.\n"+
+			"An update adds it.")
+		return nil
+	}
 
-	fmt.Fprintf(out, "Downloading %s from %s\n", name, u.url)
-	program, err := u.fetch(ctx, name, maxProgram)
-	if err != nil {
-		return err
-	}
-	if checksum(program) != want {
-		return errors.New("the checksum of the download is wrong; nothing was changed.\n" +
-			"If a new version is being published right now, try again in a moment")
-	}
 	// Other users may not change the program before it runs.
 	dir, err := os.MkdirTemp("", "vlan-update-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	file := filepath.Join(dir, "vlan"+filepath.Ext(name))
-	if err := os.WriteFile(file, program, 0o700); err != nil {
-		return err
+	file := filepath.Join(dir, "vlan"+extension)
+	targets := map[string]string{name: file, ui: filepath.Join(dir, "vlan-ui"+extension)}
+	for _, name := range files {
+		fmt.Fprintf(out, "Downloading %s from %s\n", name, u.url)
+		program, err := u.fetch(ctx, name, maxProgram)
+		if err != nil {
+			return err
+		}
+		if checksum(program) != want[name] {
+			return fmt.Errorf("the checksum of %s is wrong; nothing was changed.\n"+
+				"If a new version is being published right now, try again in a moment", name)
+		}
+		if err := os.WriteFile(targets[name], program, 0o700); err != nil {
+			return err
+		}
 	}
 	from, to := u.builtAt(u.program), u.builtAt(file)
 	if to.Before(from) {

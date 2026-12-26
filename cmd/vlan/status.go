@@ -9,10 +9,10 @@ import (
 	"io"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
+	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/service"
 )
@@ -88,17 +88,18 @@ func watchStatus(ctx context.Context, socket, named string, style statusStyle, o
 // explain turns the failure to reach the node into what to do about it. The socket is
 // empty unless the user named one.
 func explain(err error, socket string) error {
+	problem := service.Diagnose(err)
 	switch {
-	case errors.Is(err, os.ErrPermission):
+	case problem == service.NoAccess:
 		return errors.New("the node belongs to another user; use sudo")
-	case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED):
+	case problem == service.Unknown:
 		return err
 	case socket != "":
 		return fmt.Errorf("no node answers at %s", socket)
-	case service.Installed(service.Node):
+	case problem == service.Stopped:
 		return errors.New("the node is installed but does not run\n" +
 			"See why with:   vlan logs\nStart it with:  sudo vlan service restart node")
-	case service.Installed(service.Server):
+	case problem == service.ServerOnly:
 		return errors.New("this machine runs the server and no node; see its log with: vlan logs")
 	}
 	return errors.New("no node runs on this machine\nTo set one up, see: vlan help init")
@@ -140,7 +141,7 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 			"If it is new, run this on the VPS. You can choose another name:\n\n"+
 			"  sudo vlan member add %s %s\n\n"+
 			"Otherwise the server is down or its UDP port is blocked. Its log tells more:\n\n"+
-			"  sudo vlan logs server\n", suggestName(), s.Key)
+			"  sudo vlan logs server\n", hosts.SuggestName(), s.Key)
 		return
 	}
 

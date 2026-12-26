@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
@@ -48,18 +49,6 @@ func TestHelp(t *testing.T) {
 	for _, args := range [][]string{{"member"}, {"help", "member"}, {"member", "-h"}} {
 		if out, err := cli(t, args...); err != "" || !strings.Contains(out, "member remove NAME") || strings.Contains(out, "keygen") {
 			t.Errorf("%q: %q, %s", args, out, err)
-		}
-	}
-}
-
-func TestMemberName(t *testing.T) {
-	for host, want := range map[string]string{
-		"lab-pc": "lab-pc", "Zephyrs-MacBook-Pro\n": "zephyrs-macbook-pro", "DESKTOP-1A2B": "desktop-1a2b",
-		"pc.example.com": "pc", "my_pc": "mypc", "-x-": "x", "书房": "NAME", "": "NAME",
-		strings.Repeat("a", 62) + "-b": strings.Repeat("a", 62),
-	} {
-		if got := memberName(host); got != want {
-			t.Errorf("%q becomes %q, want %q", host, got, want)
 		}
 	}
 }
@@ -264,7 +253,7 @@ nas      10.77.0.5  unreachable  -        -
 
 	out.Reset()
 	writeStatus(&out, node.Status{Key: wire.Key{1}}, statusStyle{})
-	if !strings.Contains(out.String(), "member add "+suggestName()+" "+wire.Key{1}.String()) {
+	if !strings.Contains(out.String(), "member add "+hosts.SuggestName()+" "+wire.Key{1}.String()) {
 		t.Errorf("a new device gets no help:\n%s", &out)
 	}
 }

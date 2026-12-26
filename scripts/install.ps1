@@ -71,18 +71,21 @@ param([string]$Join = '')
         & "$env:SystemRoot\System32\icacls.exe" $temp /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Cannot protect the directory for temporary files.' }
 
-        $name = "vlan-windows-$arch.exe"
-        Write-Host "Downloading $name from $BaseUrl"
+        Write-Host "Downloading vlan from $BaseUrl"
         $sums = Join-Path $temp 'SHA256SUMS'
         Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/SHA256SUMS" -OutFile $sums
-        $hash = ''
+        $hashes = @{}
         foreach ($line in Get-Content -LiteralPath $sums) {
             $fields = $line -split '\s+'
-            if ($fields.Count -eq 2 -and $fields[1] -eq $name) { $hash = $fields[0] }
+            if ($fields.Count -eq 2) { $hashes[$fields[1]] = $fields[0] }
         }
-        if (-not $hash) { throw "SHA256SUMS has no entry for $name. Nothing was installed." }
+        # vlan-ui is the graphical front end.
+        foreach ($program in 'vlan', 'vlan-ui') {
+            $name = "$program-windows-$arch.exe"
+            if (-not $hashes.ContainsKey($name)) { throw "SHA256SUMS has no entry for $name. Nothing was installed." }
+            Get-Checked "$BaseUrl/$name" (Join-Path $temp "$program.exe") $hashes[$name]
+        }
         $vlan = Join-Path $temp 'vlan.exe'
-        Get-Checked "$BaseUrl/$name" $vlan $hash
 
         $library = Join-Path $temp 'wintun.dll'
         $present = Join-Path $dir 'wintun.dll'
@@ -113,7 +116,7 @@ param([string]$Join = '')
         # This ends with the command that lets a new device in on the VPS.
         & $vlan service install node -config $config
         if ($LASTEXITCODE -ne 0) { throw 'The installation failed; the message above says why.' }
-        Write-Host "`nThe command vlan works in new terminals."
+        Write-Host "`nThe commands vlan and vlan-ui work in new terminals."
     } finally {
         Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
     }

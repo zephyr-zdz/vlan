@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds vlan for macOS, Linux and Windows and puts it into dist/, together with the
-# installers and the licences:
+# Builds vlan for macOS, Linux and Windows, and its graphical front end vlan-ui for macOS
+# and Windows. Puts them into dist/, together with the installers and the licences:
 #
 #   scripts/publish.sh [--allow-dirty] BASE-URL [SERVER-KEY@ADDRESS]
 #
@@ -14,6 +14,7 @@
 set -eu
 
 platforms='darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64 windows-arm64'
+ui_platforms='darwin-amd64 darwin-arm64 windows-amd64 windows-arm64'
 
 main() {
 	LC_ALL=C
@@ -35,7 +36,10 @@ main() {
 	dist=$root/dist
 	files='SHA256SUMS LICENSES.txt install.sh install.ps1'
 	for platform in $platforms; do
-		files="$files $(program "$platform")"
+		files="$files $(program vlan "$platform")"
+	done
+	for platform in $ui_platforms; do
+		files="$files $(program vlan-ui "$platform")"
 	done
 	check_dist
 	cd "$root"
@@ -52,7 +56,10 @@ main() {
 	new=$(mktemp -d "$root/.dist-new.XXXXXXXXXX")
 	# Hides the directory from git. Otherwise Go would see a change in the tree.
 	echo '*' >"$new/.gitignore"
-	build
+	# shellcheck disable=SC2086 # the lists have to be split
+	build vlan $platforms
+	# shellcheck disable=SC2086
+	build vlan-ui $ui_platforms
 	collect_licenses
 	fill_in
 	(cd "$new" && sha256 vlan-*) >"$new/SHA256SUMS"
@@ -112,20 +119,23 @@ check_dist() {
 	done
 }
 
-# program prints the name of the file for a platform.
+# program prints the name of the file of a program for a platform.
 program() {
-	case $1 in
-	windows-*) echo "vlan-$1.exe" ;;
-	*) echo "vlan-$1" ;;
+	case $2 in
+	windows-*) echo "$1-$2.exe" ;;
+	*) echo "$1-$2" ;;
 	esac
 }
 
+# build builds one of the two programs for the given platforms.
 build() {
-	for platform in $platforms; do
-		file=$(program "$platform")
+	command=$1
+	shift
+	for platform; do
+		file=$(program "$command" "$platform")
 		echo "Building $file"
 		CGO_ENABLED=0 GOOS=${platform%-*} GOARCH=${platform#*-} \
-			go build -trimpath -buildvcs=true -ldflags "-X main.updateURL=$base" -o "$new/$file" ./cmd/vlan
+			go build -trimpath -buildvcs=true -ldflags "-X main.updateURL=$base" -o "$new/$file" "./cmd/$command"
 		# The commit or a file may have changed since the check above.
 		info=$(go version -m "$new/$file")
 		case $info in
@@ -150,7 +160,7 @@ collect_licenses() {
 		add_license "Go standard library" "$license"
 		for platform in $platforms; do
 			GOOS=${platform%-*} GOARCH=${platform#*-} CGO_ENABLED=0 go list -deps \
-				-f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}	{{.Dir}}{{end}}{{end}}' ./cmd/vlan
+				-f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}	{{.Dir}}{{end}}{{end}}' ./cmd/...
 		done | sort -u | while IFS='	' read -r module dir; do
 			[ -z "$module" ] || add_license "$module" "$dir/LICENSE"
 		done

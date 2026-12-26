@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
+	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/service"
 )
 
 // idleExit ends the program some time after its page was closed. Browsers slow
@@ -60,7 +62,7 @@ func run(ctx context.Context, socket string, noBrowser bool) error {
 
 	var lastRequest atomic.Int64
 	lastRequest.Store(time.Now().UnixNano())
-	handler := newHandler(host, token, func(ctx context.Context) (node.Status, error) {
+	handler := newHandler(host, token, hosts.SuggestName(), func(ctx context.Context) (node.Status, error) {
 		lastRequest.Store(time.Now().UnixNano())
 		return control.Status(ctx, socket)
 	})
@@ -91,9 +93,17 @@ func run(ctx context.Context, socket string, noBrowser bool) error {
 	return nil
 }
 
+// answer is what the page gets. Without a node only the problem is set.
+type answer struct {
+	node.Status
+	SuggestedName string          `json:"suggested_name"` // for letting this device in
+	Problem       service.Problem `json:"problem,omitempty"`
+	Error         string          `json:"error,omitempty"`
+}
+
 // newHandler serves the page under /token/. The token keeps out other local
 // users, and the Host check keeps out web pages that rebind their DNS name.
-func newHandler(host, token string, status func(context.Context) (node.Status, error)) http.Handler {
+func newHandler(host, token, name string, status func(context.Context) (node.Status, error)) http.Handler {
 	files, err := fs.Sub(page, "page")
 	if err != nil {
 		panic(err) // the directory is embedded at build time
@@ -102,12 +112,13 @@ func newHandler(host, token string, status func(context.Context) (node.Status, e
 	mux.Handle("GET /"+token+"/", http.StripPrefix("/"+token, http.FileServerFS(files)))
 	mux.HandleFunc("GET /"+token+"/status", func(w http.ResponseWriter, r *http.Request) {
 		s, err := status(r.Context())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
+		a := answer{Status: s, SuggestedName: name}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s) // the page may have been closed
+		if err != nil {
+			a.Problem, a.Error = service.Diagnose(err), err.Error()
+			w.WriteHeader(http.StatusBadGateway)
+		}
+		_ = json.NewEncoder(w).Encode(a) // the page may have been closed
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host {

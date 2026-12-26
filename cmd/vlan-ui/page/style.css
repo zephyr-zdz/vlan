@@ -12,7 +12,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
-main { max-width: 880px; margin: 0 auto; padding: 32px 20px; }
+main { max-width: 1000px; margin: 0 auto; padding: 32px 20px; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
 h1 { margin: 0; font-size: 24px; line-height: 1.25; }
 button { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
@@ -23,16 +23,23 @@ button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; bor
 .good { color: var(--good); }
 .warn { color: var(--warn); }
 .bad { color: var(--bad); }
-section, #notice { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 section { overflow-x: auto; }
-#notice { margin: 0; padding: 20px; white-space: pre-line; }
+section + section { margin-top: 16px; }
+#notice { padding: 16px; }
+#message { margin: 0; white-space: pre-line; }
+.command { display: flex; justify-content: space-between; align-items: start; gap: 16px; margin-top: 10px; padding: 10px 12px; background: var(--bg); border-radius: 6px; font-size: 13px; }
+.command code { font-family: ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.command button { flex: none; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 11px 16px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { color: var(--muted); font-size: 13px; font-weight: 500; }
 td { font-variant-numeric: tabular-nums; }
-td:first-child { font-weight: 600; }
+td:first-child button { color: inherit; font-weight: 600; }
+.address { color: var(--muted); font-size: 13px; }
 .number { text-align: right; }
 #empty { margin: 0; padding: 20px 16px; color: var(--muted); border-bottom: 1px solid var(--line); }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 20px; margin: 0; padding: 14px 16px; font-size: 13px; }
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
+#commands p { margin: 14px 0 0; }

@@ -49,6 +49,10 @@ case "$1 $2" in
 	;;
 "service install")
 	[ -s "$5" ] || exit 1
+	case $(uname -s) in
+	Darwin) [ -x "${0%/*}/vlan-ui" ] || exit 1 ;;
+	*) [ ! -e "${0%/*}/vlan-ui" ] || exit 1 ;;
+	esac
 	echo "` + addMember + `"
 	;;
 esac
@@ -106,6 +110,10 @@ func newMachine(t *testing.T, shell, system, processor string) *machine {
 		program := strings.Replace(fakeVlan, "PLATFORM", platform, 1)
 		m.files["vlan-"+platform] = program
 		fmt.Fprintf(&sums, "%x  vlan-%s\n", sha256.Sum256([]byte(program)), platform)
+	}
+	for _, platform := range []string{"darwin-amd64", "darwin-arm64"} {
+		m.files["vlan-ui-"+platform] = "front end"
+		fmt.Fprintf(&sums, "%x  vlan-ui-%s\n", sha256.Sum256([]byte("front end")), platform)
 	}
 	m.files["SHA256SUMS"] = sums.String()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -250,7 +258,11 @@ func TestFreshInstall(t *testing.T) {
 					t.Error("failed")
 				}
 				m.wantCalls(out, append([]string{callVersion, callInit}, callInstall("node", "TMP/node.json")...)...)
-				if want := []string{"SHA256SUMS", test.program}; !slices.Equal(m.requests, want) {
+				want := []string{"SHA256SUMS", test.program}
+				if test.system == "Darwin" {
+					want = append(want, strings.Replace(test.program, "vlan-", "vlan-ui-", 1))
+				}
+				if !slices.Equal(m.requests, want) {
 					t.Errorf("requests %q, want %q", m.requests, want)
 				}
 				if strings.Contains(out, "Next") || strings.Count(out, "member add") != 1 || !strings.HasSuffix(out, addMember+"\n") {
@@ -527,8 +539,54 @@ func TestTruncated(t *testing.T) {
 	})
 }
 
-// TestPublishArguments runs a copy outside of any repository, so that it cannot
-// build anything even if it accepts an argument.
+func TestFormula(t *testing.T) {
+	data, err := os.ReadFile("formula.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	sums := ""
+	for i, name := range []string{"vlan-darwin-amd64", "vlan-darwin-arm64", "vlan-linux-amd64", "vlan-linux-arm64", "vlan-ui-darwin-amd64", "vlan-ui-darwin-arm64"} {
+		sums += fmt.Sprintf("%064x  %s\n", i+1, name)
+	}
+	for path, content := range map[string]string{"/scripts/formula.sh": string(data), "/dist/SHA256SUMS": sums} {
+		if err := os.MkdirAll(filepath.Dir(dir+path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eachShell(t, func(t *testing.T, shell string) {
+		out, err := exec.Command(shell, dir+"/scripts/formula.sh", "v1.2.3").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"version \"1.2.3\"\n",
+			"/download/v1.2.3/vlan-linux-arm64\"\n      sha256 \"" + fmt.Sprintf("%064x", 4) + "\"\n",
+			"/download/v1.2.3/vlan-ui-darwin-arm64\"\n        sha256 \"" + fmt.Sprintf("%064x", 6) + "\"\n",
+			"#{bin}/vlan version",
+		} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("the formula lacks %q:\n%s", want, out)
+			}
+		}
+		for _, args := range [][]string{nil, {"1.2.3"}, {"v1.2"}, {"v1.2.3\"; system \"x"}} {
+			if out, err := exec.Command(shell, append([]string{dir + "/scripts/formula.sh"}, args...)...).Output(); err == nil || len(out) > 0 {
+				t.Errorf("%q: %v, %s", args, err, out)
+			}
+		}
+	})
+	// A missing program must not leave an empty checksum behind.
+	if err := os.WriteFile(dir+"/dist/SHA256SUMS", []byte(strings.Replace(sums, "vlan-linux-arm64", "other", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", dir+"/scripts/formula.sh", "v1.2.3").Output(); err == nil || len(out) > 0 {
+		t.Errorf("without a checksum: %v, %s", err, out)
+	}
+}
+
 // TestPowerShell checks the installer for Windows as far as that works elsewhere.
 func TestPowerShell(t *testing.T) {
 	data, err := os.ReadFile("install.ps1")
@@ -549,6 +607,8 @@ func TestPowerShell(t *testing.T) {
 	}
 }
 
+// TestPublishArguments runs a copy outside of any repository, so that it cannot
+// build anything even if it accepts an argument.
 func TestPublishArguments(t *testing.T) {
 	data, err := os.ReadFile("publish.sh")
 	if err != nil {

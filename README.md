@@ -19,7 +19,7 @@ routed. The default route and DNS settings stay as they are.
 | Program | Purpose |
 | --- | --- |
 | `vlan` | Headless and complete: server, node and command line. Contains no UI code. |
-| `vlan-ui` | Optional graphical front end, for macOS and Windows; it also builds on Linux. |
+| `vlan-ui` | Optional graphical front end, for macOS and Windows, where the installers and updates include it; it also builds on Linux. |
 
 ## Build
 
@@ -128,6 +128,22 @@ WSL reaches the virtual LAN through Windows, names included, so it needs no node
 own. This was tried with one ping. Other devices reach a service in WSL only through a port that Windows
 forwards.
 
+### With Homebrew
+
+On macOS, or on Linux with Homebrew:
+
+```bash
+brew install zephyr-zdz/tap/vlan
+```
+
+This installs the published programs and builds nothing. It does not set up a node; the
+steps for that are the same as after building, and Homebrew shows them. The service runs
+a copy of its own, because a program with root rights must not be in a directory that an
+ordinary user can change. `brew upgrade` therefore only updates the commands, and
+`sudo vlan update` the service.
+
+### Publish a version
+
 The programs are in a public repository of their own, since downloads from this private
 one need a login. To publish a version, commit it, build the files, and create a
 release from them:
@@ -138,6 +154,13 @@ scripts/publish.sh https://github.com/zephyr-zdz/vlan-releases/releases/latest/d
 
 ```bash
 gh release create VERSION --repo zephyr-zdz/vlan-releases dist/*
+```
+
+Then write the new formula into a checkout of the repository `zephyr-zdz/homebrew-tap`,
+and commit and push it there:
+
+```bash
+scripts/formula.sh VERSION > ../homebrew-tap/Formula/vlan.rb
 ```
 
 The checksums detect damaged downloads. They do not help against someone who controls
@@ -153,6 +176,7 @@ the GitHub account.
 | `sudo vlan update` | Install the version that was published last. `-check` only looks for one. Not for programs that you have built yourself. |
 | `vlan service restart` | Read a configuration that you have edited. |
 | `vlan help COMMAND` | Explain a command. |
+| `vlan-ui` | Show the connections in the browser, in English or Chinese. A click on a name or address copies it. |
 
 `vlan status` and `vlan-ui` work without `sudo` for the user who installed the node.
 

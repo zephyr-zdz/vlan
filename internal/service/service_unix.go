@@ -142,6 +142,8 @@ func (s *system) program() string {
 	return "/usr/local/bin/vlan"
 }
 
+func (s *system) ui() string { return beside(s.program(), "vlan-ui") }
+
 func unitName(role Role) string {
 	if role == Server {
 		return "vlan-server.service"
@@ -174,6 +176,11 @@ func (s *system) install(o Options) error {
 	}
 	if err := copyProgram("", s.path(s.program())); err != nil {
 		return err
+	}
+	if o.Role == Node {
+		if err := copyUI(s.path(s.ui())); err != nil {
+			return err
+		}
 	}
 	text := unit(o)
 	if s.goos == "darwin" {
@@ -210,16 +217,38 @@ func (s *system) install(o Options) error {
 	return err
 }
 
-// linkPath makes the command available in the default search path on macOS.
-const linkPath = "/usr/local/bin/vlan"
+// linkDir is in the default search path on macOS, unlike the directory of the programs.
+const linkDir = "/usr/local/bin"
 
-// link never replaces a file it did not create. Without the link everything but
+// link never replaces a file it did not create. Without the links everything but
 // this convenience works, so errors do not matter.
 func (s *system) link() {
-	if !exists(s.path(linkPath)) {
-		_ = os.MkdirAll(s.path(filepath.Dir(linkPath)), 0o755)
-		_ = os.Symlink(s.program(), s.path(linkPath))
+	for _, program := range []string{s.program(), s.ui()} {
+		link := s.path(filepath.Join(linkDir, filepath.Base(program)))
+		if exists(s.path(program)) && !exists(link) {
+			_ = os.MkdirAll(filepath.Dir(link), 0o755)
+			_ = os.Symlink(program, link)
+		}
 	}
+}
+
+func (s *system) unlink() error {
+	for _, program := range []string{s.program(), s.ui()} {
+		link := s.path(filepath.Join(linkDir, filepath.Base(program)))
+		if target, err := os.Readlink(link); err == nil && target == program {
+			if err := os.Remove(link); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *system) removeUI() error {
+	if err := os.Remove(s.path(s.ui())); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (s *system) uninstall(role Role) error {
@@ -229,12 +258,10 @@ func (s *system) uninstall(role Role) error {
 	}
 	if s.goos == "darwin" {
 		_ = s.run("/bin/launchctl", "bootout", "system/"+launchdLabel) // fails if it is not loaded
-		if target, err := os.Readlink(s.path(linkPath)); err == nil && target == s.program() {
-			if err := os.Remove(s.path(linkPath)); err != nil {
-				return err
-			}
+		if err := s.unlink(); err != nil {
+			return err
 		}
-		return errors.Join(os.Remove(definition), os.Remove(s.path(s.program())), s.forgetNames())
+		return errors.Join(os.Remove(definition), os.Remove(s.path(s.program())), s.removeUI(), s.forgetNames())
 	}
 	if err := s.run("systemctl", "disable", "--now", unitName(role)); err != nil {
 		return err
@@ -243,7 +270,7 @@ func (s *system) uninstall(role Role) error {
 		return err
 	}
 	if role == Node {
-		if err := s.forgetNames(); err != nil {
+		if err := errors.Join(s.removeUI(), s.forgetNames()); err != nil {
 			return err
 		}
 	}

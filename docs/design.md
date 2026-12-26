@@ -91,7 +91,7 @@ exit nodes, subnet routing and any interoperation with ZeroTier.
 | Data plane | Embedded `wireguard-go` with a custom `conn.Bind` | Audited protocol and forward secrecy. We do not design our own bulk encryption. |
 | Control channel | UDP, on the same socket as data | The VPS has to observe the NAT mapping that peers will actually use. |
 | Membership | Explicit allow-list on the VPS | Fits a personal network and leaves no open join endpoint to abuse. |
-| User interface | Headless `vlan` binary plus a separate `vlan-ui` front end | Servers get a binary with no UI code at all. macOS and Windows are the targets of the front end; it also builds on Linux. |
+| User interface | Headless `vlan` binary plus a separate `vlan-ui` front end | Servers get a binary with no UI code at all. The front end is published for macOS and Windows and installed with the node; it also builds on Linux. |
 | Direct first | A working direct path is left only if a relay is clearly better | Direct paths cost nobody else bandwidth and have the fewest parts that can fail. |
 | Relaying | By other nodes. The VPS does not relay unless its `relay` option is on | Gets around symmetric NAT, CGNAT and bad routes. Every node relays by default and can opt out with `no_relay`. |
 | Route metric | Latency and packet loss | These are the goals of relaying. Adding up bandwidth is secondary; see section 9. |
@@ -391,8 +391,13 @@ Dependencies: `golang.zx2c4.com/wireguard` and what it needs (`wintun`,
 
 ## 12. Open questions
 
-1. Is Bonjour discovery on macOS needed? If so, add the mDNS responder from
-   section 5.
+1. Should there be a second way to meet when the VPS is down? A Cloudflare Worker
+   cannot do the same job: as far as we know it receives no UDP, so it does not see the
+   NAT mapping.
+   The devices would have to learn that from public STUN servers and exchange it through
+   the Worker, over WebSocket. That adds a protocol and two third parties, while
+   existing connections survive an outage of the VPS anyway. To be looked at after
+   discovery; not urgent.
 2. How many nodes are there, and which are usually online to relay for others?
 3. Do any networks block or throttle UDP? If so, the TCP fallback moves up.
 

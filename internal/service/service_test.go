@@ -140,6 +140,53 @@ func TestInstall(t *testing.T) {
 	}
 }
 
+// The graphical front end is optional and comes along if it is beside the program.
+func TestInstallUI(t *testing.T) {
+	file, err := neighbour("vlan-ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("front end"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(file)
+	for _, test := range []struct {
+		goos, target, link string
+		role               Role
+	}{
+		{"linux", "/usr/local/bin/vlan-ui", "", Node},
+		{"darwin", darwinDir + "/vlan-ui", "/usr/local/bin/vlan-ui", Node},
+		{"linux", "", "", Server},
+	} {
+		f := newFixture(t, test.goos)
+		if err := f.install(source(t, test.role, "secret")); err != nil {
+			t.Fatal(err)
+		}
+		if test.target == "" {
+			if exists(f.path("/usr/local/bin/vlan-ui")) {
+				t.Error("a server does not need the front end")
+			}
+			continue
+		}
+		if got := f.read(test.target); got != "front end" {
+			t.Errorf("%s: installed %q", test.goos, got)
+		}
+		if test.link != "" {
+			if got, err := os.Readlink(f.path(test.link)); got != test.target {
+				t.Errorf("%s leads to %q, %v", test.link, got, err)
+			}
+		}
+		if err := f.uninstall(test.role); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{test.target, test.link} {
+			if path != "" && exists(f.path(path)) {
+				t.Errorf("%s remains", path)
+			}
+		}
+	}
+}
+
 func TestUninstallRemovesNames(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
 		f := newFixture(t, goos)
@@ -188,7 +235,7 @@ func TestDarwin(t *testing.T) {
 	if !f.installed(Node) || f.installed(Server) || f.uninstall(Server) == nil {
 		t.Error("mistook the node for a server")
 	}
-	if target, err := os.Readlink(f.path(linkPath)); err != nil || target != f.program() {
+	if target, err := os.Readlink(f.path("/usr/local/bin/vlan")); err != nil || target != f.program() {
 		t.Errorf("link: %q, %v", target, err)
 	}
 	// An update stops the old instance and waits for it.
@@ -204,18 +251,18 @@ func TestDarwin(t *testing.T) {
 	if err := f.uninstall(Node); err != nil {
 		t.Fatal(err)
 	}
-	if exists(f.path(linkPath)) {
+	if exists(f.path("/usr/local/bin/vlan")) {
 		t.Error("the link remains")
 	}
 
 	// A file of someone else at the place of the link stays.
-	if err := os.WriteFile(f.path(linkPath), []byte("mine"), 0o600); err != nil {
+	if err := os.WriteFile(f.path("/usr/local/bin/vlan"), []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(f.install(o), f.uninstall(Node)); err != nil {
 		t.Fatal(err)
 	}
-	if f.read(linkPath) != "mine" {
+	if f.read("/usr/local/bin/vlan") != "mine" {
 		t.Error("replaced a foreign file")
 	}
 	if slices.ContainsFunc(f.calls, func(c string) bool { return strings.Contains(c, "systemctl") }) {

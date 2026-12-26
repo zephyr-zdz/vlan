@@ -128,6 +128,9 @@ func Install(o Options) error {
 	if err := copyProgram("", program); err != nil {
 		return err
 	}
+	if err := copyUI(UI()); err != nil {
+		return err
+	}
 	if err := changePath(withDir); err != nil {
 		return err
 	}
@@ -175,7 +178,7 @@ func Uninstall(role Role) (string, error) {
 		return "", err
 	}
 	return configDir(), errors.Join(hosts.System().Update(nil), changePath(withoutDir),
-		makeWay(Program()), makeWay(filepath.Join(programDir(), "wintun.dll")))
+		makeWay(Program()), makeWay(UI()), makeWay(filepath.Join(programDir(), "wintun.dll")))
 }
 
 // makeWay removes a program. Windows does not allow that while it runs, and it may be
