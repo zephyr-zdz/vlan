@@ -65,11 +65,26 @@ Without the mailbox they did not find each other within 40 s. With it, at Cloudf
 had a direct path between their public addresses about 9 s after the start. Each was tried
 once.
 
+It was also tried once with the installed services of six devices and version 0.7.1. The
+server was stopped, then the Mac and the Linux machine in the other network restarted
+within 7 s, both with other ports. Counted from its start, each had direct paths to all
+five others after 4.4 s and 4.0 s, of which about 3 s were the wait for the server. Both
+used the mailbox only afterwards: the other four devices were online all the time, so what
+the nodes remember and the introductions were enough.
+
 A port of the home router (Asus, MiniUPnPd 2.2) was opened with UPnP, while the Linux
 machine in the other network sent it a packet every 0.4 s. None arrived before, and 20 in
 the 8 s that the port was open. Afterwards the router still let that flow through, which
 it already knew, but no packet of a new one, and had no entry for the port. A connection
 that is possible only with such a port has not been tried yet.
+
+With such ports, devices in one LAN can also reach each other through the public address of
+their router, and in version 0.7.1 they often did. Seven alternating rounds between two
+devices on Wi-Fi, measured without the tunnel, showed no clear difference: a median
+round-trip time of 4.7 and 4.8 ms, and between 221 and 234 Mbit/s either way. Wired
+devices were not measured. The next version prefers the local network. When the same two
+devices started four times with each version, 2 of 8 paths led through the public address
+with version 0.7.1, and none with the change.
 
 Removing a member was tried once, with a node on the VPS that had direct paths to both
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
@@ -365,6 +380,9 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   servers of Cloudflare, but only when somebody runs it.
 - A path counts as usable only after a `Pong` that echoes a random transaction
   ID, so spoofed or replayed packets cannot redirect traffic.
+- Among several addresses that work, one that the peer has in the local network is used
+  unless another takes less than half the time and saves 10 ms. Otherwise the node changes
+  only for one that is a fifth faster.
 - The direct path is pinged every 2 s, which also keeps the NAT mapping open. A node
   that sends data and hears nothing for 500 ms sends one more ping at once.
 - When an answer is overdue (200 ms plus twice the usual round-trip time), the node
