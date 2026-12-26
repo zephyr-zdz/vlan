@@ -1,0 +1,248 @@
+package node_test
+
+import (
+	"encoding/binary"
+	"math/rand/v2"
+	"net/netip"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/simnet"
+)
+
+const echoEvery = 50 * time.Millisecond
+
+var (
+	hostA = netip.MustParseAddr("198.51.100.1")
+	hostB = netip.MustParseAddr("198.51.100.2")
+)
+
+// trio is a network of n0 and n1, which exchange data, and n2, which can relay.
+type trio struct {
+	t       *testing.T
+	network simnet.Network
+	nodes   []*node.Node
+	packets atomic.Int64 // sent by anyone
+
+	mu       sync.Mutex
+	answered map[uint32]bool
+	next     uint32
+}
+
+func newTrio(t *testing.T) *trio {
+	n := &trio{t: t, answered: map[uint32]bool{}}
+	ready := make(chan struct{})
+	n.nodes = startWith(t, options{onTunnel: func(i int, message []byte, from node.Source) {
+		<-ready
+		seq := binary.BigEndian.Uint32(message[4:])
+		if i == 1 {
+			n.nodes[1].AnswerTunnel(from, [][]byte{append([]byte(nil), message...)})
+			return
+		}
+		n.mu.Lock()
+		n.answered[seq] = true
+		n.mu.Unlock()
+	}}, n.network.Host("203.0.113.1", simnet.Open), serverAddr,
+		n.network.Host(hostA.String(), simnet.PortRestricted), n.network.Host(hostB.String(), simnet.PortRestricted),
+		n.network.Host("198.51.100.3", simnet.PortRestricted))
+	close(ready)
+	n.network.SetLatency(func(_, _ netip.Addr) time.Duration { return 10 * time.Millisecond })
+	n.network.SetTap(func([]byte) { n.packets.Add(1) })
+	time.Sleep(70 * time.Second)
+	n.want(node.PathDirect)
+	return n
+}
+
+func (n *trio) want(kind node.PathKind) {
+	n.t.Helper()
+	if p := path(n.t, n.nodes[0], "n1"); p.Path != kind {
+		n.t.Fatalf("got %+v, want %v", p, kind)
+	}
+}
+
+// echo sends data from n0 to n1 for a while, which n1 returns. It returns the longest
+// time without an answer and the share of lost messages.
+func (n *trio) echo(during time.Duration) (gap time.Duration, loss float64) {
+	n.t.Helper()
+	to := path(n.t, n.nodes[0], "n1").Key
+	first := n.next
+	for range during / echoEvery {
+		message := make([]byte, 64)
+		message[0] = 4 // WireGuard data
+		binary.BigEndian.PutUint32(message[4:], n.next)
+		n.next++
+		n.nodes[0].SendTunnel(to, [][]byte{message})
+		time.Sleep(echoEvery)
+	}
+	time.Sleep(time.Second)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	run, lost := time.Duration(0), 0
+	for seq := first; seq < n.next; seq++ {
+		if n.answered[seq] {
+			run = 0
+			continue
+		}
+		lost++
+		run += echoEvery
+		gap = max(gap, run)
+	}
+	return gap, float64(lost) / float64(n.next-first)
+}
+
+// switches watches the path from n0 to n1 and counts how often its kind changes.
+func (n *trio) switches(during time.Duration) int {
+	last, count := path(n.t, n.nodes[0], "n1").Path, 0
+	for range during / (100 * time.Millisecond) {
+		time.Sleep(100 * time.Millisecond)
+		if now := path(n.t, n.nodes[0], "n1").Path; now != last {
+			last = now
+			count++
+		}
+	}
+	return count
+}
+
+func between(from, to netip.AddrPort) bool {
+	return from.Addr() == hostA && to.Addr() == hostB || from.Addr() == hostB && to.Addr() == hostA
+}
+
+func TestFailoverIsFast(t *testing.T) {
+	for name, drop := range map[string]func(from, to netip.AddrPort) bool{
+		"both directions": between,
+		"one direction":   func(from, to netip.AddrPort) bool { return between(from, to) && to.Addr() == hostB },
+		"way back":        func(from, to netip.AddrPort) bool { return between(from, to) && to.Addr() == hostA },
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The moment of the failure relative to the regular probes matters.
+			for offset := time.Duration(0); offset < 2*time.Second; offset += 330 * time.Millisecond {
+				synctest.Test(t, func(t *testing.T) {
+					n := newTrio(t)
+					n.echo(3*time.Second + offset)
+					n.network.SetDrop(drop)
+					gap, _ := n.echo(10 * time.Second)
+					n.want(node.PathRelay)
+					t.Logf("offset %v: interrupted for %v", offset, gap)
+					if gap > 2500*time.Millisecond {
+						t.Errorf("offset %v: interrupted for %v", offset, gap)
+					}
+
+					// The way back must not lose anything, and wait until punching works.
+					n.network.SetDrop(nil)
+					if gap, _ := n.echo(80 * time.Second); gap > 0 {
+						t.Errorf("returning to the direct path interrupted for %v", gap)
+					}
+					n.want(node.PathDirect)
+				})
+			}
+		})
+	}
+}
+
+func TestIdleFailover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newTrio(t)
+		n.network.SetDrop(between)
+		time.Sleep(3500 * time.Millisecond)
+		n.want(node.PathRelay)
+	})
+}
+
+func TestLossIsNoticedSoon(t *testing.T) {
+	var times []time.Duration
+	for seed := range uint64(40) {
+		synctest.Test(t, func(t *testing.T) {
+			n := newTrio(t)
+			random := rand.New(rand.NewPCG(seed, 1)) // called with the network locked
+			n.network.SetDrop(func(from, to netip.AddrPort) bool {
+				return between(from, to) && to.Addr() == hostB && random.IntN(100) < 30
+			})
+			began := time.Now()
+			for path(t, n.nodes[0], "n1").Path != node.PathRelay {
+				n.echo(500 * time.Millisecond)
+				if time.Since(began) > time.Minute {
+					t.Fatalf("seed %d: still on the lossy path after a minute", seed)
+				}
+			}
+			times = append(times, time.Since(began))
+			if _, loss := n.echo(20 * time.Second); loss > 0.01 {
+				t.Errorf("seed %d: lost %.0f%% after the switch", seed, 100*loss)
+			}
+		})
+	}
+	slices.Sort(times)
+	t.Logf("switched after %v in the middle, %v at most", times[len(times)/2], times[len(times)-1])
+	if times[len(times)/2] > 8*time.Second {
+		t.Error("too slow")
+	}
+}
+
+// When everything stalls, for example the Wi-Fi, a relay does not help.
+func TestStallDoesNotSwitch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newTrio(t)
+		for stall := 300 * time.Millisecond; stall < 8*time.Second; stall += 170 * time.Millisecond {
+			n.network.SetDrop(func(from, to netip.AddrPort) bool { return from.Addr() == hostA || to.Addr() == hostA })
+			go func() {
+				time.Sleep(stall)
+				n.network.SetDrop(nil)
+			}()
+			if count := n.switches(30 * time.Second); count > 0 {
+				t.Errorf("a stall of %v switched the path %d times", stall, count)
+			}
+		}
+	})
+}
+
+// Loss on the common link of all routes is no reason to switch either.
+func TestSharedLossSeldomSwitches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newTrio(t)
+		random := rand.New(rand.NewPCG(3, 4))
+		n.network.SetDrop(func(from, to netip.AddrPort) bool {
+			return (from.Addr() == hostA || to.Addr() == hostA) && random.IntN(100) < 10
+		})
+		count := n.switches(10 * time.Minute)
+		t.Logf("switched %d times in 10 minutes", count)
+		if count > 10 {
+			t.Errorf("switched %d times", count)
+		}
+	})
+}
+
+// A direct path that fails again and again has to prove itself for longer.
+func TestUnstableDirectPathDoesNotFlap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newTrio(t)
+		began := time.Now()
+		n.network.SetDrop(func(from, to netip.AddrPort) bool {
+			return between(from, to) && time.Since(began)%(10*time.Second) < 3*time.Second
+		})
+		count := n.switches(5 * time.Minute)
+		t.Logf("switched %d times in 30 outages", count)
+		if count > 12 {
+			t.Errorf("switched %d times", count)
+		}
+	})
+}
+
+func TestHealthyPathsNeedLittleTraffic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newTrio(t)
+		n.packets.Store(0)
+		time.Sleep(10 * time.Minute)
+		idle := float64(n.packets.Load()) / 600
+		n.packets.Store(0)
+		n.echo(time.Minute)
+		busy := float64(n.packets.Load()-2*int64(time.Minute/echoEvery)) / 61
+		t.Logf("control packets per second in the whole network: %.2f idle, %.2f busy", idle, busy)
+		if busy > idle*1.2 {
+			t.Error("traffic in both directions causes extra probes")
+		}
+	})
+}

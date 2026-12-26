@@ -6,7 +6,7 @@ are implemented too. Everything else marked M3 or later is a plan. Tested on rea
 work in both directions, at about the speed of the Wi-Fi underneath (230 to 300
 Mbit/s). Broadcast and multicast work from Linux to macOS. In the other direction
 the packets reached the Linux interface, but its firewall dropped them. Not tested
-on real networks: Windows, relaying and `capture_broadcast`.
+on real networks: Windows and `capture_broadcast`.
 
 NAT traversal worked between an iPhone hotspot and the home LAN. One side used IPv6
 and the other IPv4 through a NAT that rewrote the port. 40 pings had no loss and the
@@ -19,6 +19,23 @@ the server was down, kept trying for more than three minutes, and connected by
 themselves within a second of each other once it was up. After a reboot of the Ubuntu
 machine, its service started and had a direct path to the Mac 17 seconds after boot.
 Restarting after a crash has not been tried yet.
+
+Relaying was tested with a relay-only node on the VPS, while a firewall rule on the
+Ubuntu machine dropped packets from the Mac (ping every 0.2 s). The same test ran
+once with commit 38286d7, and once with the faster switching of sections 7 and 8:
+
+| Direct path | Version | Until the relay took over | Lost before | Lost after | Back to direct |
+| --- | --- | --- | --- | --- | --- |
+| Blocked | 38286d7 | 11 s | 100% | 0% | 47 s after the block ended |
+| Blocked | faster | 1.3 s | 100% | 0% | 53 s after the block ended |
+| 30% loss | 38286d7 | 26 s | 32% | 0% | 66 s after the loss ended |
+| 30% loss | faster | 4.8 s | 26% | 0% | 149 s after the loss ended |
+
+The relay added about 10 ms. In simulations the faster version needs 0.9 to 1.9 s
+after a direct path in use is blocked, and typically 6 s (at most 15 s in 40 runs)
+after 30% loss begins. The return after loss probably takes longer now because the
+loss is measured higher at first, and then falls slowly at one ping every 2 s.
+Nothing was lost while waiting for it.
 
 ## 1. Goal
 
@@ -198,8 +215,18 @@ endpoint until the next genuine registration.
   that burst every 60 s while no direct path exists.
 - A path counts as usable only after a `Pong` that echoes a random transaction
   ID, so spoofed or replayed packets cannot redirect traffic.
-- The direct path is pinged every 2 s, which also keeps the NAT mapping open, and
-  is declared dead after 12 s of silence.
+- The direct path is pinged every 2 s, which also keeps the NAT mapping open. A node
+  that sends data and hears nothing for 500 ms sends one more ping at once.
+- When an answer is overdue (200 ms plus twice the usual round-trip time), the node
+  pings the path, all relays every 200 ms, and other addresses of the peer every
+  500 ms. After 800 ms plus twice the round-trip time without any answer the path is
+  down.
+- A path that is down is left only for one that has answered in the meantime and
+  without a break for 300 ms. If everything stalls, as Wi-Fi sometimes does, all
+  paths fail together and nothing changes. Without an alternative, the path is
+  declared dead after 12 s.
+- After an outage the direct path has to last 5 s before it replaces a working relay.
+  This time doubles, up to a minute, if it fails again within five minutes.
 - Punching is retried every minute while a peer is reachable only through a relay.
 
 Expected result by NAT type, which the simulated-network tests check:
@@ -228,6 +255,10 @@ Implemented in M1:
   cost and saves more than 50 ms. In practice this means roughly 7% loss or more,
   or a large detour in the direct route. It returns once the relay's cost is no
   longer at least 25% lower.
+- After a lost or overdue ping, the path in use is pinged every 200 ms for 10 s, at most once a
+  minute, to measure the loss soon. Loss counts against the direct path only if it
+  goes on while the relay works, since an idle relay did not take part in earlier
+  trouble.
 - Relays not in use are compared once a minute, and every 2 s while the active
   path loses more than 2% or is missing.
 - The VPS relays only if `relay` is on in its configuration. It is then treated

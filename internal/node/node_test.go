@@ -31,6 +31,7 @@ func identity(t *testing.T) *wire.Identity {
 type options struct {
 	serverRelays bool
 	noRelay      int // index of a node that does not relay, if not 0
+	onTunnel     func(node int, message []byte, from node.Source)
 }
 
 // start runs a server and one node per conn, and stops them with the test. The
@@ -63,8 +64,12 @@ func startWith(t *testing.T, o options, server coord.Conn, addr netip.AddrPort, 
 	go func() { done <- s.Serve(ctx, server) }()
 	var nodes []*node.Node
 	for i, conn := range conns {
+		var onTunnel func([]byte, node.Source)
+		if o.onTunnel != nil {
+			onTunnel = func(message []byte, from node.Source) { o.onTunnel(i, message, from) }
+		}
 		n, err := node.New(node.Config{
-			Identity: ids[i], ServerKey: serverID.Public(), Log: log,
+			Identity: ids[i], ServerKey: serverID.Public(), Log: log, OnTunnel: onTunnel,
 			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{addr}, nil },
 			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
 			NoRelay:        i > 0 && i == o.noRelay,

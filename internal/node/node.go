@@ -22,17 +22,42 @@ import (
 
 const (
 	tickInterval     = 500 * time.Millisecond
+	fastTick         = 100 * time.Millisecond // while an answer is outstanding
 	registerInterval = 25 * time.Second
 	registerRetry    = 2 * time.Second
 	serverTimeout    = 40 * time.Second // one missed registration and its retries
 	resolveAfter     = time.Minute      // without an answer from the server
 
 	punchFor      = 10 * time.Second
+	punchPing     = 500 * time.Millisecond
 	punchInterval = time.Minute // start to start, while there is no direct path
 
 	pathPing    = 2 * time.Second // for the direct path and the relay in use
 	pathTimeout = 12 * time.Second
-	probeExpiry = 3 * time.Second // later answers count as lost
+	probeExpiry = 3 * time.Second // later answers are ignored
+
+	// A path is suspect when an answer is overdue, and down when all probes since
+	// then stay unanswered. A route that is down is left only for one that has
+	// answered in the meantime. These times are in addition to twice the usual
+	// round-trip time.
+	suspectAfter = 200 * time.Millisecond
+	downAfter    = 800 * time.Millisecond
+	lateAfter    = time.Second // later answers count as lost
+	// The other route also has to have worked without a break for this long.
+	proofTime = 300 * time.Millisecond
+
+	urgentPing = 200 * time.Millisecond // while the path in use is suspect
+	usePing    = 500 * time.Millisecond // while sending without hearing anything
+
+	// After a lost probe the path is examined closely, to measure the loss soon.
+	examineFor   = 10 * time.Second
+	examineEvery = time.Minute // start to start
+
+	// After a direct path went down, it has to last this long before it replaces a
+	// working relay. The time doubles with each failure that soon follows another.
+	minHold    = 5 * time.Second
+	maxHold    = time.Minute
+	forgetHold = 5 * time.Minute
 
 	// Relays that are not in use are probed at these intervals, or as often as
 	// the path in use while that is lossy or missing.
@@ -42,6 +67,7 @@ const (
 
 	// lossSmoothing is the weight of one probe in the loss estimate.
 	lossSmoothing = 1.0 / 32
+	forgetLoss    = time.Minute
 
 	peerExpiry    = 80 * time.Second // without news from the server
 	maxCandidates = 16
@@ -144,6 +170,9 @@ type path struct {
 	rtt      time.Duration
 	loss     float64
 	since    time.Time // when it last came to life
+	waiting  time.Time // when the first probe after the last answer was sent, or zero
+	steady   time.Time // when it last started to answer without a break
+	lastLost time.Time // when the latest probe that was lost was sent
 	lastPong time.Time
 	lastPing time.Time
 }
@@ -152,14 +181,44 @@ func (p *path) alive(now time.Time) bool {
 	return p != nil && !p.lastPong.IsZero() && now.Sub(p.lastPong) < pathTimeout
 }
 
-func (p *path) answered(rtt time.Duration, now time.Time) {
+func (p *path) suspect(now time.Time) bool { return p.silent(now, suspectAfter) }
+func (p *path) down(now time.Time) bool    { return p.silent(now, downAfter) }
+
+func (p *path) silent(now time.Time, limit time.Duration) bool {
+	return p != nil && !p.waiting.IsZero() && now.Sub(p.waiting) > limit+2*p.rtt
+}
+
+// probed records that a probe was sent.
+func (p *path) probed(now time.Time) {
+	if p.waiting.IsZero() || !p.alive(now) {
+		p.waiting = now
+	}
+	p.lastPing = now
+}
+
+func (p *path) answered(sent probe, now time.Time) {
+	rtt := now.Sub(sent.sent)
+	if !p.alive(now) || p.suspect(now) {
+		p.steady = now
+	}
 	if p.alive(now) {
 		p.rtt = (7*p.rtt + rtt) / 8
-		p.loss -= p.loss * lossSmoothing
+		if !sent.lost {
+			p.loss -= p.loss * lossSmoothing
+		}
 	} else {
-		p.rtt, p.loss, p.since = rtt, 0, now
+		p.rtt, p.loss, p.since = rtt, p.recentLoss(now), now
 	}
-	p.lastPong = now
+	p.lastPong, p.waiting = now, time.Time{}
+}
+
+// recentLoss is the loss to assume for a path that comes back to life. A very lossy
+// one can be silent for so long that it seems dead, and is no better afterwards.
+func (p *path) recentLoss(now time.Time) float64 {
+	if now.Sub(p.lastLost) < forgetLoss {
+		return p.loss
+	}
+	return 0
 }
 
 // lost records an unanswered probe. Probes sent before the path came to life do
@@ -167,6 +226,9 @@ func (p *path) answered(rtt time.Duration, now time.Time) {
 func (p *path) lost(sent, now time.Time) {
 	if p.alive(now) && !sent.Before(p.since) {
 		p.loss += (1 - p.loss) * lossSmoothing
+		if sent.After(p.lastLost) {
+			p.lastLost = sent
+		}
 	}
 }
 
@@ -177,6 +239,7 @@ func (p *path) cost() time.Duration {
 type probe struct {
 	route route
 	sent  time.Time
+	lost  bool // counted as lost, but may still be answered
 }
 
 type peer struct {
@@ -190,6 +253,23 @@ type peer struct {
 	relays     map[wire.Key]*path
 	active     route
 	punchStart time.Time
+	lastPunch  time.Time
+
+	heard          time.Time // when the latest WireGuard message arrived
+	examineStart   time.Time
+	hold           time.Duration // see minHold
+	lastDirectFail time.Time
+}
+
+// path returns the path of a route in use, or nil.
+func (p *peer) path(r route) *path {
+	switch r.kind() {
+	case PathDirect:
+		return &p.direct
+	case PathRelay:
+		return p.relays[r.via]
+	}
+	return nil
 }
 
 // Node is one member of the network.
@@ -208,6 +288,7 @@ type Node struct {
 	observed     [2]netip.AddrPort // IPv4, IPv6
 	peers        map[wire.Key]*peer
 	changed      chan struct{}
+	wake         chan struct{} // makes Run look after the paths at once
 }
 
 // New returns a node that is not running yet.
@@ -216,7 +297,7 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server public key: %w", err)
 	}
-	return &Node{cfg: cfg, server: server, peers: map[wire.Key]*peer{}, changed: make(chan struct{}, 1)}, nil
+	return &Node{cfg: cfg, server: server, peers: map[wire.Key]*peer{}, changed: make(chan struct{}, 1), wake: make(chan struct{}, 1)}, nil
 }
 
 // Run operates the node on conn until ctx is cancelled. It closes conn.
@@ -233,18 +314,19 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 		cancel(n.readLoop(ctx, conn))
 	}()
 
-	ticker := time.NewTicker(tickInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	resolvedAt := time.Time{}
 	for ctx.Err() == nil {
 		if n.needsResolve(resolvedAt) {
 			resolvedAt = time.Now()
 			n.resolve(ctx)
 		}
-		n.tick(time.Now())
+		timer.Reset(n.tick(time.Now()))
 		select {
 		case <-ctx.Done():
-		case <-ticker.C:
+		case <-timer.C:
+		case <-n.wake:
 		}
 	}
 	conn.Close()
@@ -300,6 +382,9 @@ func (n *Node) SendTunnel(to wire.Key, messages [][]byte) {
 	var addr netip.AddrPort
 	var relay *wire.Channel
 	if p := n.peers[to]; p != nil {
+		if now := time.Now(); now.Sub(p.heard) >= usePing {
+			n.check(p, now)
+		}
 		switch {
 		case p.active.addr.IsValid():
 			addr = p.active.addr
@@ -319,6 +404,17 @@ func (n *Node) SendTunnel(to wire.Key, messages [][]byte) {
 			m = relay.SealTunnel(wire.TypeRelay, to, m)
 		}
 		n.writeTo(conn, addr, m)
+	}
+}
+
+// check probes the path in use soon, because something hints at a problem.
+func (n *Node) check(p *peer, now time.Time) {
+	if used := p.path(p.active); used != nil && now.Sub(used.lastPong) >= usePing && now.Sub(used.lastPing) >= usePing {
+		n.ping(p, p.active, now)
+		select {
+		case n.wake <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -429,6 +525,7 @@ func (n *Node) readLoop(ctx context.Context, conn Conn) error {
 
 func (n *Node) handle(src netip.AddrPort, packet []byte) {
 	if wire.IsTunnel(packet) {
+		n.hear(src)
 		if n.cfg.OnTunnel != nil {
 			n.cfg.OnTunnel(packet, Source{Addr: src})
 		}
@@ -465,6 +562,19 @@ func (n *Node) handle(src netip.AddrPort, packet []byte) {
 		}
 	case wire.TypeRelayed:
 		n.handleRelayed(n.cfg.ServerKey, body)
+	}
+}
+
+// hear notes that a WireGuard message arrived directly. The address may be forged,
+// which at worst delays noticing a problem until the next regular probe.
+func (n *Node) hear(src netip.AddrPort) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, p := range n.peers {
+		if p.directAddr == src {
+			p.heard = time.Now()
+			return
+		}
 	}
 }
 
@@ -507,10 +617,17 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 		return
 	}
 	n.mu.Lock()
+	now := time.Now()
 	conn, other := n.conn, n.peers[key]
 	var next netip.AddrPort
-	if other != nil && other.direct.alive(time.Now()) {
+	if other != nil && other.direct.alive(now) {
 		next = other.directAddr
+	}
+	if other != nil && typ == wire.TypeRelayed {
+		if other.active.kind() == PathDirect {
+			n.check(other, now) // the peer may have noticed a problem first
+		}
+		other.heard = now
 	}
 	n.mu.Unlock()
 	switch {
@@ -569,7 +686,7 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 	})
 	info.Endpoints = info.Endpoints[:min(len(info.Endpoints), maxCandidates)]
 	if p.infoAt.IsZero() || !slices.Equal(info.Endpoints, p.info.Endpoints) {
-		p.punchStart = now
+		p.punchStart, p.lastPunch = now, time.Time{}
 	}
 	if p.infoAt.IsZero() || info.IP != p.info.IP {
 		n.notify()
@@ -636,17 +753,22 @@ func (p *peer) addReflexive(src netip.AddrPort) {
 // confirm records an answered probe. The path is the route that was probed, not
 // the one the answer came from.
 func (p *peer) confirm(sent probe, now time.Time) {
-	rtt := now.Sub(sent.sent)
 	if sent.route.kind() == PathRelay {
-		p.relays[sent.route.via].answered(rtt, now)
+		p.relays[sent.route.via].answered(sent, now)
 		return
 	}
-	if sent.route.addr == p.directAddr {
-		p.direct.answered(rtt, now)
-	} else if !p.direct.alive(now) || rtt < p.direct.rtt*4/5 {
-		// Switch only for a clear gain, so that similar addresses do not flap.
+	rtt := now.Sub(sent.sent)
+	switch alive := p.direct.alive(now); {
+	case sent.route.addr == p.directAddr:
+		p.direct.answered(sent, now)
+	case !alive:
 		p.directAddr = sent.route.addr
-		p.direct = path{rtt: rtt, since: now, lastPong: now, lastPing: now}
+		p.direct = path{rtt: rtt, loss: p.direct.recentLoss(now), lastLost: p.direct.lastLost, since: now, lastPong: now, lastPing: now, steady: now}
+	case p.direct.down(now) || rtt < p.direct.rtt*4/5:
+		// Switch only for a clear gain, so that similar addresses do not flap. They
+		// often share a link, so the loss stays until measured otherwise.
+		p.directAddr = sent.route.addr
+		p.direct = path{rtt: rtt, loss: p.direct.loss, lastLost: p.direct.lastLost, since: p.direct.since, lastPong: now, lastPing: now, steady: now}
 	}
 }
 
@@ -655,13 +777,24 @@ func (p *peer) confirm(sent probe, now time.Time) {
 // round-trip time, loss and a penalty for relays.
 func (n *Node) choose(p *peer, now time.Time) {
 	const never = time.Duration(1<<63 - 1)
+	used := p.path(p.active)
+	failing := used.alive(now) && used.down(now)
+	usable := func(r *path) bool {
+		if r == used {
+			return r.alive(now) && !failing
+		}
+		// If everything stalls, for example the Wi-Fi, changing the route is useless.
+		// So another one has to prove that it works while the one in use does not.
+		return r.alive(now) && !r.down(now) &&
+			(!failing || r.lastPong.After(used.waiting) && now.Sub(r.steady) >= proofTime)
+	}
 	direct, relayed := never, never
 	var relay wire.Key
-	if p.direct.alive(now) {
+	if usable(&p.direct) {
 		direct = p.direct.cost()
 	}
 	for via, r := range p.relays {
-		if !r.alive(now) || via != n.cfg.ServerKey && !n.peers[via].direct.alive(now) {
+		if !usable(r) || via != n.cfg.ServerKey && !n.peers[via].direct.alive(now) {
 			continue
 		}
 		cost := r.cost() + relayPenalty
@@ -675,16 +808,36 @@ func (n *Node) choose(p *peer, now time.Time) {
 	if relay != (wire.Key{}) {
 		relayed = p.relays[relay].cost() + relayPenalty
 	}
+	// Idle relays did not take part in earlier trouble, such as a Wi-Fi that stalled.
+	// So the loss counts against the direct path only if it goes on while the relay
+	// works.
+	present := direct
+	if relay != (wire.Key{}) && direct != never && !p.direct.lastLost.After(p.relays[relay].steady) {
+		present = p.direct.rtt
+	}
 	next := route{}
 	switch {
 	case direct == never && relayed == never:
+		if failing {
+			return // nothing better is known, so hope for the best until it times out
+		}
 	case direct == never:
 		next.via = relay
-	case relayed < direct/2 && direct-relayed > relayGain,
-		p.active.kind() == PathRelay && relayed < direct*3/4: // do not flap
+	case relayed < present/2 && present-relayed > relayGain,
+		p.active.kind() == PathRelay && relayed < direct*3/4, // do not flap
+		p.active.kind() == PathRelay && relayed != never && now.Sub(p.direct.since) < p.hold:
 		next.via = relay
 	default:
 		next.addr = p.directAddr
+	}
+	if failing && p.active.kind() == PathDirect && next.kind() == PathRelay {
+		p.hold = min(2*p.hold, maxHold)
+		if p.hold == 0 || now.Sub(p.lastDirectFail) > forgetHold {
+			p.hold = minHold
+		}
+		p.lastDirectFail = now
+		p.direct = path{} // has to be confirmed anew
+		p.punchStart, p.lastPunch = now, time.Time{}
 	}
 	if next == p.active {
 		return
@@ -712,7 +865,8 @@ func (n *Node) choose(p *peer, now time.Time) {
 	n.cfg.Log.LogAttrs(context.Background(), level, message, attrs...)
 }
 
-func (n *Node) tick(now time.Time) {
+// tick does what is due and returns when to call it again.
+func (n *Node) tick(now time.Time) time.Duration {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	wait := registerInterval
@@ -722,11 +876,19 @@ func (n *Node) tick(now time.Time) {
 	if now.Sub(n.lastRegister) >= wait {
 		n.register(now)
 	}
+	next := tickInterval
 	for _, p := range n.peers {
 		n.maintain(p, now)
 		n.choose(p, now)
+		if used := p.path(p.active); used != nil && (!used.waiting.IsZero() || p.examined(now)) {
+			next = fastTick
+		}
 	}
+	return next
 }
+
+// examined reports whether the path in use gets a closer look after a loss.
+func (p *peer) examined(now time.Time) bool { return now.Sub(p.examineStart) < examineFor }
 
 func (n *Node) register(now time.Time) {
 	if len(n.serverAddrs) == 0 {
@@ -748,30 +910,49 @@ func (n *Node) register(now time.Time) {
 
 // maintain sends the probes that are due for a peer.
 func (n *Node) maintain(p *peer, now time.Time) {
+	used := p.path(p.active)
 	for tx, sent := range p.probes {
-		if now.Sub(sent.sent) > probeExpiry {
+		age := now.Sub(sent.sent)
+		if age > probeExpiry {
 			delete(p.probes, tx)
-			if sent.route.kind() == PathRelay {
-				p.relays[sent.route.via].lost(sent.sent, now)
-			} else if sent.route.addr == p.directAddr {
-				p.direct.lost(sent.sent, now)
-			}
+			continue
 		}
+		var over *path
+		if sent.route.kind() == PathRelay || sent.route.addr == p.directAddr {
+			over = p.path(sent.route)
+		}
+		if over != nil && !sent.lost && age > lateAfter+2*over.rtt {
+			sent.lost = true
+			p.probes[tx] = sent
+			over.lost(sent.sent, now)
+		}
+	}
+	suspect := used.alive(now) && used.suspect(now)
+	if suspect && now.Sub(p.examineStart) >= examineEvery {
+		p.examineStart = now
+	}
+	pingWait := pathPing
+	if suspect || p.examined(now) {
+		pingWait = urgentPing
 	}
 	// Paths in use are kept up even if the server is gone.
 	directAlive := p.direct.alive(now)
-	if directAlive && now.Sub(p.direct.lastPing) >= pathPing {
-		p.direct.lastPing = now
+	if directAlive && now.Sub(p.direct.lastPing) >= pingWait {
 		n.ping(p, route{addr: p.directAddr}, now)
 	}
 	if p.active.kind() == PathRelay {
-		n.pingRelay(p, p.active.via, pathPing, now)
+		n.pingRelay(p, p.active.via, pingWait, now)
 	}
 	if n.connected(now) && now.Sub(p.infoAt) > peerExpiry {
 		return // the server no longer lists the peer
 	}
 	serverWait, scanWait := serverScan, relayScan
-	if p.active.kind() == PathNone || n.peerStatus(p).Loss > lossy {
+	switch {
+	case suspect:
+		serverWait, scanWait = urgentPing, urgentPing
+	case p.examined(now):
+		serverWait, scanWait = usePing, usePing
+	case p.active.kind() == PathNone || n.peerStatus(p).Loss > lossy:
 		serverWait, scanWait = pathPing, pathPing
 	}
 	if n.self.Relay {
@@ -785,7 +966,9 @@ func (n *Node) maintain(p *peer, now time.Time) {
 	if !directAlive && now.Sub(p.punchStart) >= punchInterval {
 		p.punchStart = now
 	}
-	if now.Sub(p.punchStart) < punchFor {
+	// Another address of the peer may still work when the present one does not.
+	if (now.Sub(p.punchStart) < punchFor || suspect && used == &p.direct) && now.Sub(p.lastPunch) >= punchPing {
+		p.lastPunch = now
 		for _, addr := range slices.Concat(p.info.Endpoints, p.reflexive) {
 			n.ping(p, route{addr: addr}, now)
 		}
@@ -800,7 +983,6 @@ func (n *Node) pingRelay(p *peer, via wire.Key, wait time.Duration, now time.Tim
 		p.relays[via] = r
 	}
 	if now.Sub(r.lastPing) >= wait {
-		r.lastPing = now
 		n.ping(p, route{via: via}, now)
 	}
 }
@@ -808,6 +990,9 @@ func (n *Node) pingRelay(p *peer, via wire.Key, wait time.Duration, now time.Tim
 func (n *Node) ping(p *peer, over route, now time.Time) {
 	tx := rand.Uint64()
 	p.probes[tx] = probe{route: over, sent: now}
+	if over.kind() == PathRelay || over.addr == p.directAddr {
+		p.path(over).probed(now)
+	}
 	n.sendPeer(p, over, wire.TypePing, wire.Ping{Tx: tx})
 }
 
