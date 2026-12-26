@@ -85,20 +85,48 @@ Each command prints the next steps, with the keys already filled in.
 To try a node without installing it, run `sudo vlan node` in the directory of
 `node.json`. It ends with the terminal or the SSH session.
 
+## Install with one command
+
+On macOS and Linux, this installs or updates `vlan` on a device in the same tailnet as
+the machine that serves the files:
+
+```bash
+curl -fsSL https://HOST.TAILNET.ts.net/vlan/install.sh | sh
+```
+
+On a new device it creates the key, installs the node, and prints the command that lets
+the device in on the VPS. On a device that is set up already, it only updates the
+program and keeps the key and the configuration. It asks for `sudo` for the
+installation alone.
+
+To publish a version, commit it, then build the files with the address they will have
+and, optionally, the server that new devices should join:
+
+```bash
+scripts/publish.sh https://HOST.TAILNET.ts.net/vlan SERVER-KEY@vps.example.com
+```
+
+This fills `dist/` and prints the `tailscale serve` command. Copy `dist/` to a Linux
+machine that is always on and serve it there; the Tailscale app for macOS cannot serve
+a directory. The checksums detect damaged downloads, but whoever controls that machine
+controls what gets installed. Windows and the setup of a server are not covered.
+
 ## Everyday commands
 
 | Command | Purpose |
 | --- | --- |
 | `vlan status` | Show the connections. `-w` keeps updating, `-v` adds addresses and keys, `-json` is for scripts. |
 | `vlan logs` | Show the log of the service. `-f` keeps following it. |
-| `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within half a minute. |
+| `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within seconds. |
 | `vlan service restart` | Read a configuration that you have edited. |
 | `vlan help COMMAND` | Explain a command. |
 
 `vlan status` and `vlan-ui` work without `sudo` for the user who installed the node.
 
-A removed device cannot join again, but devices that know it already accept it until
-their own node restarts.
+A removed device cannot join again, and the others drop it as soon as they hear from
+the server. That takes seconds, or until a device is online again. This needs the
+current version on the VPS and on the devices; an older one keeps accepting a removed
+device until its node restarts.
 
 ### Files of the service
 

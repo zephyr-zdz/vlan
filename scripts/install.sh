@@ -1,0 +1,205 @@
+#!/bin/sh
+# Installs or updates vlan on macOS and on Linux with systemd:
+#
+#   curl -fsSL BASE-URL/install.sh | sh
+#   curl -fsSL BASE-URL/install.sh | sh -s -- SERVER-KEY@ADDRESS
+#
+# This is a template. scripts/publish.sh fills in BASE_URL and JOIN.
+
+{ # The shell runs nothing before it has read the closing brace on the last line.
+
+BASE_URL=''
+JOIN=''
+ROOT='' # only the tests change this
+
+set -eu
+
+main() {
+	LC_ALL=C
+	export LC_ALL
+	case $BASE_URL in
+	http://* | https://*) ;;
+	*) die "this is only the template; scripts/publish.sh creates the real one" ;;
+	esac
+	[ $# -le 1 ] || die "too many arguments; the only one is SERVER-KEY@ADDRESS"
+	join=${1:-$JOIN}
+
+	find_platform
+	find_installed
+	if [ -n "$installed" ]; then
+		if [ $# -gt 0 ]; then
+			say "This machine is set up already and keeps its configuration; the argument is not used."
+		fi
+	elif [ -z "$join" ]; then
+		explain_join
+		exit 1
+	else
+		check_join
+	fi
+	check_tools
+
+	# The directory will hold a private key, so nobody else may look into it.
+	umask 077
+	tmp=
+	trap cleanup EXIT
+	trap 'exit 1' HUP INT PIPE TERM
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/vlan-install.XXXXXXXXXX")
+	download
+
+	if [ -z "$installed" ]; then
+		# Its output is about the steps that this script does itself.
+		(cd "$tmp" && ./vlan init node "$join" >/dev/null) || die "cannot create the configuration; nothing was installed"
+	fi
+	if [ "$(id -u)" != 0 ]; then
+		say "Installing the service needs administrator rights, so sudo may ask for your password."
+	fi
+	if [ -z "$installed" ]; then
+		say "Installing the node. A new device waits about 15 seconds for the server."
+		# This ends with the command that lets the device in on the VPS.
+		install_service node "$tmp/node.json"
+	fi
+	for role in $installed; do
+		say "Updating the $role."
+		install_service "$role" "$config_dir/$role.json"
+	done
+}
+
+say() { printf '%s\n' "$*"; }
+
+die() {
+	printf 'install.sh: %s\n' "$*" >&2
+	exit 1
+}
+
+cleanup() {
+	if [ -n "$tmp" ]; then
+		rm -rf "$tmp"
+	fi
+}
+
+# find_platform sets the name of the program to download, the directory of the
+# installed configuration and the services that this system can run.
+find_platform() {
+	system=$(uname -s)
+	machine=$(uname -m)
+	case $system in
+	Darwin)
+		os=darwin
+		config_dir="$ROOT/Library/Application Support/vlan"
+		roles=node
+		# A shell under Rosetta sees an Intel processor.
+		if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+			machine=arm64
+		fi
+		;;
+	Linux)
+		os=linux
+		config_dir=$ROOT/etc/vlan
+		# The server comes first, because the node needs it to connect.
+		roles='server node'
+		# Without a running systemd the installation would stop halfway.
+		if ! command -v systemctl >/dev/null || [ ! -d "$ROOT/run/systemd/system" ]; then
+			die "this needs a Linux that runs systemd"
+		fi
+		;;
+	*) die "$system is not supported; this installer is for macOS and Linux" ;;
+	esac
+	case $machine in
+	x86_64 | amd64) arch=amd64 ;;
+	aarch64 | arm64) arch=arm64 ;;
+	*) die "the processor type $machine is not supported, only amd64 and arm64" ;;
+	esac
+	program=vlan-$os-$arch
+}
+
+# find_installed sets the services whose configuration is on this machine.
+find_installed() {
+	if [ -d "$config_dir" ] && [ ! -x "$config_dir" ]; then
+		die "only root can look into $config_dir; run this again as root, with \"| sudo sh\" at the end"
+	fi
+	installed=
+	for role in $roles; do
+		if [ -e "$config_dir/$role.json" ]; then
+			installed="$installed $role"
+		fi
+	done
+}
+
+explain_join() {
+	cat >&2 <<EOF
+vlan is not set up on this machine, and nothing was changed. To set it up, add the
+key and the address of your server:
+
+  curl -fsSL $BASE_URL/install.sh | sh -s -- SERVER-KEY@ADDRESS
+
+"vlan init server" printed the key on the VPS. To see it there again:
+
+  sudo vlan pubkey -key /etc/vlan/server.key
+EOF
+}
+
+# check_join finds obvious mistakes before the download. vlan checks the rest.
+check_join() {
+	case $join in
+	-* | *@*@* | *[!][A-Za-z0-9+/=@.:_-]*) ;;
+	?*@?*) return 0 ;;
+	esac
+	die "the argument must have the form SERVER-KEY@ADDRESS"
+}
+
+check_tools() {
+	command -v curl >/dev/null || die "this needs curl"
+	command -v sha256sum >/dev/null || command -v shasum >/dev/null || die "this needs sha256sum or shasum"
+	if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null; then
+		die "installing the service needs root rights, and there is no sudo; run this as root"
+	fi
+}
+
+# download gets the program and runs it only after its checksum is right.
+download() {
+	say "Downloading $program from $BASE_URL"
+	fetch SHA256SUMS
+	fetch "$program"
+	want=$(awk -v name="$program" '$2 == name { print $1 }' "$tmp/SHA256SUMS")
+	[ -n "$want" ] || die "SHA256SUMS has no entry for $program; nothing was installed"
+	got=$(sha256 <"$tmp/$program")
+	[ "${got%% *}" = "$want" ] || die "the checksum of $program is wrong; nothing was installed.
+If a new version is being published right now, try again in a moment."
+	mv "$tmp/$program" "$tmp/vlan"
+	chmod 700 "$tmp/vlan"
+	"$tmp/vlan" version || die "the program does not run; nothing was installed.
+If programs may not run in ${TMPDIR:-/tmp}, set TMPDIR to another directory."
+}
+
+fetch() {
+	# The limit on the protocol also holds for redirects.
+	curl -fsSL --proto "=${BASE_URL%%:*}" --connect-timeout 20 -o "$tmp/$1" "$BASE_URL/$1" ||
+		die "cannot download $BASE_URL/$1; nothing was installed"
+}
+
+sha256() {
+	if command -v sha256sum >/dev/null; then
+		sha256sum
+	else
+		shasum -a 256
+	fi
+}
+
+install_service() {
+	as_root "$tmp/vlan" service install "$1" -config "$2" ||
+		die "installing the $1 failed; the message above says why"
+}
+
+# as_root resets the umask, because vlan creates directories that everyone has to
+# be able to enter.
+as_root() (
+	umask 022
+	if [ "$(id -u)" = 0 ]; then
+		"$@"
+	else
+		sudo "$@"
+	fi
+)
+
+# The script itself arrives on stdin, so nothing may read from there.
+main "$@" </dev/null; }

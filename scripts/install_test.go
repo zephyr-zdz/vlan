@@ -1,0 +1,587 @@
+//go:build !windows
+
+// Package scripts tests the installer with a local web server, a fake vlan and fake
+// system tools. Nothing is installed.
+package scripts
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const (
+	serverKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	join      = serverKey + "@vps.example.com:47700"
+	macDir    = "/Library/Application Support/vlan"
+	addMember = "sudo vlan member add NAME DEVICE-KEY"
+)
+
+// fakeVlan logs how it was called and imitates the files and the output of vlan.
+const fakeVlan = `#!/bin/sh
+# PLATFORM
+echo "vlan $* (umask $(umask), stdin '$(cat)')" >>"$TEST_LOG"
+if [ "$1 $2" = "$TEST_HANG" ]; then
+	echo ready >"$TEST_LOG.ready"
+	exec sleep 60
+fi
+if [ "$1 $2" = "$TEST_FAIL" ]; then
+	echo "vlan: failed on purpose" >&2
+	exit 1
+fi
+case "$1 $2" in
+"version ") echo "vlan, commit 123" ;;
+"init node")
+	echo secret >node.key
+	echo config >node.json
+	echo "Next: misleading"
+	;;
+"service install")
+	[ -s "$5" ] || exit 1
+	echo "` + addMember + `"
+	;;
+esac
+`
+
+// machine is a fake computer. The script sees only its tools and its files.
+type machine struct {
+	t        *testing.T
+	shell    string
+	root     string
+	bin      string
+	tmp      string
+	log      string
+	env      []string
+	files    map[string]string // on the web server
+	requests []string
+	template bool   // run the script as it is in the repository
+	join     string // the default
+	url      string
+}
+
+// newMachine creates a machine with an operating system and a processor as uname
+// calls them.
+func newMachine(t *testing.T, shell, system, processor string) *machine {
+	dir := t.TempDir()
+	m := &machine{
+		t: t, shell: shell, root: dir + "/root", bin: dir + "/bin", tmp: dir + "/tmp", log: dir + "/log",
+		files: map[string]string{},
+	}
+	for _, d := range []string{m.root, m.bin, m.tmp} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.env = []string{"PATH=" + m.bin, "HOME=" + dir, "TMPDIR=" + m.tmp, "TEST_LOG=" + m.log}
+
+	// Only harmless tools are real. In particular there is no way to the real sudo.
+	for _, tool := range []string{"awk", "cat", "chmod", "curl", "mktemp", "mv", "rm", "sha256sum", "shasum", "sleep"} {
+		if path, err := exec.LookPath(tool); err == nil {
+			if err := os.Symlink(path, filepath.Join(m.bin, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	m.tool("uname", `case $1 in -s) echo "`+system+`" ;; -m) echo "`+processor+`" ;; esac`)
+	m.tool("id", "echo 501")
+	m.tool("sudo", `echo "sudo $*" >>"$TEST_LOG"; "$@"`)
+	if system == "Linux" {
+		m.tool("systemctl", "exit 1") // the script only looks for it
+		m.write("/run/systemd/system/x", "")
+	}
+
+	var sums strings.Builder
+	for _, platform := range []string{"darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64"} {
+		program := strings.Replace(fakeVlan, "PLATFORM", platform, 1)
+		m.files["vlan-"+platform] = program
+		fmt.Fprintf(&sums, "%x  vlan-%s\n", sha256.Sum256([]byte(program)), platform)
+	}
+	m.files["SHA256SUMS"] = sums.String()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/vlan/")
+		m.requests = append(m.requests, name) // the script makes one request at a time
+		if content, ok := m.files[name]; ok {
+			fmt.Fprint(w, content)
+		} else {
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	m.url = server.URL + "/vlan"
+	return m
+}
+
+func (m *machine) tool(name, script string) {
+	m.t.Helper()
+	if err := os.WriteFile(filepath.Join(m.bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// write creates a file of the machine.
+func (m *machine) write(path, content string) {
+	m.t.Helper()
+	path = m.root + path
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		m.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// script returns the installer, filled in as publish.sh does it.
+func (m *machine) script() string {
+	m.t.Helper()
+	data, err := os.ReadFile("install.sh")
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	text := string(data)
+	values := [][2]string{{"BASE_URL", m.url}, {"JOIN", m.join}, {"ROOT", m.root}}
+	if m.template {
+		values = values[2:]
+	}
+	for _, v := range values {
+		empty := "\n" + v[0] + "=''"
+		if strings.Count(text, empty) != 1 {
+			m.t.Fatalf("install.sh needs exactly one line %s=''", v[0])
+		}
+		text = strings.Replace(text, empty, "\n"+v[0]+"='"+v[1]+"'", 1)
+	}
+	return text
+}
+
+// command passes a script to a shell like curl does.
+func (m *machine) command(script string, args ...string) *exec.Cmd {
+	cmd := exec.Command(m.shell, append([]string{"-s", "--"}, args...)...)
+	cmd.Stdin = strings.NewReader(script)
+	cmd.Env = m.env
+	cmd.Dir = m.root
+	return cmd
+}
+
+// run runs the installer and checks what has to hold in all cases.
+func (m *machine) run(args ...string) (output string, ok bool) {
+	m.t.Helper()
+	// A program that reads stdin would get the comment, and log it.
+	out, err := m.command(m.script()+"# rest of stdin\n", args...).CombinedOutput()
+	m.checkClean()
+	return string(out), err == nil
+}
+
+func (m *machine) checkClean() {
+	m.t.Helper()
+	left, err := os.ReadDir(m.tmp)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	if len(left) > 0 {
+		m.t.Errorf("the temporary directory still holds %v", left)
+	}
+}
+
+var temporary = regexp.MustCompile(`/[^ ]*/tmp/vlan-install\.\w+`)
+
+// calls returns the log with short paths.
+func (m *machine) calls() []string {
+	m.t.Helper()
+	data, err := os.ReadFile(m.log)
+	if err != nil && !os.IsNotExist(err) {
+		m.t.Fatal(err)
+	}
+	text := strings.ReplaceAll(temporary.ReplaceAllString(string(data), "TMP"), m.root, "")
+	return strings.FieldsFunc(text, func(r rune) bool { return r == '\n' })
+}
+
+func (m *machine) wantCalls(output string, want ...string) {
+	m.t.Helper()
+	if got := m.calls(); !slices.Equal(got, want) {
+		m.t.Errorf("calls:\n%s\nwant:\n%s\noutput:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), output)
+	}
+}
+
+const (
+	callVersion = "vlan version (umask 0077, stdin '')"
+	callInit    = "vlan init node " + join + " (umask 0077, stdin '')"
+)
+
+// callInstall is what an ordinary user causes by installing a service.
+func callInstall(role, config string) []string {
+	call := "service install " + role + " -config " + config
+	return []string{"sudo TMP/vlan " + call, "vlan " + call + " (umask 0022, stdin '')"}
+}
+
+// eachShell runs a test with every kind of sh on this machine.
+func eachShell(t *testing.T, test func(t *testing.T, shell string)) {
+	for _, shell := range []string{"/bin/sh", "/bin/dash"} {
+		if _, err := os.Stat(shell); err != nil {
+			continue
+		}
+		t.Run(filepath.Base(shell), func(t *testing.T) { test(t, shell) })
+	}
+}
+
+func TestFreshInstall(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, test := range []struct{ system, processor, translated, program string }{
+			{"Linux", "x86_64", "", "vlan-linux-amd64"},
+			{"Linux", "aarch64", "", "vlan-linux-arm64"},
+			{"Darwin", "arm64", "0", "vlan-darwin-arm64"},
+			{"Darwin", "x86_64", "", "vlan-darwin-amd64"},
+			{"Darwin", "x86_64", "1", "vlan-darwin-arm64"},
+		} {
+			t.Run(test.system+"-"+test.processor+test.translated, func(t *testing.T) {
+				m := newMachine(t, shell, test.system, test.processor)
+				m.tool("sysctl", `[ "$2" = sysctl.proc_translated ] && [ -n "`+test.translated+`" ] && echo "`+test.translated+`"`)
+				out, ok := m.run(join)
+				if !ok {
+					t.Error("failed")
+				}
+				m.wantCalls(out, append([]string{callVersion, callInit}, callInstall("node", "TMP/node.json")...)...)
+				if want := []string{"SHA256SUMS", test.program}; !slices.Equal(m.requests, want) {
+					t.Errorf("requests %q, want %q", m.requests, want)
+				}
+				if strings.Contains(out, "Next") || strings.Count(out, "member add") != 1 || !strings.HasSuffix(out, addMember+"\n") {
+					t.Errorf("output:\n%s", out)
+				}
+				if !strings.Contains(out, "sudo may ask") {
+					t.Error("sudo comes without a warning")
+				}
+			})
+		}
+	})
+}
+
+func TestDefaultServer(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for name, args := range map[string][]string{"default": nil, "argument": {join}} {
+			t.Run(name, func(t *testing.T) {
+				m := newMachine(t, shell, "Linux", "x86_64")
+				m.join = join
+				if args != nil {
+					m.join = serverKey + "@other.example.com"
+				}
+				out, ok := m.run(args...)
+				if !ok {
+					t.Error("failed")
+				}
+				m.wantCalls(out, append([]string{callVersion, callInit}, callInstall("node", "TMP/node.json")...)...)
+			})
+		}
+	})
+}
+
+func TestRootNeedsNoSudo(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		m := newMachine(t, shell, "Linux", "x86_64")
+		m.tool("id", "echo 0")
+		if err := os.Remove(m.bin + "/sudo"); err != nil {
+			t.Fatal(err)
+		}
+		out, ok := m.run(join)
+		if !ok || strings.Contains(out, "sudo may ask") {
+			t.Errorf("ok %v, output:\n%s", ok, out)
+		}
+		m.wantCalls(out, callVersion, callInit, callInstall("node", "TMP/node.json")[1])
+	})
+}
+
+// TestOneChecksumTool covers systems that have only one of the two.
+func TestOneChecksumTool(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, tool := range []string{"sha256sum", "shasum"} {
+			t.Run(tool, func(t *testing.T) {
+				m := newMachine(t, shell, "Linux", "x86_64")
+				if _, err := os.Stat(filepath.Join(m.bin, tool)); err != nil {
+					t.Skip("this machine lacks " + tool)
+				}
+				other := map[string]string{"sha256sum": "shasum", "shasum": "sha256sum"}[tool]
+				if err := os.Remove(filepath.Join(m.bin, other)); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if out, ok := m.run(join); !ok {
+					t.Errorf("failed:\n%s", out)
+				}
+			})
+		}
+	})
+}
+
+func TestWithoutServer(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		m := newMachine(t, shell, "Linux", "x86_64")
+		out, ok := m.run()
+		if ok || !strings.Contains(out, "install.sh | sh -s -- SERVER-KEY@ADDRESS") || !strings.Contains(out, "nothing was changed") {
+			t.Errorf("ok %v, output:\n%s", ok, out)
+		}
+		m.wantCalls(out)
+		if len(m.requests) > 0 {
+			t.Errorf("downloaded %q", m.requests)
+		}
+	})
+}
+
+func TestUpdate(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, test := range []struct {
+			name, system, dir string
+			roles             []string // in the expected order
+		}{
+			{"node", "Linux", "/etc/vlan", []string{"node"}},
+			{"server", "Linux", "/etc/vlan", []string{"server"}},
+			{"both", "Linux", "/etc/vlan", []string{"server", "node"}},
+			{"mac", "Darwin", macDir, []string{"node"}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				m := newMachine(t, shell, test.system, "arm64")
+				m.join = join // has to be ignored
+				want := []string{callVersion}
+				for _, role := range test.roles {
+					m.write(test.dir+"/"+role+".json", "installed")
+					m.write(test.dir+"/"+role+".key", "identity")
+					want = append(want, callInstall(role, test.dir+"/"+role+".json")...)
+				}
+				out, ok := m.run()
+				if !ok {
+					t.Error("failed")
+				}
+				m.wantCalls(out, want...)
+				for _, role := range test.roles {
+					for suffix, content := range map[string]string{".json": "installed", ".key": "identity"} {
+						if data, err := os.ReadFile(m.root + test.dir + "/" + role + suffix); err != nil || string(data) != content {
+							t.Errorf("%s%s changed: %q, %v", role, suffix, data, err)
+						}
+					}
+				}
+				if out, ok := m.run(join); !ok || !strings.Contains(out, "argument is not used") {
+					t.Errorf("with an argument: ok %v, output:\n%s", ok, out)
+				}
+			})
+		}
+	})
+}
+
+// TestRefusal covers everything that must end before the program runs.
+func TestRefusal(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, test := range []struct {
+			name    string
+			prepare func(m *machine)
+			want    string
+		}{
+			{"wrong checksum", func(m *machine) { m.files["vlan-linux-amd64"] += "# changed\n" }, "checksum of vlan-linux-amd64 is wrong"},
+			{"no checksum", func(m *machine) {
+				m.files["SHA256SUMS"] = strings.ReplaceAll(m.files["SHA256SUMS"], "linux-amd64", "linux-amd64.old")
+			}, "has no entry"},
+			{"two checksums", func(m *machine) { m.files["SHA256SUMS"] += "0000  vlan-linux-amd64\n" }, "is wrong"},
+			{"empty checksums", func(m *machine) { m.files["SHA256SUMS"] = "" }, "has no entry"},
+			{"no checksum file", func(m *machine) { delete(m.files, "SHA256SUMS") }, "cannot download"},
+			{"no program", func(m *machine) { delete(m.files, "vlan-linux-amd64") }, "cannot download"},
+			{"other system", func(m *machine) { m.tool("uname", "echo FreeBSD") }, "FreeBSD is not supported"},
+			{"other processor", func(m *machine) { m.tool("uname", `[ $1 = -s ] && echo Linux || echo riscv64`) }, "riscv64 is not supported"},
+			{"no systemctl", func(m *machine) { os.Remove(m.bin + "/systemctl") }, "runs systemd"},
+			{"systemd not running", func(m *machine) { os.RemoveAll(m.root + "/run") }, "runs systemd"},
+			{"no sudo", func(m *machine) { os.Remove(m.bin + "/sudo") }, "run this as root"},
+			{"no curl", func(m *machine) { os.Remove(m.bin + "/curl") }, "needs curl"},
+			{"template", func(m *machine) { m.template = true }, "only the template"},
+			{"closed directory", func(m *machine) {
+				m.write("/etc/vlan/node.json", "installed")
+				if err := os.Chmod(m.root+"/etc/vlan", 0); err != nil {
+					m.t.Fatal(err)
+				}
+				m.t.Cleanup(func() { os.Chmod(m.root+"/etc/vlan", 0o755) })
+				if os.Geteuid() == 0 {
+					m.t.Skip("root can look into every directory")
+				}
+			}, "only root can look into"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				m := newMachine(t, shell, "Linux", "x86_64")
+				test.prepare(m)
+				out, ok := m.run(join)
+				if ok || !strings.Contains(out, test.want) {
+					t.Errorf("ok %v, want %q in the output:\n%s", ok, test.want, out)
+				}
+				m.wantCalls(out)
+			})
+		}
+	})
+}
+
+func TestArgumentIsNotEvaluated(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, args := range [][]string{
+			{"$(touch pwned)@vps"},
+			{"`touch pwned`@vps"},
+			{"';touch pwned;'@vps"},
+			{serverKey + "@vps;touch pwned"},
+			{serverKey + "@vps\ntouch pwned"},
+			{serverKey + "@vps -config x"},
+			{serverKey + "@*"},
+			{"-config=x@vps"},
+			{serverKey},
+			{serverKey + "@"},
+			{serverKey + "@a@b"},
+			{join, "touch pwned"},
+		} {
+			m := newMachine(t, shell, "Linux", "x86_64")
+			out, ok := m.run(args...)
+			if ok {
+				t.Errorf("accepted %q:\n%s", args, out)
+			}
+			m.wantCalls(out)
+			if files, _ := os.ReadDir(m.root); len(files) != 1 { // only run
+				t.Errorf("%q created files: %v", args, files)
+			}
+		}
+	})
+}
+
+// TestFailure checks that no private key stays behind.
+func TestFailure(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for step, want := range map[string]int{"version ": 1, "init node": 2, "service install": 4} {
+			t.Run(step, func(t *testing.T) {
+				m := newMachine(t, shell, "Linux", "x86_64")
+				m.env = append(m.env, "TEST_FAIL="+step)
+				out, ok := m.run(join)
+				if ok || !strings.Contains(out, "failed on purpose") || !strings.Contains(out, "install.sh: ") {
+					t.Errorf("ok %v, output:\n%s", ok, out)
+				}
+				if calls := m.calls(); len(calls) != want {
+					t.Errorf("calls: %q", calls)
+				}
+			})
+		}
+	})
+}
+
+func TestInterrupt(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+			m := newMachine(t, shell, "Linux", "x86_64")
+			m.env = append(m.env, "TEST_HANG=service install")
+			cmd := m.command(m.script(), join)
+			var out bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &out
+			// Like Ctrl-C in a terminal, the signal reaches the whole group.
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, err := os.Stat(m.log + ".ready"); err == nil || time.Now().After(deadline) {
+					break
+				}
+			}
+			if keys, _ := filepath.Glob(m.tmp + "/*/node.key"); len(keys) != 1 {
+				t.Errorf("found %d keys before the signal", len(keys))
+			}
+			if err := syscall.Kill(-cmd.Process.Pid, signal); err != nil {
+				t.Error(err)
+			}
+			if err := cmd.Wait(); err == nil {
+				t.Errorf("%v: succeeded:\n%s", signal, out.String())
+			}
+			m.checkClean()
+		}
+	})
+}
+
+// TestTruncated cuts the download off at many places, and at every place in the
+// last lines, where the call is.
+func TestTruncated(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		m := newMachine(t, shell, "Linux", "x86_64")
+		m.join = join
+		script := strings.TrimRight(m.script(), "\n")
+		step := 101
+		if os.Getenv("VLAN_EVERY_LENGTH") != "" {
+			step = 1
+		}
+		for n := 0; n < len(script); n++ {
+			if n%step != 0 && n < len(script)-60 {
+				continue
+			}
+			out, _ := m.command(script[:n]).Output() // without the complaint about the syntax
+			if len(out) > 0 || len(m.requests) > 0 || len(m.calls()) > 0 {
+				t.Fatalf("the first %d bytes do something: %q, %q, %s", n, m.requests, m.calls(), out)
+			}
+			m.checkClean()
+		}
+		if out, err := m.command(script).CombinedOutput(); err != nil || len(m.calls()) == 0 {
+			t.Errorf("the whole script does not work: %v\n%s", err, out)
+		}
+	})
+}
+
+// TestPublishArguments runs a copy outside of any repository, so that it cannot
+// build anything even if it accepts an argument.
+func TestPublishArguments(t *testing.T) {
+	data, err := os.ReadFile("publish.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const url = "https://host.tailnet.ts.net/vlan"
+	eachShell(t, func(t *testing.T, shell string) {
+		dir := t.TempDir()
+		if err := os.Mkdir(dir+"/scripts", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+"/scripts/publish.sh", data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, test := range []struct {
+			args []string
+			want string // in the output
+		}{
+			{[]string{url}, "not a git repository"},
+			{[]string{url + "/"}, "not a git repository"},
+			{[]string{"http://127.0.0.1:8000"}, "not a git repository"},
+			{[]string{url, join}, "not a git repository"},
+			{[]string{url, serverKey + "@203.0.113.7"}, "not a git repository"},
+			{[]string{url, serverKey + "@2001:db8::1"}, "not a git repository"},
+			{[]string{url, serverKey + "@[::1]:47700"}, "not a git repository"},
+			{nil, "usage"},
+			{[]string{url, join, "x"}, "usage"},
+			{[]string{""}, "base URL"},
+			{[]string{"ftp://host/vlan"}, "base URL"},
+			{[]string{"https://host/$(touch pwned)"}, "base URL"},
+			{[]string{"https://host/'"}, "base URL"},
+			{[]string{"https://host/a|b"}, "base URL"},
+			{[]string{"https://host/../x"}, "base URL"},
+			{[]string{"https://user@host/x"}, "base URL"},
+			{[]string{url + "\n" + url}, "base URL"},
+			{[]string{url, ""}, "SERVER-KEY@ADDRESS"},
+			{[]string{url, "short=@vps"}, "SERVER-KEY@ADDRESS"},
+			{[]string{url, serverKey + "@"}, "SERVER-KEY@ADDRESS"},
+			{[]string{url, serverKey + "@vps:port"}, "SERVER-KEY@ADDRESS"},
+			{[]string{url, serverKey + "@vps'; touch pwned"}, "SERVER-KEY@ADDRESS"},
+			{[]string{url, join + "\n" + join}, "SERVER-KEY@ADDRESS"},
+		} {
+			cmd := exec.Command(shell, append([]string{dir + "/scripts/publish.sh"}, test.args...)...)
+			cmd.Dir = dir
+			// The directory for temporary files could be inside a repository.
+			cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir), "LC_ALL=C")
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), test.want) {
+				t.Errorf("%q: %v, want %q in the output:\n%s", test.args, err, test.want, out)
+			}
+			if files, _ := os.ReadDir(dir); len(files) != 1 {
+				t.Errorf("%q created files: %v", test.args, files)
+			}
+		}
+	})
+}
