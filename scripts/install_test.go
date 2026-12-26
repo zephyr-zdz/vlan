@@ -625,7 +625,7 @@ func TestFormula(t *testing.T) {
 	}
 	dir := t.TempDir()
 	sums := ""
-	for i, name := range []string{"vlan-darwin-amd64", "vlan-darwin-arm64", "vlan-linux-amd64", "vlan-linux-arm64", "vlan-ui-darwin-amd64", "vlan-ui-darwin-arm64"} {
+	for i, name := range []string{"vlan-darwin-amd64", "vlan-darwin-arm64", "vlan-linux-amd64", "vlan-linux-arm64", "vlan-ui-darwin-amd64", "vlan-ui-darwin-arm64", "vlan-app-darwin.tar.gz"} {
 		sums += fmt.Sprintf("%064x  %s\n", i+1, name)
 	}
 	for path, content := range map[string]string{"/scripts/formula.sh": string(data), "/dist/SHA256SUMS": sums} {
@@ -645,6 +645,7 @@ func TestFormula(t *testing.T) {
 			"version \"1.2.3\"\n",
 			"/download/v1.2.3/vlan-linux-arm64\"\n      sha256 \"" + fmt.Sprintf("%064x", 4) + "\"\n",
 			"/download/v1.2.3/vlan-ui-darwin-arm64\"\n        sha256 \"" + fmt.Sprintf("%064x", 6) + "\"\n",
+			"/download/v1.2.3/vlan-app-darwin.tar.gz\"\n      sha256 \"" + fmt.Sprintf("%064x", 7) + "\"\n",
 			"#{bin}/vlan version",
 		} {
 			if !strings.Contains(string(out), want) {

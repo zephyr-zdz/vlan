@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds vlan for macOS, Linux and Windows, and its graphical front end vlan-ui for macOS
-# and Windows. Puts them into dist/, together with the installers and the licences:
+# and Windows, and on macOS as VLAN.app. Puts them into dist/, together with the installers
+# and the licences. This needs macOS, because only there the app can be signed:
 #
 #   scripts/publish.sh [--allow-dirty] BASE-URL [SERVER-KEY@ADDRESS]
 #
@@ -18,6 +19,8 @@ set -eu
 
 platforms='darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64 windows-arm64'
 ui_platforms='darwin-amd64 darwin-arm64 windows-amd64 windows-arm64'
+
+app=vlan-app-darwin.tar.gz # for both processors
 
 main() {
 	LC_ALL=C
@@ -37,7 +40,7 @@ main() {
 
 	root=$(cd "$(dirname "$0")/.." && pwd -P)
 	dist=$root/dist
-	files='SHA256SUMS LICENSES.txt install.sh install.ps1'
+	files="SHA256SUMS LICENSES.txt install.sh install.ps1 $app"
 	for platform in $platforms; do
 		files="$files $(program vlan "$platform")"
 	done
@@ -61,6 +64,8 @@ main() {
 		esac
 	fi
 
+	[ "$(uname -s)" = Darwin ] || die "this needs macOS, to sign VLAN.app"
+
 	new=
 	old=
 	trap cleanup EXIT
@@ -72,6 +77,7 @@ main() {
 	build vlan $platforms
 	# shellcheck disable=SC2086
 	build vlan-ui $ui_platforms
+	build_app
 	collect_licenses
 	fill_in
 	(cd "$new" && sha256 vlan-*) >"$new/SHA256SUMS"
@@ -150,19 +156,44 @@ build() {
 			go build -trimpath -buildvcs=true -ldflags "-X main.updateURL=$base" -o "$new/$file" "./cmd/$command"
 		# The commit or a file may have changed since the check above.
 		info=$(go version -m "$new/$file")
-		case $info in
-		*"vcs.revision=$commit"*) ;;
-		*) die "$file does not contain the commit $commit" ;;
-		esac
-		case $allow_dirty$info in
-		yes* | *vcs.modified=false*) ;;
-		*) die "a file changed during the build" ;;
-		esac
+		check_commit
 		case $allow_dirty$(printf '%s\n' "$info" | awk '$1 == "mod" { print $3 }') in
 		yes* | "$version") ;;
 		*) die "$file does not have the version $version" ;;
 		esac
 	done
+}
+
+# check_commit looks at the commit in $info, which is about $file.
+check_commit() {
+	case $info in
+	*"vcs.revision=$commit"*) ;;
+	*) die "$file does not contain the commit $commit" ;;
+	esac
+	case $allow_dirty$info in
+	yes* | *vcs.modified=false*) ;;
+	*) die "a file changed during the build" ;;
+	esac
+}
+
+# build_app builds VLAN.app, which is a Go module of its own. It gets its version from
+# here, because the tag does not count for that module.
+build_app() {
+	file=VLAN.app
+	echo "Building $file"
+	number=${version#v}
+	(cd desktop && go tool mygo build -platform darwin/universal -skip-dmg -version "${number:-0.0.0}" -o "$new/app") >"$new/app.log" 2>&1 || {
+		cat "$new/app.log" >&2
+		die "cannot build $file"
+	}
+	built=$new/app/darwin-universal
+	app_info=$(go version -m "$built/$file/Contents/MacOS/VLAN")
+	info=$app_info
+	check_commit
+	codesign --verify --strict "$built/$file" || die "the signature of $file is wrong"
+	# Without the variable, tar adds files with the attributes of macOS.
+	COPYFILE_DISABLE=1 tar -czf "$new/$app" -C "$built" "$file"
+	rm -r "$new/app" "$new/app.log"
 }
 
 # collect_licenses gathers the licences of everything in the programs, which have to
@@ -178,12 +209,22 @@ collect_licenses() {
 		for platform in $platforms; do
 			GOOS=${platform%-*} GOARCH=${platform#*-} CGO_ENABLED=0 go list -deps \
 				-f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}	{{.Dir}}{{end}}{{end}}' ./cmd/...
+			case $platform in
+			darwin-*) # and the app, where a replaced module is this one
+				(cd desktop && GOOS=darwin GOARCH=${platform#*-} CGO_ENABLED=0 go list -deps \
+					-f '{{with .Module}}{{if not (or .Main .Replace)}}{{.Path}} {{.Version}}	{{.Dir}}{{end}}{{end}}' .)
+				;;
+			esac
 		done | sort -u | while IFS='	' read -r module dir; do
 			[ -z "$module" ] || add_license "$module" "$dir/LICENSE"
 		done
 	} >"$new/LICENSES.txt"
 	# Errors within a pipe do not stop the script.
-	for path in $(go version -m "$new"/vlan-* | awk '$1 == "dep" { print $2 }' | sort -u); do
+	for path in $({
+		for platform in $platforms; do go version -m "$new/$(program vlan "$platform")"; done
+		for platform in $ui_platforms; do go version -m "$new/$(program vlan-ui "$platform")"; done
+		printf '%s\n' "$app_info"
+	} | awk '$1 == "dep" && $2 != "github.com/zephyr-zdz/vlan" { print $2 }' | sort -u); do
 		grep -Fq "== $path " "$new/LICENSES.txt" || die "the licence of $path is missing"
 	done
 }

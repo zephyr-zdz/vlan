@@ -251,3 +251,67 @@ func TestUpdateIsFinishedLater(t *testing.T) {
 		})
 	}
 }
+
+// With Homebrew the service gets the programs that are installed there, and no download.
+func TestUpdateFromHomebrew(t *testing.T) {
+	for name, test := range map[string]struct {
+		installed, ui string
+		noUI          bool // Homebrew has none
+		age           time.Duration
+		check         bool
+		calls, want   string
+	}{
+		"new version":  {installed: "old", ui: "old", calls: "node", want: "Taking vlan-ui from Homebrew"},
+		"newest":       {installed: "new", ui: "new ui", want: "brew upgrade vlan"},
+		"only command": {installed: "old", noUI: true, calls: "node", want: "Taking vlan from Homebrew"},
+		"check":        {installed: "old", ui: "old", check: true, want: "There is a new version"},
+		"older":        {installed: "old", ui: "old", age: time.Hour, want: "newer than the one of Homebrew"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, brew := t.TempDir(), t.TempDir()
+			files := map[string]string{dir + "/vlan": test.installed, brew + "/vlan": "new", brew + "/vlan-ui": "new ui"}
+			if test.ui != "" {
+				files[dir+"/vlan-ui"] = test.ui
+			}
+			if test.noUI {
+				delete(files, brew+"/vlan-ui")
+			}
+			for path, content := range files {
+				if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var calls []string
+			u := updater{
+				url: "http://127.0.0.1:1", homebrew: brew, platform: "darwin-arm64", program: filepath.Join(dir, "vlan"), ui: filepath.Join(dir, "vlan-ui"),
+				roles: []service.Role{service.Node}, state: filepath.Join(dir, "update.json"), previous: filepath.Join(dir, "vlan-previous"),
+				builtAt: func(program string) time.Time {
+					if program == filepath.Join(dir, "vlan") {
+						return time.Unix(1e9, 0)
+					}
+					return time.Unix(1e9, 0).Add(-test.age)
+				},
+				versionOf: func(string) string { return "v1.2.3" },
+				install: func(_ context.Context, program string, role service.Role) error {
+					calls = append(calls, string(role))
+					if strings.HasPrefix(program, brew) {
+						t.Error("runs a program that an ordinary user can change")
+					}
+					data, _ := os.ReadFile(program)
+					ui, _ := os.ReadFile(filepath.Join(filepath.Dir(program), "vlan-ui"))
+					if string(data) != "new" || string(ui) != files[brew+"/vlan-ui"] {
+						t.Errorf("installs %q and %q", data, ui)
+					}
+					return nil
+				},
+			}
+			var out bytes.Buffer
+			if err := u.run(t.Context(), test.check, &out); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Join(calls, " ") != test.calls || !strings.Contains(out.String(), test.want) {
+				t.Errorf("installed %q, output:\n%s", calls, &out)
+			}
+		})
+	}
+}

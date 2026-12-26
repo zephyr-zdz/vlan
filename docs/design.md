@@ -178,6 +178,15 @@ GitHub Actions.
 the program, where everyone may read it) before it replaces the program, and keeps the old
 program as `vlan-previous` until all of them run. If it is interrupted, the next run finishes the rest.
 
+If Homebrew has installed the `vlan` that runs, `vlan update` copies the programs of that
+version and downloads nothing, so that Homebrew alone decides about the version. The service
+does not run them where they are, because the user who owns the directory of Homebrew could
+then change a program that runs as root. For the same reason `brew upgrade` cannot update the
+service, and the step with `sudo` remains. The front ends compare their version with that of
+the service and show the command if the service is older. Installing and upgrading with the
+formula were tried with a separate copy of Homebrew on macOS 27, and `vlan update` from there
+only as far as `-check`.
+
 `vlan member` edits the configuration of the server and restarts it. It holds a lock on
 `server.json.lock` from reading to writing, so that commands at the same time do not lose
 each other's changes. The restart interrupts

@@ -1,5 +1,6 @@
 "use strict";
 
+const windows = navigator.userAgent.includes("Windows");
 const text = navigator.language.startsWith("zh") ? {
   lang: "zh-CN",
   columns: ["设备", "虚拟 IP", "连接", "延迟", "丢包", "地址", "版本"],
@@ -20,6 +21,7 @@ const text = navigator.language.startsWith("zh") ? {
     "not-installed": "这台电脑上没有节点。设置方法见：",
     "unknown": "读不到节点的状态：",
   },
+  update: (service, frontEnd) => `后台服务是 ${service}，比这个界面（${frontEnd}）旧。在${windows ? "管理员" : ""}终端运行这条命令来更新，连接会中断片刻：`,
   closed: "界面程序已退出，请重新运行 vlan-ui。",
   services: "服务", serviceColumns: ["名称", "设备", "地址", "协议"], self: (name) => `${name}（本机）`,
   history: "最近 10 分钟的连接变化", exportHistory: "导出（隐去设备名）", ago: (m) => `${m} 分钟前`, now: "现在",
@@ -54,6 +56,7 @@ const text = navigator.language.startsWith("zh") ? {
     "not-installed": "No node runs on this computer. To set one up, see:",
     "unknown": "Cannot read the state of the node:",
   },
+  update: (service, frontEnd) => `The service runs ${service}, which is older than this front end, ${frontEnd}. To update it, run this in a terminal${windows ? " as administrator" : ""}. Connections stop for a moment:`,
   closed: "The front end has exited. Run vlan-ui again.",
   services: "Services", serviceColumns: ["Name", "Device", "Address", "Protocol"], self: (name) => `${name} (this device)`,
   history: "Connections in the last 10 minutes", exportHistory: "Export without names", ago: (m) => `${m} min ago`, now: "now",
@@ -70,7 +73,7 @@ const text = navigator.language.startsWith("zh") ? {
   },
 };
 
-const sudo = navigator.userAgent.includes("Windows") ? "" : "sudo ";
+const sudo = windows ? "" : "sudo ";
 const problemCommands = {
   "stopped": ["vlan logs", sudo + "vlan service restart node"],
   "server-only": [sudo + "vlan logs server"],
@@ -351,7 +354,8 @@ function show(status) {
     const names = status.peers.filter((p) => text.names[p.name_problem]).map((p) => text.names[p.name_problem](p));
     const offline = status.connected ? [] : [text.offline];
     if (offline.length && status.remembered) offline.push(text.remembered(dateTime.format(new Date(status.remembered))));
-    setNotice([...offline, ...names].join("\n"));
+    const old = status.update ? [text.update(status.version || text.old, status.front_end)] : [];
+    setNotice([...offline, ...names, ...old].join("\n"), status.update ? [status.update] : []);
   }
   $("content").hidden = !member;
   update($("peers"), status.peers.map(peerRow));

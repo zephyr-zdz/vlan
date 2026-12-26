@@ -34,6 +34,7 @@ const (
 // updater replaces the installed program. Tests replace its parts.
 type updater struct {
 	url       string
+	homebrew  string // directory with the programs of Homebrew, to take these instead
 	platform  string // as in the names of the published files
 	program   string // the installed one
 	ui        string // where the graphical front end belongs, if this machine should have it
@@ -49,12 +50,23 @@ type updater struct {
 func updateCommand(flags *flag.FlagSet) runner {
 	check := flags.Bool("check", false, "only say whether there is a new version")
 	return func(ctx context.Context, _ []string, out io.Writer) error {
-		if updateURL == "" {
+		homebrew := ""
+		if service.Homebrew() != "" {
+			self, err := os.Executable()
+			if err == nil {
+				self, err = filepath.EvalSymlinks(self)
+			}
+			if err != nil {
+				return err
+			}
+			homebrew = filepath.Dir(self)
+		}
+		if updateURL == "" && homebrew == "" {
 			return errors.New("this program was not published, but built from source, so it does not know\n" +
 				"where new versions are. Install the new one with: vlan service install")
 		}
 		u := updater{
-			url: updateURL, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt, versionOf: fileVersion,
+			url: updateURL, homebrew: homebrew, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt, versionOf: fileVersion,
 			state: service.UpdateState(), previous: service.PreviousProgram(),
 			install: func(ctx context.Context, program string, role service.Role) error {
 				cmd := exec.CommandContext(ctx, program, "service", "install", string(role), "-config", service.ConfigFile(role))
@@ -78,7 +90,7 @@ func updateCommand(flags *flag.FlagSet) runner {
 			if runtime.GOOS == "windows" {
 				return errors.New("updating needs a terminal that runs as administrator")
 			}
-			return errors.New("updating needs root rights: sudo vlan update")
+			return errors.New("updating needs root rights: " + service.UpdateCommand())
 		}
 		return u.run(ctx, *check, out)
 	}
@@ -136,6 +148,11 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		}
 	}
 	if newest && len(files) == 1 {
+		if u.homebrew != "" {
+			fmt.Fprintf(out, "The service runs the version that Homebrew has installed, %s.\n"+
+				"To get a newer one, if there is any, run first: brew upgrade vlan\n", u.versionOf(u.program))
+			return nil
+		}
 		fmt.Fprintln(out, "This is the newest version.")
 		return nil
 	}
@@ -154,7 +171,11 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 	file := filepath.Join(dir, "vlan"+extension)
 	targets := map[string]string{name: file, ui: filepath.Join(dir, "vlan-ui"+extension)}
 	for _, name := range files {
-		fmt.Fprintf(out, "Downloading %s from %s\n", name, u.url)
+		if u.homebrew != "" {
+			fmt.Fprintf(out, "Taking %s from Homebrew\n", filepath.Base(targets[name]))
+		} else {
+			fmt.Fprintf(out, "Downloading %s from %s\n", name, u.url)
+		}
 		program, err := u.fetch(ctx, name, maxProgram)
 		if err != nil {
 			return err
@@ -172,6 +193,10 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		return strings.TrimSpace(u.versionOf(program) + " of " + built.UTC().Format(dateFormat))
 	}
 	installedOne, published := describe(u.program, from), describe(file, to)
+	if to.Before(from) && u.homebrew != "" {
+		fmt.Fprintf(out, "The installed version, %s, is newer than the one of Homebrew, %s.\nNothing was changed. To update Homebrew's, run: brew upgrade vlan\n", installedOne, published)
+		return nil
+	}
 	if to.Before(from) {
 		fmt.Fprintf(out, "The installed version, %s, is newer than the published one, %s.\nNothing was changed.\n", installedOne, published)
 		return nil
@@ -234,6 +259,9 @@ func (u updater) recovery(role service.Role) string {
 		prefix, back = "", "& "
 	}
 	text := "To try again, run: " + prefix + "vlan update"
+	if u.homebrew != "" && strings.HasPrefix(u.platform, "linux-") { // sudo does not find it
+		text = "To try again, run: sudo " + filepath.Join(u.homebrew, "vlan") + " update"
+	}
 	if exists(u.previous) {
 		text += fmt.Sprintf("\nTo go back to the version before, run:\n\n  %s'%s' service install %s -config '%s'\n",
 			back, u.previous, role, service.ConfigFile(role))
@@ -277,8 +305,31 @@ func fileVersion(program string) string {
 	return versionOf(info)
 }
 
+// fromHomebrew returns what fetch does, but from the programs that Homebrew has installed.
+// It has checked them against the formula.
+func (u updater) fromHomebrew(name string) ([]byte, error) {
+	files := map[string]string{"vlan-" + u.platform: "vlan", "vlan-ui-" + u.platform: "vlan-ui"}
+	if file := files[name]; file != "" {
+		return os.ReadFile(filepath.Join(u.homebrew, file))
+	}
+	var sums strings.Builder
+	for published, file := range files {
+		data, err := os.ReadFile(filepath.Join(u.homebrew, file))
+		if errors.Is(err, os.ErrNotExist) && file != "vlan" {
+			continue // the front end is not published for every platform
+		} else if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&sums, "%s  %s\n", checksum(data), published)
+	}
+	return []byte(sums.String()), nil
+}
+
 // fetch downloads a published file. A redirect may not lead from https to http.
 func (u updater) fetch(ctx context.Context, name string, limit int64) ([]byte, error) {
+	if u.homebrew != "" {
+		return u.fromHomebrew(name)
+	}
 	client := http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("too many redirects")

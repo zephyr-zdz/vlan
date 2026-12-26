@@ -21,8 +21,11 @@ import (
 func TestHandler(t *testing.T) {
 	const host = "127.0.0.1:1234"
 	var failure error
-	handler := newHandler(host, "secret", "my-laptop", webui.Source{
-		Status: func(context.Context) (node.Status, error) { return node.Status{Name: "laptop"}, failure },
+	running := "v0.8.0"
+	handler := newHandler(host, "secret", "my-laptop", "v0.9.0", webui.Source{
+		Status: func(context.Context) (node.Status, error) {
+			return node.Status{Name: "laptop", Version: running}, failure
+		},
 		History: func(context.Context) (node.History, error) {
 			return node.History{Peers: []node.PeerHistory{{Name: "nas"}}}, failure
 		},
@@ -43,6 +46,7 @@ func TestHandler(t *testing.T) {
 		{host, "/secret/app.js", 200, "fetch"},
 		{host, "/secret/status", 200, `"name":"laptop"`},
 		{host, "/secret/status", 200, `"suggested_name":"my-laptop"`},
+		{host, "/secret/status", 200, `"front_end":"v0.9.0","update":"`},
 		{host, "/secret/history", 200, `"name":"nas"`},
 		{host, "/secret/export", 200, `"name": "device-1"`},
 		{host, "/wrong/history", 404, ""},
@@ -57,6 +61,10 @@ func TestHandler(t *testing.T) {
 		if w.Code != test.code || !strings.Contains(w.Body.String(), test.body) {
 			t.Errorf("%s%s: got %d %.80q", test.host, test.path, w.Code, w.Body)
 		}
+	}
+	running = "v0.9.0"
+	if w := get(host, "/secret/status"); strings.Contains(w.Body.String(), "update") {
+		t.Errorf("the service is not older: got %s", w.Body)
 	}
 	for want, err := range map[string]error{
 		`"problem":"unknown","error":"no running node"`: errors.New("no running node"),

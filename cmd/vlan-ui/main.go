@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -54,7 +55,7 @@ func run(ctx context.Context, socket string, noBrowser bool) error {
 		requests.Add(1)
 		return status(ctx)
 	}
-	handler := newHandler(host, token, hosts.SuggestName(), from)
+	handler := newHandler(host, token, hosts.SuggestName(), version(), from)
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -74,6 +75,15 @@ func run(ctx context.Context, socket string, noBrowser bool) error {
 		return err
 	}
 	return nil
+}
+
+// version returns the version of this program, which Go takes from the tag of the commit.
+func version() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	return info.Main.Version
 }
 
 // waitIdle returns once no request has come for idleExit. It counts its own ticks and does
@@ -99,9 +109,9 @@ func waitIdle(ctx context.Context, requests *atomic.Int64) {
 
 // newHandler serves the page under /token/. The token keeps out other local
 // users, and the Host check keeps out web pages that rebind their DNS name.
-func newHandler(host, token, name string, from webui.Source) http.Handler {
+func newHandler(host, token, name, version string, from webui.Source) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/"+token+"/", http.StripPrefix("/"+token, webui.Handler(name, from)))
+	mux.Handle("/"+token+"/", http.StripPrefix("/"+token, webui.Handler(name, version, from)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host {
 			http.Error(w, "forbidden", http.StatusForbidden)

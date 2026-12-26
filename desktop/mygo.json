@@ -1,7 +1,7 @@
 {
   "name": "VLAN",
   "slug": "vlan-app",
-  "identifier": "io.github.zephyr-zdz.vlan",
+  "identifier": "io.github.zephyr-zdz.vlan-app",
   "copyright": "© 2026 Dazhi Zhou",
   "license": "MIT",
   "out": "build",

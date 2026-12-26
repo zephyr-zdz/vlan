@@ -27,7 +27,7 @@ func main() {
 		}
 	})
 	// Only the pages of this app can reach the scheme.
-	if err := protocol.Handle("mygo", webui.Handler(hosts.SuggestName(), webui.Node(*socket))); err != nil {
+	if err := protocol.Handle("mygo", webui.Handler(hosts.SuggestName(), "v"+mygo.App.Version(), webui.Node(*socket))); err != nil {
 		log.Fatal(err)
 	}
 	mygo.App.WhenReady(func() {

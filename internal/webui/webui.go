@@ -21,7 +21,9 @@ var page embed.FS
 // answer is what the page gets. Without a node only the problem is set.
 type answer struct {
 	node.Status
-	SuggestedName string          `json:"suggested_name"` // for letting this device in
+	SuggestedName string          `json:"suggested_name"`      // for letting this device in
+	FrontEnd      string          `json:"front_end,omitempty"` // its version, if the service is older
+	Update        string          `json:"update,omitempty"`    // the command for that case
 	Problem       service.Problem `json:"problem,omitempty"`
 	Error         string          `json:"error,omitempty"`
 }
@@ -60,8 +62,8 @@ func Node(socket string) Source {
 }
 
 // Handler serves the page and what it asks for. The caller has to keep others out. The
-// name is a suggestion for a device that has none yet.
-func Handler(name string, from Source) http.Handler {
+// name is a suggestion for a device that has none yet, and the version that of the front end.
+func Handler(name, version string, from Source) http.Handler {
 	files, err := fs.Sub(page, "page")
 	if err != nil {
 		panic(err) // the directory is embedded at build time
@@ -75,6 +77,8 @@ func Handler(name string, from Source) http.Handler {
 		if err != nil {
 			a.Problem, a.Error = service.Diagnose(err), err.Error()
 			w.WriteHeader(http.StatusBadGateway)
+		} else if older(s.Version, version) {
+			a.FrontEnd, a.Update = version, service.UpdateCommand()
 		}
 		_ = json.NewEncoder(w).Encode(a) // the page may have been closed
 	})
