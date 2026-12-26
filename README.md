@@ -5,9 +5,11 @@ introduces the machines to each other and helps them through NAT. Traffic then
 goes directly between them, or through another of your machines if the direct path
 is missing, lossy or much slower.
 
-> **Status: early.** It works between macOS and Linux, on one LAN and from a
-> mobile hotspot through NAT. Relaying has only been tested in simulations, and
-> Windows not at all. See [docs/design.md](docs/design.md).
+> **Status: early.** It works between macOS and Linux, on one LAN, from a
+> mobile hotspot through NAT, and through a relay. Windows has not been tested. See
+> [docs/design.md](docs/design.md), and
+> [docs/zerotier-comparison.md](docs/zerotier-comparison.md) for what is missing
+> compared with ZeroTier.
 
 It is a virtual LAN and not a VPN for all traffic: only the virtual network is
 routed. The default route and DNS settings stay as they are.
