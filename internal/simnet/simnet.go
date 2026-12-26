@@ -3,8 +3,10 @@
 package simnet
 
 import (
+	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"time"
 )
@@ -38,6 +40,8 @@ type Host struct {
 	inbox    chan datagram
 	closed   chan struct{}
 	once     sync.Once
+	expired  chan struct{} // the read deadline has passed
+	expire   sync.Once
 	nextPort uint16
 	mappings map[netip.AddrPort]uint16 // destination (zero for cones) to port
 	allowed  map[uint16]map[netip.AddrPort]bool
@@ -52,7 +56,7 @@ type datagram struct {
 func (n *Network) Host(ip string, nat NAT) *Host {
 	h := &Host{
 		network: n, nat: nat, ip: netip.MustParseAddr(ip), nextPort: 1000,
-		inbox: make(chan datagram, 256), closed: make(chan struct{}),
+		inbox: make(chan datagram, 256), closed: make(chan struct{}), expired: make(chan struct{}),
 		mappings: map[netip.AddrPort]uint16{}, allowed: map[uint16]map[netip.AddrPort]bool{},
 	}
 	n.mu.Lock()
@@ -130,6 +134,11 @@ func (h *Host) WriteToUDPAddrPort(data []byte, to netip.AddrPort) (int, error) {
 	return len(data), nil
 }
 
+// Inject delivers a datagram with a forged sender.
+func (n *Network) Inject(from, to netip.AddrPort, data []byte) {
+	n.deliver(to, datagram{from: from, data: append([]byte(nil), data...)})
+}
+
 func (n *Network) deliver(to netip.AddrPort, packet datagram) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -150,7 +159,18 @@ func (h *Host) ReadFromUDPAddrPort(buf []byte) (int, netip.AddrPort, error) {
 		return copy(buf, packet.data), packet.from, nil
 	case <-h.closed:
 		return 0, netip.AddrPort{}, net.ErrClosed
+	case <-h.expired:
+		return 0, netip.AddrPort{}, os.ErrDeadlineExceeded
 	}
+}
+
+// SetReadDeadline unblocks readers for good. It supports only times that have passed.
+func (h *Host) SetReadDeadline(t time.Time) error {
+	if t.After(time.Now()) {
+		return errors.ErrUnsupported
+	}
+	h.expire.Do(func() { close(h.expired) })
+	return nil
 }
 
 // Close unblocks readers.

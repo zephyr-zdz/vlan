@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -27,6 +28,8 @@ const (
 	registerRetry    = 2 * time.Second
 	serverTimeout    = 40 * time.Second // one missed registration and its retries
 	resolveAfter     = time.Minute      // without an answer from the server
+	serverRestart    = 500 * time.Millisecond
+	maxUnanswered    = 64
 
 	punchFor      = 10 * time.Second
 	punchPing     = 500 * time.Millisecond
@@ -284,6 +287,8 @@ type Node struct {
 	lastRegister time.Time
 	lastAck      time.Time
 	lastTime     int64
+	unanswered   []int64   // times of the latest registrations
+	registerAt   time.Time // earlier than usual, unless zero
 	self         wire.Registered
 	observed     [2]netip.AddrPort // IPv4, IPv6
 	peers        map[wire.Key]*peer
@@ -555,6 +560,13 @@ func (n *Node) handle(src netip.AddrPort, packet []byte) {
 		if json.Unmarshal(body, &r) == nil {
 			n.handleRegistered(r)
 		}
+	case wire.TypeGoodbye:
+		// It probably restarts, so register again as soon as it is back. An old
+		// goodbye is a replay.
+		var g wire.Goodbye
+		if json.Unmarshal(body, &g) == nil && g.Time >= n.self.Time {
+			n.registerSoon(serverRestart)
+		}
 	case wire.TypePeer:
 		var p wire.Peer
 		if json.Unmarshal(body, &p) == nil {
@@ -642,8 +654,8 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 }
 
 func (n *Node) handleRegistered(r wire.Registered) {
-	if r.Time > n.lastTime || r.Time <= n.self.Time {
-		return // not an answer to one of our recent registrations
+	if !slices.Contains(n.unanswered, r.Time) {
+		return // for example a replayed answer to an earlier run of this node
 	}
 	if err := wire.CheckNetwork(r.Network); err != nil || !r.Network.Contains(r.IP) {
 		n.cfg.Log.Error("the server assigned an unusable address", "ip", r.IP, "network", r.Network, "err", err)
@@ -662,10 +674,42 @@ func (n *Node) handleRegistered(r wire.Registered) {
 	n.observed[family] = r.Observed
 	n.self = r
 	n.lastAck = time.Now()
+	n.unanswered = slices.DeleteFunc(n.unanswered, func(t int64) bool { return t <= r.Time })
+	for key := range n.peers {
+		if !n.belongs(key) {
+			n.remove(key)
+		}
+	}
+}
+
+// belongs reports whether the server counts a device among the members. Until the
+// server has answered, nobody does: an old packet could name a removed member.
+func (n *Node) belongs(key wire.Key) bool {
+	return n.self.Time != 0 && (n.self.Members == nil || n.self.Members.Contains(key))
+}
+
+// remove forgets a peer that is no longer a member.
+func (n *Node) remove(key wire.Key) {
+	p := n.peers[key]
+	delete(n.peers, key)
+	n.cfg.Log.Warn("peer removed from the network", "peer", p.info.Name, "ip", p.info.IP)
+	for _, other := range n.peers {
+		delete(other.relays, key)
+		maps.DeleteFunc(other.probes, func(_ uint64, sent probe) bool { return sent.route.via == key })
+		if other.active.via == key {
+			other.active = route{}
+			n.choose(other, time.Now())
+		}
+	}
+	n.notify()
 }
 
 func (n *Node) handlePeerInfo(info wire.Peer) {
 	if info.Key == n.cfg.Identity.Public() || info.Key == n.cfg.ServerKey {
+		return
+	}
+	if !n.belongs(info.Key) {
+		n.registerSoon(registerRetry) // the list with a new member may be late or lost
 		return
 	}
 	now := time.Now()
@@ -873,7 +917,7 @@ func (n *Node) tick(now time.Time) time.Duration {
 	if n.lastAck.Before(n.lastRegister) {
 		wait = registerRetry
 	}
-	if now.Sub(n.lastRegister) >= wait {
+	if now.Sub(n.lastRegister) >= wait || !n.registerAt.IsZero() && !now.Before(n.registerAt) {
 		n.register(now)
 	}
 	next := tickInterval
@@ -890,15 +934,24 @@ func (n *Node) tick(now time.Time) time.Duration {
 // examined reports whether the path in use gets a closer look after a loss.
 func (p *peer) examined(now time.Time) bool { return now.Sub(p.examineStart) < examineFor }
 
+// registerSoon makes the next registration come earlier, but never later.
+func (n *Node) registerSoon(wait time.Duration) {
+	if at := time.Now().Add(wait); n.registerAt.IsZero() || at.Before(n.registerAt) {
+		n.registerAt = at
+	}
+}
+
 func (n *Node) register(now time.Time) {
 	if len(n.serverAddrs) == 0 {
 		return
 	}
-	n.lastRegister = now
+	n.lastRegister, n.registerAt = now, time.Time{}
 	endpoints := n.cfg.LocalEndpoints(n.self.Network)
 	for _, addr := range n.serverAddrs {
 		// Strictly increasing even if the clock is coarse or steps back.
 		n.lastTime = max(n.lastTime+1, now.UnixNano())
+		n.unanswered = append(n.unanswered, n.lastTime)
+		n.unanswered = n.unanswered[max(0, len(n.unanswered)-maxUnanswered):]
 		packet, err := n.server.SealJSON(wire.TypeRegister, wire.Register{Time: n.lastTime, Endpoints: endpoints})
 		if err != nil {
 			n.cfg.Log.Error("encode failed", "err", err)

@@ -32,8 +32,8 @@ once with commit 38286d7, and once with the faster switching of sections 7 and 8
 | 30% loss | faster | 4.8 s | 26% | 0% | 149 s after the loss ended |
 
 The relay added about 10 ms. In simulations the faster version needs 0.9 to 1.9 s
-after a direct path in use is blocked, and typically 6 s (at most 15 s in 40 runs)
-after 30% loss begins. The return after loss probably takes longer now because the
+after a direct path in use is blocked. After 30% loss begins, it typically needs 6 s;
+90% of 1200 runs took at most 14 s, and the slowest took 36 s. The return after loss probably takes longer now because the
 loss is measured higher at first, and then falls slowly at one ping every 2 s.
 Nothing was lost while waiting for it.
 
@@ -199,6 +199,13 @@ which could also resolve the names of the nodes. It is not planned in detail yet
 4. When a node comes online or its endpoints change, the server pushes its
    `Peer` record to all others at once. Both sides then start punching at
    roughly the same time.
+5. A server that stops says so to all online nodes. They register again after 0.5 s
+   and then every 2 s, so that they soon learn about a changed list of members. If
+   that message is lost, it takes until the next regular registration.
+
+`Registered` has to fit in one packet of 1280 bytes. This limits a network to 80
+devices. The record of a new member can overtake the list that contains it. A node
+ignores such a record and registers again after 2 s.
 
 `Register` carries a strictly increasing timestamp per address family, so a
 captured one cannot be replayed to a running server. The server keeps these
@@ -306,8 +313,13 @@ It is tested but deliberately not connected, for these reasons:
   connections. ZeroTier controllers have the same property.
 - Planned fix (M5): an offline network key signs each membership record and
   nodes verify the signature, which removes the need to trust the VPS.
-- Removing a member on the VPS stops new introductions, but nodes that know the
-  member keep accepting it until they restart. M5 has to fix this.
+- `Registered` lists all members, each by the first 8 bytes of its key. A node drops
+  every peer that is not in the list, ends its WireGuard session, and ignores it from
+  then on. Old packets cannot bring a member back: a node accepts `Registered` only
+  as the answer to a `Register` of its present run, and no peers before that.
+- A node that cannot reach the server keeps the members it knows. Dropping them would
+  make the network depend on the VPS. It also
+  means that someone who can block a node's way to the server can delay a removal.
 - Private keys live in files with mode 0600. Windows does not enforce that mode.
   There, installing the service puts the key in a directory that only the system and
   administrators can read, but the original file keeps its permissions.
@@ -320,7 +332,7 @@ It is tested but deliberately not connected, for these reasons:
 | M2 | TUN on three platforms, `wireguard-go`, address and virtual-prefix route setup, broadcast forwarding | `ping` and `iperf3` work between all platform pairs, direct and through another node |
 | M3 | Duplicate sending under loss, relay limits, perhaps several hops | Measured latency and loss between real nodes improve over direct paths alone |
 | M4 | systemd, launchd and Windows service (implemented; installed and running on macOS and Linux, Windows untested), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
-| M5 | Signed membership, enrolment without a restart, ACLs, peer names (through the hosts file or opt-in DNS) | A node can be added and revoked without touching the others |
+| M5 | Signed membership, enrolment without a restart, ACLs, peer names (through the hosts file or opt-in DNS) | A node can be added without touching the others; revoking works already |
 | Later | TCP/443 fallback, UPnP/NAT-PMP, flow splitting, mobile | |
 
 Dependencies: `golang.zx2c4.com/wireguard` and what it needs (`wintun`,

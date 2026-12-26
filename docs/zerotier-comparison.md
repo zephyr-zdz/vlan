@@ -61,7 +61,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Feature | ZeroTier | Here | Notes |
 | --- | --- | --- | --- |
 | Members need approval | [Yes, in private networks](https://docs.zerotier.com/controller/) | ✅ | Always. There are no public networks. |
-| Remove a member at once | [Yes](https://docs.zerotier.com/protocol/) | 🟡 | **Gap:** devices that know it accept it until their node restarts. |
+| Remove a member at once | [Yes](https://docs.zerotier.com/protocol/) | 🧪 | Within seconds in simulations. A device that cannot reach the server drops it later. |
 | Membership signed for the devices | [Certificates by the controller](https://docs.zerotier.com/protocol/) | ❌ | The devices trust what the VPS says. Planned (M5). |
 | Rules for the traffic | [Rules, tags and capabilities](https://docs.zerotier.com/rules/), in paid plans | ❌ | Only the firewall of each machine. |
 | Single sign-on | [Paid](https://docs.zerotier.com/sso/) | ➖ | Of no use for one person's devices. |
@@ -82,16 +82,14 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 
 ## Suggested order for what is missing
 
-Chosen for a few devices of one person. The first two close gaps that such a user is
-likely to notice.
+Chosen for a few devices of one person.
 
 | | Feature | Why | Where to start | Effort |
 | --- | --- | --- | --- | --- |
-| 1 | Remove a member at once | The only security gap in everyday use, for example after losing a laptop | The server reports the member list and nodes drop the rest: `internal/coord`, `internal/node`, `internal/tunnel` | Small |
-| 2 | Names for devices | `ssh desktop` instead of an address | Nodes know all names already; write a marked block in the hosts file: new package next to `internal/netif` | Small |
-| 3 | Bonjour and mDNS | Finds file shares and AirPlay by itself on macOS | An mDNS responder in the node; it also needs a decision on which interface answers | Medium |
-| 4 | Routes to a physical subnet | Reaches printers and NAS boxes that cannot run a node | Member entries with extra prefixes; allowed IPs in `internal/tunnel`, routes in `internal/netif` | Medium |
-| 5 | UPnP and NAT-PMP | More direct connections where punching fails | One more source of candidates in `internal/node/endpoints.go` | Medium |
-| 6 | Send twice under loss | Best protection for games and calls, for twice the traffic | `SendTunnel` in `internal/node` | Medium |
-| 7 | TCP when UDP is blocked | Works in strict networks. Goes against "the VPS does not relay", so it has to stay opt-in | A second transport between node and server | Large |
-| 8 | IPv6 inside, several networks, traffic rules | No present need | | Large |
+| 1 | Names for devices | `ssh desktop` instead of an address | Nodes know all names already; write a marked block in the hosts file: new package next to `internal/netif` | Small |
+| 2 | Bonjour and mDNS | Finds file shares and AirPlay by itself on macOS | An mDNS responder in the node; it also needs a decision on which interface answers | Medium |
+| 3 | Routes to a physical subnet | Reaches printers and NAS boxes that cannot run a node | Member entries with extra prefixes; allowed IPs in `internal/tunnel`, routes in `internal/netif` | Medium |
+| 4 | UPnP and NAT-PMP | More direct connections where punching fails | One more source of candidates in `internal/node/endpoints.go` | Medium |
+| 5 | Send twice under loss | Best protection for games and calls, for twice the traffic | `SendTunnel` in `internal/node` | Medium |
+| 6 | TCP when UDP is blocked | Works in strict networks. Goes against "the VPS does not relay", so it has to stay opt-in | A second transport between node and server | Large |
+| 7 | IPv6 inside, several networks, traffic rules | No present need | | Large |

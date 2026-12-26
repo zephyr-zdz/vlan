@@ -178,7 +178,7 @@ func TestSetup(t *testing.T) {
 	if _, err := cli(t, "member", "add", "late", other(), "-config", serverFile); !strings.Contains(err, "no free address") {
 		t.Errorf("full network: %q", err)
 	}
-	if out, err := cli(t, "member", "remove", "laptop", "-config", serverFile); err != "" || !strings.Contains(out, "until their node restarts") {
+	if out, err := cli(t, "member", "remove", "laptop", "-config", serverFile); err != "" || !strings.Contains(out, "Removed laptop") {
 		t.Error(out, err)
 	}
 	if out, err := cli(t, "member", "list", "-config", serverFile); err != "" || strings.Contains(out, "laptop") || !strings.Contains(out, "four") {

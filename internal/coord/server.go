@@ -23,12 +23,17 @@ const (
 	// maxLocalEndpoints bounds what one node can make the others probe.
 	maxLocalEndpoints = 12
 	unknownInterval   = 30 * time.Second
+	// goodbyes are sent several times, because packets can get lost.
+	goodbyes     = 3
+	goodbyeWait  = 20 * time.Millisecond
+	goodbyeLimit = time.Second
 )
 
 // Conn is the part of *net.UDPConn that the server needs.
 type Conn interface {
 	ReadFromUDPAddrPort([]byte) (int, netip.AddrPort, error)
 	WriteToUDPAddrPort([]byte, netip.AddrPort) (int, error)
+	SetReadDeadline(time.Time) error
 	Close() error
 }
 
@@ -64,6 +69,7 @@ type Server struct {
 	network netip.Prefix
 	relay   bool
 	members map[wire.Key]*member
+	keys    wire.Members // of all members
 	log     *slog.Logger
 
 	lastUnknown time.Time // when an unknown node was last reported
@@ -76,6 +82,9 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{network: network, relay: config.Relay, members: map[wire.Key]*member{}, log: log}
+	if len(config.Nodes) > wire.MaxMembers {
+		log.Warn("too many devices: some networks will drop the long packets", "devices", len(config.Nodes), "limit", wire.MaxMembers)
+	}
 	names, ips := map[string]bool{}, map[netip.Addr]bool{}
 	for _, n := range config.Nodes {
 		switch {
@@ -87,7 +96,7 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 			return nil, fmt.Errorf("node %q: IP %v is not a host address in %v", n.Name, n.IP, network)
 		case ips[n.IP]:
 			return nil, fmt.Errorf("node %q: duplicate IP %v", n.Name, n.IP)
-		case s.members[n.PublicKey] != nil:
+		case s.keys.Contains(n.PublicKey): // or one that a node could not tell apart
 			return nil, fmt.Errorf("node %q: duplicate public key", n.Name)
 		case n.PublicKey == id.Public():
 			return nil, fmt.Errorf("node %q uses the server's public key", n.Name)
@@ -98,18 +107,22 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		}
 		names[n.Name], ips[n.IP] = true, true
 		s.members[n.PublicKey] = &member{NodeConfig: n, channel: channel}
+		s.keys = s.keys.With(n.PublicKey)
 	}
 	return s, nil
 }
 
-// Serve handles packets until ctx is cancelled. It closes conn.
+// Serve handles packets until ctx is cancelled. Then it asks the nodes to register
+// again soon: after a restart, for example to remove a member, they learn about it
+// within seconds. It closes conn.
 func (s *Server) Serve(ctx context.Context, conn Conn) error {
-	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	defer context.AfterFunc(ctx, func() { conn.SetReadDeadline(time.Now()) })()
 	defer conn.Close()
 	buf := make([]byte, wire.MaxPacket)
 	for {
 		n, src, err := conn.ReadFromUDPAddrPort(buf)
 		if ctx.Err() != nil {
+			s.sayGoodbye(conn)
 			return nil
 		}
 		if errors.Is(err, net.ErrClosed) {
@@ -122,6 +135,21 @@ func (s *Server) Serve(ctx context.Context, conn Conn) error {
 			continue
 		}
 		s.handle(conn, wire.Normalize(src), buf[:n])
+	}
+}
+
+func (s *Server) sayGoodbye(conn Conn) {
+	// Writing must not hold up the end.
+	defer time.AfterFunc(goodbyeLimit, func() { conn.Close() }).Stop()
+	for i := range goodbyes {
+		if i > 0 {
+			time.Sleep(goodbyeWait)
+		}
+		for _, m := range s.members {
+			if m.online() {
+				s.send(conn, m, wire.TypeGoodbye, wire.Goodbye{Time: max(m.lastTime[0], m.lastTime[1])})
+			}
+		}
 	}
 }
 
@@ -207,7 +235,7 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	}
 
 	s.send(conn, m, wire.TypeRegistered, wire.Registered{
-		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay,
+		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay, Members: s.keys,
 	})
 	changed := !wasOnline || !slices.Equal(before, m.endpoints())
 	if changed {

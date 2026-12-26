@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -48,6 +49,7 @@ const (
 	TypeRelayed                    // from a relay: origin key, then a packet
 	TypePing                       // node to node: Ping
 	TypePong                       // node to node: Pong
+	TypeGoodbye                    // server to node: Goodbye
 )
 
 // Register announces a node and the local endpoints it can be reached on.
@@ -64,6 +66,37 @@ type Registered struct {
 	IP       netip.Addr     `json:"ip"`
 	Network  netip.Prefix   `json:"network"`
 	Relay    bool           `json:"relay"` // the server relays packets
+	// Members are all devices that belong to the network. A node drops the others.
+	// Servers that predate this field leave it out, which means nothing.
+	Members Members `json:"members,omitempty"`
+}
+
+// Goodbye says that the server stops, probably to restart.
+type Goodbye struct {
+	Time int64 `json:"time"` // of the latest Register from the node
+}
+
+// MaxMembers keeps Registered, which contains all members, within one packet of
+// 1280 bytes, the minimum MTU of IPv6.
+const MaxMembers = 80
+
+const fingerprintLen = 8
+
+// Members is a set of public keys, shortened to their first bytes. It says who was
+// let in, not who someone is: that takes the private key.
+type Members []byte
+
+// With returns the set with one more key.
+func (m Members) With(key Key) Members { return append(m, key[:fingerprintLen]...) }
+
+// Contains reports whether the key is in the set.
+func (m Members) Contains(key Key) bool {
+	for f := range slices.Chunk(m, fingerprintLen) {
+		if bytes.Equal(f, key[:fingerprintLen]) {
+			return true
+		}
+	}
+	return false
 }
 
 // Peer describes another online node.
@@ -211,11 +244,13 @@ func (c *Channel) Seal(t Type, body []byte) []byte {
 
 // SealJSON seals a message encoded as JSON.
 func (c *Channel) SealJSON(t Type, message any) ([]byte, error) {
-	body, err := json.Marshal(message)
-	if err != nil {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false) // it would make some names much longer
+	if err := encoder.Encode(message); err != nil {
 		return nil, err
 	}
-	return c.Seal(t, body), nil
+	return c.Seal(t, body.Bytes()), nil
 }
 
 // Open authenticates a packet from the peer and returns its contents.

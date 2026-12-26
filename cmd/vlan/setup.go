@@ -258,6 +258,9 @@ func memberAddCommand(flags *flag.FlagSet) runner {
 		} else if n.IP, err = freeIP(m.config); err != nil {
 			return err
 		}
+		if len(m.config.Nodes) >= wire.MaxMembers {
+			return fmt.Errorf("a network can have at most %d devices", wire.MaxMembers)
+		}
 		m.config.Nodes = append(m.config.Nodes, n)
 		return m.save(ctx, fmt.Sprintf("Added %s as %v", n.Name, n.IP), out)
 	}
@@ -281,8 +284,11 @@ func memberRemoveCommand(flags *flag.FlagSet) runner {
 		if err := m.save(ctx, "Removed "+args[0], out); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "\nDevices that know it already accept it until their node restarts.\n"+
-			"To lock it out at once, run on each of them: sudo vlan service restart node")
+		if m.installed {
+			fmt.Fprintln(out, "\nThe other devices drop it as soon as they hear from the server, normally within\n"+
+				"seconds. A device that is offline does so when it comes back. One with a version\n"+
+				"from before this feature goes on until its node restarts.")
+		}
 		return nil
 	}
 }

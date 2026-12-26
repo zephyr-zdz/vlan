@@ -95,9 +95,14 @@ func (t *Tunnel) Run(ctx context.Context, n *node.Node) error {
 }
 
 // peerChanges returns the WireGuard configuration that leads from one set of peers
-// to another. Nodes never forget peers, so there is nothing to remove.
+// to another. Removed peers come first, because a new one may take over the address.
 func peerChanges(from, to map[wire.Key]netip.Addr) string {
 	var b strings.Builder
+	for key := range from {
+		if _, ok := to[key]; !ok {
+			fmt.Fprintf(&b, "public_key=%x\nremove=true\n", key[:])
+		}
+	}
 	for key, ip := range to {
 		if from[key] != ip {
 			fmt.Fprintf(&b, "public_key=%x\nendpoint=%v\nreplace_allowed_ips=true\nallowed_ip=%v/32\n", key[:], key, ip)

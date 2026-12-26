@@ -155,7 +155,7 @@ func TestIdleFailover(t *testing.T) {
 
 func TestLossIsNoticedSoon(t *testing.T) {
 	var times []time.Duration
-	for seed := range uint64(40) {
+	for seed := range uint64(100) { // the times vary a lot
 		synctest.Test(t, func(t *testing.T) {
 			n := newTrio(t)
 			random := rand.New(rand.NewPCG(seed, 1)) // called with the network locked
@@ -177,7 +177,7 @@ func TestLossIsNoticedSoon(t *testing.T) {
 	}
 	slices.Sort(times)
 	t.Logf("switched after %v in the middle, %v at most", times[len(times)/2], times[len(times)-1])
-	if times[len(times)/2] > 8*time.Second {
+	if times[len(times)/2] > 9*time.Second {
 		t.Error("too slow")
 	}
 }

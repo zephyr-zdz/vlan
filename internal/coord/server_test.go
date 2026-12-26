@@ -3,6 +3,7 @@ package coord
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"strings"
@@ -166,6 +167,8 @@ func TestIntroducesPeersAndRelays(t *testing.T) {
 func TestNewRejectsBadMembership(t *testing.T) {
 	id, k1, k2 := newID(t), newID(t).Public(), newID(t).Public()
 	ip := netip.MustParseAddr
+	similar := [2]wire.Key{k1, k1} // the same fingerprint
+	similar[1][20] ^= 1
 	tests := map[string][]NodeConfig{
 		"duplicate name": {{"a", k1, ip("10.77.0.2")}, {"a", k2, ip("10.77.0.3")}},
 		"duplicate ip":   {{"a", k1, ip("10.77.0.2")}, {"b", k2, ip("10.77.0.2")}},
@@ -173,12 +176,45 @@ func TestNewRejectsBadMembership(t *testing.T) {
 		"outside":        {{"a", k1, ip("10.78.0.2")}},
 		"broadcast ip":   {{"a", k1, ip("10.77.0.255")}},
 		"missing ip":     {{"a", k1, netip.Addr{}}},
+		"similar key":    {{"a", similar[0], ip("10.77.0.2")}, {"b", similar[1], ip("10.77.0.3")}},
 		"server key":     {{"a", id.Public(), ip("10.77.0.2")}},
 		"zero key":       {{"a", wire.Key{}, ip("10.77.0.2")}},
 	}
 	for name, nodes := range tests {
 		if _, err := New(id, Config{Network: network, Nodes: nodes}, slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The largest network must still fit in one packet, with 48 bytes for IPv6 and UDP.
+func TestMembersFitInOnePacket(t *testing.T) {
+	id, node := newID(t), newID(t)
+	name, large := strings.Repeat("<\"&", 21), netip.MustParsePrefix("100.100.100.0/24")
+	nodes := []NodeConfig{{name, node.Public(), netip.MustParseAddr("100.100.100.254")}}
+	for i := range wire.MaxMembers {
+		nodes = append(nodes, NodeConfig{fmt.Sprint(i), newID(t).Public(), netip.AddrFrom4([4]byte{100, 100, 100, byte(i + 1)})})
+	}
+	log := slog.New(slog.DiscardHandler)
+	s, err := New(id, Config{Network: large, Nodes: nodes[:wire.MaxMembers]}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := channel(t, node, id.Public())
+	var conn recorder
+	long := netip.MustParseAddrPort("[2001:db8:1111:2222:3333:4444:5555:6666]:65535")
+	s.handle(&conn, long, register(t, c, time.Now().UnixNano()))
+	if len(conn.sent) != 1 || len(conn.sent[0].packet) > 1280-48 {
+		t.Fatalf("got %d packets, the first with %d bytes", len(conn.sent), len(conn.sent[0].packet))
+	}
+	_, body, err := c.Open(conn.sent[0].packet)
+	var r wire.Registered
+	if err != nil || json.Unmarshal(body, &r) != nil {
+		t.Fatal("cannot read the answer", err)
+	}
+	for i, n := range nodes {
+		if r.Members.Contains(n.PublicKey) != (i < wire.MaxMembers) {
+			t.Errorf("member %d is wrong in the list", i)
 		}
 	}
 }

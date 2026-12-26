@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -206,6 +208,92 @@ func TestTunnelFollowsPathChange(t *testing.T) {
 }
 
 // BenchmarkLoopback measures one direction over real UDP sockets on one machine.
+// Removing a peer must end its session, and free its address for a new one.
+func TestPeerChanges(t *testing.T) {
+	a, b, ip := wire.Key{1}, wire.Key{2}, addr("10.77.0.2")
+	got := peerChanges(map[wire.Key]netip.Addr{a: ip}, map[wire.Key]netip.Addr{b: ip})
+	remove, add := strings.Index(got, "public_key=01"), strings.Index(got, "public_key=02")
+	if remove != 0 || add < remove || strings.Count(got, "remove=true") != 1 || strings.Index(got, "remove=true") > add {
+		t.Errorf("got %q", got)
+	}
+	if got := peerChanges(map[wire.Key]netip.Addr{a: ip}, map[wire.Key]netip.Addr{a: ip}); got != "" {
+		t.Errorf("got %q without a change", got)
+	}
+}
+
+func TestRemovedMemberIsLockedOut(t *testing.T) {
+	t.Parallel()
+	var sim simnet.Network
+	log := slog.New(slog.DiscardHandler)
+	var ids []*wire.Identity
+	var configs []coord.NodeConfig
+	for i := range 4 {
+		id, err := wire.NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		configs = append(configs, coord.NodeConfig{Name: fmt.Sprint("n", i), PublicKey: id.Public(), IP: netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 1)})})
+	}
+	server, configs := ids[3], configs[:3]
+	var running sync.WaitGroup
+	defer running.Wait()
+	serve := func(nodes []coord.NodeConfig) context.CancelFunc {
+		s, err := coord.New(server, coord.Config{Network: network, Nodes: nodes}, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		conn := sim.Host("203.0.113.1", simnet.Open)
+		running.Go(func() { s.Serve(ctx, conn) })
+		return cancel
+	}
+	stop := serve(configs)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var m []member
+	for i := range configs {
+		m = append(m, member{fakeTUN: newFakeTUN(), ip: configs[i].IP})
+		tunnel := New(ids[i], m[i].fakeTUN, func(netip.Addr, netip.Prefix) error { return nil }, log)
+		n, err := node.New(node.Config{
+			Identity: ids[i], ServerKey: server.Public(), Log: log, OnTunnel: tunnel.Deliver,
+			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{serverAddr}, nil },
+			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m[i].node = n
+		conn := sim.Host(fmt.Sprint("198.51.100.", i+1), simnet.PortRestricted)
+		running.Go(func() { n.Run(ctx, conn) })
+		running.Go(func() { tunnel.Run(ctx, n) })
+	}
+	send := func(from, to int, text string) []byte {
+		p := udp(m[from].ip, m[to].ip, text)
+		m[from].fromOS <- p
+		return p
+	}
+	m[0].waitForPath(t, "n1", node.PathDirect)
+	m[0].waitForPath(t, "n2", node.PathDirect)
+	m[2].waitForPath(t, "n0", node.PathDirect)
+	m[0].expect(t, send(2, 0, "before"))
+	m[2].expect(t, send(0, 2, "before"))
+
+	stop()
+	defer serve(configs[:2])()
+	for began := time.Now(); len(m[0].node.Status().Peers) != 1; time.Sleep(20 * time.Millisecond) {
+		if time.Since(began) > 5*time.Second {
+			t.Fatal("the removed member is still a peer after 5 s")
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // until WireGuard knows
+	send(2, 0, "after")
+	send(0, 2, "after")
+	m[0].expectNothing(t)
+	m[2].expectNothing(t)
+	m[1].expect(t, send(0, 1, "others are not affected"))
+}
+
 func BenchmarkLoopback(b *testing.B) {
 	listen := func() *net.UDPConn {
 		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
