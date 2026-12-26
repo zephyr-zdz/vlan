@@ -54,7 +54,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Leave a bad direct path | [With bonding of links](https://docs.zerotier.com/multipath/) | ✅ | By latency and loss, through any device. Took 1.3 s after an outage and 4.8 s after 30% loss began, in one test. |
 | Several links at once | [Five policies](https://docs.zerotier.com/multipath/) | ❌ | One path at a time. Sending twice under loss is planned (M3). `internal/flow` can plan a split over several paths but is not in use. |
 | TCP when UDP is blocked | [Yes, slow](https://docs.zerotier.com/relay/) | ❌ | |
-| New connections while the server is down | Not stated | 🧪 | Devices remember the network for 7 days and introduce each other. An optional mailbox at Cloudflare helps the others. |
+| New connections while the server is down | Not stated | ✅ | Devices remember the network for 7 days and introduce each other. An optional mailbox at Cloudflare helps the others. Tried with test programs, not in a real outage. |
 | Change of network | Not stated | ✅ | From Wi-Fi to a hotspot and back, without a restart. |
 
 ## Access and security

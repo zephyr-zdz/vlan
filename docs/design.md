@@ -57,6 +57,14 @@ When the same machine restarted with this version, it was gone for 23 s, and all
 others then had a direct path at once, with 0% loss. A break of about 2 s can still look
 like some loss.
 
+Finding each other without the server was tried with real programs that had no network
+interface. On one computer, two of three nodes restarted with other ports while the server
+was down; 20 s later all three were connected directly. Between a Mac at home and a Linux
+machine in another network, both restarted with other ports while the server was down.
+Without the mailbox they did not find each other within 40 s. With it, at Cloudflare, they
+had a direct path between their public addresses about 9 s after the start. Each was tried
+once.
+
 Removing a member was tried once, with a node on the VPS that had direct paths to both
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
 not come back, and their own direct path was not affected.
@@ -292,8 +300,7 @@ endpoint until the next genuine registration.
 ### While the server is down
 
 Existing connections do not need the server. New ones, for example after a restart, use
-three things instead, which are tested in simulations and, except for the mailbox, with
-real programs on one computer. A node starts to use them when the server has not answered
+three things instead. A node starts to use them when the server has not answered
 for 3 s after the start, or for 40 s later on.
 
 1. **Memory.** A node saves its own name and address, the list of members, and where it
