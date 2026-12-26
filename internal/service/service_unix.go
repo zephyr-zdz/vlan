@@ -331,6 +331,8 @@ StartLimitIntervalSec=0
 [Service]
 ExecStart=/usr/local/bin/vlan node -config /etc/vlan/node.json` + user + `
 RuntimeDirectory=vlan
+StateDirectory=vlan
+StateDirectoryMode=0700
 Restart=always
 RestartSec=5
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE

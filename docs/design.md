@@ -280,7 +280,7 @@ device, as long as it can reach the device.
    and then every 2 s, so that they soon learn about a changed list of members. If
    that message is lost, it takes until the next regular registration.
 
-`Registered` has to fit in one packet of 1280 bytes. This limits a network to 80
+`Registered` has to fit in one packet of 1280 bytes. This limits a network to 70
 devices. The record of a new member can overtake the list that contains it. A node
 ignores such a record and registers again after 2 s.
 
@@ -288,6 +288,47 @@ ignores such a record and registers again after 2 s.
 captured one cannot be replayed to a running server. The server keeps these
 timestamps in memory only: after a restart, an old packet could set a wrong
 endpoint until the next genuine registration.
+
+### While the server is down
+
+Existing connections do not need the server. New ones, for example after a restart, use
+three things instead, which are tested in simulations and, except for the mailbox, with
+real programs on one computer. A node starts to use them when the server has not answered
+for 3 s after the start, or for 40 s later on.
+
+1. **Memory.** A node saves its own name and address, the list of members, and where it
+   last reached the others. It uses this only until the server answers, and only for 7
+   days after the server last confirmed it. The file is `node.state.json`, beside the
+   configuration or in `/var/lib/vlan` for the service on Linux. Devices whose addresses
+   have not changed, for example on one LAN, find each other with this alone.
+2. **Introductions.** A node asks every peer that it reaches directly to introduce it to
+   the ones it does not reach (`Introduce`), at most every 10 s for each. A peer that is
+   directly connected to both sends each the current addresses of the other
+   (`Introduced`), so both punch at the same time. An introduction only adds addresses to
+   try: a node ignores one for a device that it does not know, and names and virtual
+   addresses come from the server alone.
+3. **Mailbox.** This is optional and off unless `mailbox` is set in `server.json`. The
+   server tells the nodes its URL. The mailbox is a Cloudflare Worker with one SQLite
+   Durable Object (`worker/`). A node asks `stun.cloudflare.com` for its public address,
+   from the socket that it uses for everything else. It leaves its addresses in the
+   mailbox, encrypted separately for each member (`Whereabouts`), and reads what the
+   others left for it, by plain HTTPS requests.
+
+Two nodes do not read the mailbox at the same moment, but punching through two NATs needs
+both. So while a peer has a message in the mailbox, a node pings its addresses every 5 s,
+which keeps the NAT open for the answer.
+
+A node uses the mailbox every 2 s for a minute after something new, then every 10 s, and
+every minute while all peers are connected directly. With more than five devices the
+interval grows, so that the whole network stays below half of the 100,000 requests per
+day that are free. In a simulated hour, two devices looking for a third one sent 716
+requests, 30 of them with messages. The mailbox forgets a message after 10 minutes.
+
+What this does not solve: two devices behind symmetric NATs, which need a relay anyway,
+and a node that cannot reach the server while the others can, because those do not look
+into the mailbox. It still gets introductions.
+
+A Worker can receive UDP itself since December 2026, but only in a zone with a paid plan.
 
 ## 7. Path selection
 
@@ -353,8 +394,8 @@ Implemented in M1:
   like any other relay. **With it off, two nodes that cannot be punched and share
   no third node that reaches both have no connection at all.** `vlan status` shows
   such a peer with the path `none`.
-- Existing direct and relayed paths keep working while the VPS is down. Only new
-  introductions and changed addresses need it.
+- Existing direct and relayed paths keep working while the VPS is down. For new ones see
+  the end of section 6.
 
 Planned for M3:
 
@@ -400,7 +441,13 @@ It is tested but deliberately not connected, for these reasons:
   as the answer to a `Register` of its present run, and no peers before that.
 - A node that cannot reach the server keeps the members it knows. Dropping them would
   make the network depend on the VPS. It also
-  means that someone who can block a node's way to the server can delay a removal.
+  means that someone who can block a node's way to the server can delay a removal. After
+  a restart this lasts for at most 7 days since the server last answered.
+- The mailbox cannot read or forge messages. Cloudflare learns the public address of each
+  device, when it is online during an outage, how many devices there are, and their public
+  keys, but no names, virtual addresses or traffic. Whoever knows the URL, which all
+  members do, could fill the mailbox or use up the free quota, but not replace the
+  messages of a device: that takes a token derived from its private key.
 - Private keys live in files with mode 0600. Windows does not enforce that mode.
   There, installing the service puts the key in a directory that only the system and
   administrators can read, but the original file keeps its permissions.
@@ -422,15 +469,8 @@ Dependencies: `golang.zx2c4.com/wireguard` and what it needs (`wintun`,
 
 ## 12. Open questions
 
-1. Should there be a second way to meet when the VPS is down? A Cloudflare Worker
-   cannot do the same job: as far as we know it receives no UDP, so it does not see the
-   NAT mapping.
-   The devices would have to learn that from public STUN servers and exchange it through
-   the Worker, over WebSocket. That adds a protocol and two third parties, while
-   existing connections survive an outage of the VPS anyway. To be looked at after
-   discovery; not urgent.
-2. How many nodes are there, and which are usually online to relay for others?
-3. Do any networks block or throttle UDP? If so, the TCP fallback moves up.
+1. How many nodes are there, and which are usually online to relay for others?
+2. Do any networks block or throttle UDP? If so, the TCP fallback moves up.
 
 ## 13. Alternatives considered
 

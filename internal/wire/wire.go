@@ -42,14 +42,17 @@ const (
 type Type byte
 
 const (
-	TypeRegister   Type = iota + 1 // node to server: Register
-	TypeRegistered                 // server to node: Registered
-	TypePeer                       // server to node: Peer
-	TypeRelay                      // to a relay: destination key, then a packet
-	TypeRelayed                    // from a relay: origin key, then a packet
-	TypePing                       // node to node: Ping
-	TypePong                       // node to node: Pong
-	TypeGoodbye                    // server to node: Goodbye
+	TypeRegister    Type = iota + 1 // node to server: Register
+	TypeRegistered                  // server to node: Registered
+	TypePeer                        // server to node: Peer
+	TypeRelay                       // to a relay: destination key, then a packet
+	TypeRelayed                     // from a relay: origin key, then a packet
+	TypePing                        // node to node: Ping
+	TypePong                        // node to node: Pong
+	TypeGoodbye                     // server to node: Goodbye
+	TypeIntroduce                   // node to node: Introduce
+	TypeIntroduced                  // node to node: Introduced
+	TypeWhereabouts                 // node to node through a mailbox: Whereabouts
 )
 
 // Register announces a node and the local endpoints it can be reached on.
@@ -69,6 +72,8 @@ type Registered struct {
 	// Members are all devices that belong to the network. A node drops the others.
 	// Servers that predate this field leave it out, which means nothing.
 	Members Members `json:"members,omitempty"`
+	// Mailbox is the URL of a mailbox for the time when the server is down, if any.
+	Mailbox string `json:"mailbox,omitempty"`
 }
 
 // Goodbye says that the server stops, probably to restart.
@@ -78,7 +83,7 @@ type Goodbye struct {
 
 // MaxMembers keeps Registered, which contains all members, within one packet of
 // 1280 bytes, the minimum MTU of IPv6.
-const MaxMembers = 80
+const MaxMembers = 70
 
 const fingerprintLen = 8
 
@@ -120,6 +125,25 @@ type Pong struct {
 	Services []uint16 `json:"services,omitempty"`
 	// OS is the operating system, as Go calls it. It is only told with Services.
 	OS string `json:"os,omitempty"`
+}
+
+// Introduce asks a node to introduce the sender to another peer, while the server
+// cannot do that.
+type Introduce struct {
+	Key       Key              `json:"key"`       // of the other peer
+	Endpoints []netip.AddrPort `json:"endpoints"` // of the sender
+}
+
+// Introduced tells where another peer can probably be reached right now.
+type Introduced struct {
+	Key       Key              `json:"key"`
+	Endpoints []netip.AddrPort `json:"endpoints"`
+}
+
+// Whereabouts tells a peer where the sender can probably be reached.
+type Whereabouts struct {
+	Time      int64            `json:"time"` // clock of the sender, Unix nanoseconds
+	Endpoints []netip.AddrPort `json:"endpoints"`
 }
 
 // Key is an X25519 public key.
@@ -180,6 +204,15 @@ func (id *Identity) Public() Key { return id.public }
 
 // PrivateBytes returns the private key, for use as the WireGuard key.
 func (id *Identity) PrivateBytes() []byte { return id.private.Bytes() }
+
+// Derive returns a secret for another purpose, which does not reveal the private key.
+func (id *Identity) Derive(label string) []byte {
+	key, err := hkdf.Key(sha256.New, id.private.Bytes(), nil, label, 32)
+	if err != nil {
+		panic(err) // the length is valid
+	}
+	return key
+}
 
 // EncodePrivate returns the private key in base64, for storage in a key file.
 func (id *Identity) EncodePrivate() string {

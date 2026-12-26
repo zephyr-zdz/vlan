@@ -196,7 +196,7 @@ func TestMembersFitInOnePacket(t *testing.T) {
 		nodes = append(nodes, NodeConfig{fmt.Sprint(i), newID(t).Public(), netip.AddrFrom4([4]byte{100, 100, 100, byte(i + 1)})})
 	}
 	log := slog.New(slog.DiscardHandler)
-	s, err := New(id, Config{Network: large, Nodes: nodes[:wire.MaxMembers]}, log)
+	s, err := New(id, Config{Network: large, Nodes: nodes[:wire.MaxMembers], Mailbox: "https://a.example/" + strings.Repeat("a", 102)}, log)
 	if err != nil {
 		t.Fatal(err)
 	}

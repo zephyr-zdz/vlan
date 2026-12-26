@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zephyr-zdz/vlan/internal/mailbox"
+	"github.com/zephyr-zdz/vlan/internal/stun"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
@@ -107,6 +109,8 @@ const (
 	lossPenalty = time.Second
 )
 
+const never = time.Duration(1<<63 - 1)
+
 // Conn is the part of *net.UDPConn that a node needs.
 type Conn interface {
 	ReadFromUDPAddrPort([]byte) (int, netip.AddrPort, error)
@@ -131,7 +135,17 @@ type Config struct {
 	// OnTunnel receives the WireGuard messages for this node, if set. It must not
 	// block or keep the message.
 	OnTunnel func(message []byte, from Source)
-	Log      *slog.Logger
+	// Exchange sends a request to the mailbox with the given URL, and ResolveSTUN returns
+	// the addresses of a STUN server, at most one per address family. Both are used only
+	// while the server is down and only if it named a mailbox. They are optional.
+	Exchange    func(ctx context.Context, url string, r mailbox.Request) (mailbox.Reply, error)
+	ResolveSTUN func(context.Context) ([]netip.AddrPort, error)
+	// Saved is what an earlier run passed to Save, if anything. It is used only while
+	// the server does not answer.
+	Saved *State
+	// Save stores the state for the next run, if set.
+	Save func(State)
+	Log  *slog.Logger
 }
 
 // Source is where a tunnel message came from, so that it can be answered.
@@ -158,7 +172,10 @@ type Status struct {
 	Interface string           `json:"interface"` // empty if there is none
 	Observed  []netip.AddrPort `json:"observed"`  // as seen by the server
 	Connected bool             `json:"connected"`
-	Peers     []PeerStatus     `json:"peers"` // sorted by name
+	// Remembered is when the server last confirmed the names and addresses, if that was
+	// before this node started.
+	Remembered time.Time    `json:"remembered,omitzero"`
+	Peers      []PeerStatus `json:"peers"` // sorted by name
 }
 
 // PeerStatus is a snapshot of one peer.
@@ -303,6 +320,10 @@ type peer struct {
 	infoAt     time.Time
 	channel    *wire.Channel
 	reflexive  []netip.AddrPort
+	told       []netip.AddrPort // by others than the server
+	asked      map[wire.Key]time.Time
+	mailAt     time.Time // when its message was last seen in the mailbox
+	mailTime   int64     // of the latest message, by its own clock
 	services   []uint16
 	os         string
 	probes     map[uint64]probe
@@ -351,6 +372,12 @@ type Node struct {
 	peers        map[wire.Key]*peer
 	changed      chan struct{}
 	wake         chan struct{} // makes Run look after the paths at once
+
+	started   time.Time
+	confirmed time.Time // when the server last answered, by the wall clock
+	restored  bool      // from the saved state, and not confirmed by the server since
+	saved     State     // used only by Run
+	mail      mail
 }
 
 // New returns a node that is not running yet.
@@ -367,7 +394,7 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	n.mu.Lock()
-	n.conn = conn
+	n.conn, n.started = conn, time.Now()
 	n.mu.Unlock()
 
 	done := make(chan struct{})
@@ -376,15 +403,20 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 		cancel(n.readLoop(ctx, conn))
 	}()
 
+	var background sync.WaitGroup
+	background.Go(func() { n.resolveLoop(ctx) })
+	background.Go(func() { n.mailLoop(ctx) })
+
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	resolvedAt := time.Time{}
+	savedAt := time.Now()
 	for ctx.Err() == nil {
-		if n.needsResolve(resolvedAt) {
-			resolvedAt = time.Now()
-			n.resolve(ctx)
+		now := time.Now()
+		timer.Reset(n.tick(now))
+		if now.Sub(savedAt) >= saveCheck {
+			savedAt = now
+			n.save()
 		}
-		timer.Reset(n.tick(time.Now()))
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
@@ -393,6 +425,8 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	}
 	conn.Close()
 	<-done
+	background.Wait()
+	n.save()
 	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
 		return err
 	}
@@ -491,10 +525,7 @@ func (n *Node) SendTunnel(to wire.Key, messages [][]byte) {
 func (n *Node) check(p *peer, now time.Time) {
 	if used := p.path(p.active); used != nil && now.Sub(used.lastPong) >= usePing && now.Sub(used.lastPing) >= usePing {
 		n.ping(p, p.active, now)
-		select {
-		case n.wake <- struct{}{}:
-		default:
-		}
+		n.wakeUp()
 	}
 }
 
@@ -525,6 +556,9 @@ func (n *Node) Status() Status {
 		Observed:  []netip.AddrPort{},
 		Connected: n.connected(now),
 		Peers:     []PeerStatus{},
+	}
+	if n.restored {
+		s.Remembered = n.confirmed
 	}
 	for _, addr := range n.observed {
 		if addr.IsValid() {
@@ -613,6 +647,10 @@ func (n *Node) handle(src netip.AddrPort, packet []byte) {
 	}
 	if sender, ok := wire.TunnelSender(packet); ok {
 		n.handleTunnelFrame(sender, packet)
+		return
+	}
+	if stun.Is(packet) {
+		n.handleSTUN(src, packet)
 		return
 	}
 	n.mu.Lock()
@@ -749,6 +787,7 @@ func (n *Node) handleRegistered(r wire.Registered) {
 	n.observed[family] = r.Observed
 	n.self = r
 	n.lastAck = time.Now()
+	n.confirmed, n.restored = n.lastAck.Round(0), false
 	n.unanswered = slices.DeleteFunc(n.unanswered, func(t int64) bool { return t <= r.Time })
 	for key := range n.peers {
 		if !n.belongs(key) {
@@ -810,7 +849,7 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 	if p.infoAt.IsZero() || info.IP != p.info.IP {
 		n.notify()
 	}
-	p.info, p.infoAt = info, now
+	p.info, p.infoAt, p.told = info, now, nil
 	n.maintain(p, now)
 }
 
@@ -863,6 +902,16 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		if from.addr.IsValid() {
 			n.handleRelayed(key, body)
 		}
+	case wire.TypeIntroduce:
+		var r wire.Introduce
+		if from.addr.IsValid() && json.Unmarshal(body, &r) == nil {
+			n.introduce(p, from.addr, r, now)
+		}
+	case wire.TypeIntroduced:
+		var r wire.Introduced
+		if json.Unmarshal(body, &r) == nil {
+			n.handleIntroduced(r, now)
+		}
 	}
 }
 
@@ -904,7 +953,6 @@ func (p *peer) confirm(sent probe, now time.Time) {
 // dead or clearly worse than the best relay. The cost of a path combines
 // round-trip time, loss and a penalty for relays.
 func (n *Node) choose(p *peer, now time.Time) {
-	const never = time.Duration(1<<63 - 1)
 	used := p.path(p.active)
 	failing := used.alive(now) && used.down(now)
 	usable := func(r *path) bool {
@@ -1013,6 +1061,13 @@ func (n *Node) tick(now time.Time) time.Duration {
 	if now.Sub(n.lastRegister) >= wait || !n.registerAt.IsZero() && !now.Before(n.registerAt) {
 		n.register(now)
 	}
+	if n.cfg.Saved != nil && n.self.Time == 0 && n.cutOff(now) {
+		n.restore(now)
+	}
+	if n.restored && now.Sub(n.confirmed) > keepFor {
+		n.expire()
+	}
+	n.askSTUN(now)
 	next := tickInterval
 	for _, p := range n.peers {
 		n.maintain(p, now)
@@ -1046,7 +1101,7 @@ func (n *Node) register(now time.Time) {
 		return
 	}
 	n.lastRegister, n.registerAt = now, time.Time{}
-	endpoints := n.cfg.LocalEndpoints(n.self.Network)
+	endpoints := n.endpoints()
 	for _, addr := range n.serverAddrs {
 		// Strictly increasing even if the clock is coarse or steps back.
 		n.lastTime = max(n.lastTime+1, now.UnixNano())
@@ -1126,10 +1181,20 @@ func (n *Node) maintain(p *peer, now time.Time) {
 	if !directAlive && now.Sub(p.punchStart) >= punchInterval {
 		p.punchStart = now
 	}
+	if !directAlive && n.cutOff(now) {
+		n.ask(p, now)
+	}
 	// Another address of the peer may still work when the present one does not.
-	if (now.Sub(p.punchStart) < punchFor || suspect && used == &p.direct) && now.Sub(p.lastPunch) >= punchPing {
+	punchWait := punchPing
+	if now.Sub(p.punchStart) >= punchFor && !(suspect && used == &p.direct) {
+		punchWait = never
+		if !directAlive && now.Sub(p.mailAt) < steadyFor && n.cutOff(now) {
+			punchWait = steadyPunch
+		}
+	}
+	if now.Sub(p.lastPunch) >= punchWait {
 		p.lastPunch = now
-		for _, addr := range slices.Concat(p.info.Endpoints, p.reflexive) {
+		for _, addr := range p.candidates() {
 			n.ping(p, route{addr: addr}, now)
 		}
 	}

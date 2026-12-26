@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/zephyr-zdz/vlan/internal/mailbox"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
@@ -50,6 +51,8 @@ type Config struct {
 	Nodes   []NodeConfig
 	// Relay lets nodes exchange packets through the server.
 	Relay bool
+	// Mailbox is the URL of the mailbox that nodes use while this server is down.
+	Mailbox string
 }
 
 type member struct {
@@ -68,6 +71,7 @@ type member struct {
 type Server struct {
 	network netip.Prefix
 	relay   bool
+	mailbox string
 	members map[wire.Key]*member
 	keys    wire.Members // of all members
 	log     *slog.Logger
@@ -81,7 +85,12 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 	if err := wire.CheckNetwork(network); err != nil {
 		return nil, err
 	}
-	s := &Server{network: network, relay: config.Relay, members: map[wire.Key]*member{}, log: log}
+	if config.Mailbox != "" {
+		if err := mailbox.Check(config.Mailbox); err != nil {
+			return nil, err
+		}
+	}
+	s := &Server{network: network, relay: config.Relay, mailbox: config.Mailbox, members: map[wire.Key]*member{}, log: log}
 	if len(config.Nodes) > wire.MaxMembers {
 		log.Warn("too many devices: some networks will drop the long packets", "devices", len(config.Nodes), "limit", wire.MaxMembers)
 	}
@@ -235,7 +244,7 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	}
 
 	s.send(conn, m, wire.TypeRegistered, wire.Registered{
-		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay, Members: s.keys,
+		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay, Members: s.keys, Mailbox: s.mailbox,
 	})
 	changed := !wasOnline || !slices.Equal(before, m.endpoints())
 	if changed {

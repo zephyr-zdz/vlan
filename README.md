@@ -216,13 +216,15 @@ installed configuration with the given one and keeps the old one as `.bak`.
 | Windows | `C:\Program Files\vlan\config` | `C:\Program Files\vlan\logs\vlan.log` |
 
 `vlan service uninstall` removes the service and the program and keeps the
-configuration and the key. Uninstalling has not been tested on Windows yet.
+configuration, the key and what the device remembers (on Linux in `/var/lib/vlan`).
+Uninstalling has not been tested on Windows yet.
 
 ### Options
 
 | File | Field | Meaning |
 | --- | --- | --- |
 | `server.json` | `relay` | Let the VPS relay traffic as well. Default `false`. |
+| `server.json` | `mailbox` | URL of a mailbox that the devices use while the VPS is down; see [below](#if-the-vps-is-down). Default: none. |
 | `node.json` | `no_relay` | Do not relay for other machines. Default `false`. |
 | `node.json` | `no_interface` | Create no network interface and only relay for others. Needs no root rights. Default `false`. |
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
@@ -233,6 +235,43 @@ configuration and the key. Uninstalling has not been tested on Windows yet.
 If two machines cannot connect directly, no third machine reaches both, and the
 VPS does not relay, they have no connection. `vlan status` then shows
 `unreachable`.
+
+### If the VPS is down
+
+Existing connections go on. A device that restarts uses what it remembers: its address,
+the other devices and where they were. Devices that are connected already help it to find
+the others. This needs no setting. What a device remembers is at most 7 days old. Until it
+reaches the VPS again, it also goes on trusting a device that you removed in this time.
+
+That is not enough if a device comes back with another public address and reaches none of
+the others. For this case you can set up a mailbox, a small program that runs for free at
+Cloudflare. It only sees encrypted messages, but Cloudflare learns the public addresses of
+your devices and when they are online. With
+[Wrangler](https://developers.cloudflare.com/workers/wrangler/) and a Cloudflare account,
+first choose a secret that will be a part of the address:
+
+```bash
+openssl rand -hex 24
+```
+
+Then deploy the Worker from the directory `worker/`. It only gets the hash of the secret.
+Leave out `--domain` to use a free `workers.dev` address instead of a domain that you have
+at Cloudflare:
+
+```bash
+npx wrangler deploy --domain mailbox.example.com --var SECRET_SHA256:$(printf %s SECRET | openssl sha256 -r | cut -c1-64)
+```
+
+At last add the address with the secret to `/etc/vlan/server.json` on the VPS. Update the
+server before, because versions up to 0.5.0 reject the setting, and restart it afterwards
+with `sudo vlan service restart server`. The devices learn the address from the server:
+
+```json
+"mailbox": "https://mailbox.example.com/SECRET",
+```
+
+The free quota of 100,000 requests per day is for all Workers of an account together. During
+an outage the devices use less than half of it.
 
 ### Broadcast and discovery
 
@@ -265,7 +304,8 @@ the names above. Avahi on Linux needs `allow-point-to-point=yes`. Section 5 of t
 go test -race ./...
 ```
 
-The tests simulate different NAT types, packet loss, slow routes and outages.
+The tests simulate different NAT types, packet loss, slow routes and outages. The one for
+the Worker needs a recent Node.js (tried with version 26) and is skipped without it.
 
 ## Layout
 
@@ -275,6 +315,8 @@ The tests simulate different NAT types, packet loss, slow routes and outages.
 | `internal/wire` | Identities, encryption and messages |
 | `internal/coord` | Server |
 | `internal/node` | Node: punching, relaying and route selection |
+| `internal/mailbox`, `worker` | Mailbox for outages of the VPS: client, and Worker for Cloudflare |
+| `internal/stun` | Finding the public address without the VPS |
 | `internal/tunnel` | WireGuard and broadcast forwarding |
 | `internal/netif` | Virtual network interface on each platform |
 | `internal/control` | Local control socket |

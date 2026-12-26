@@ -7,3 +7,4 @@
 /dist/
 *.exe
 .DS_Store
+*.state.json

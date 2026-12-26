@@ -149,7 +149,10 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 	fmt.Fprintf(out, "%s  %s\n\n", style.paint(bold, s.Name), s.IP)
 	fmt.Fprintf(out, "Server:     %s\n", server)
 	if !s.Connected {
-		fmt.Fprint(out, "            Existing connections go on, new ones have to wait for it.\n")
+		fmt.Fprint(out, "            Existing connections go on, new ones may fail until it is back.\n")
+		if !s.Remembered.IsZero() {
+			fmt.Fprintf(out, "            Names and addresses are from %s.\n", s.Remembered.Local().Format("2006-01-02 15:04"))
+		}
 	}
 	if s.Interface == "" {
 		fmt.Fprint(out, "Interface:  none, this device only relays for others\n")

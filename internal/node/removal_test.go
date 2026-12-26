@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,6 +28,10 @@ type club struct {
 	halt    []context.CancelFunc // of the nodes
 	stop    context.CancelFunc   // of the server
 	running sync.WaitGroup
+	ips     []string // public addresses of the nodes
+	saved   []atomic.Pointer[node.State]
+	mailbox string // its URL
+	office  office
 }
 
 func newClub(t *testing.T, nats ...simnet.NAT) *club {
@@ -34,8 +39,10 @@ func newClub(t *testing.T, nats ...simnet.NAT) *club {
 	for range nats {
 		c.ids = append(c.ids, identity(t))
 	}
+	c.ips, c.saved = make([]string, len(nats)), make([]atomic.Pointer[node.State], len(nats))
 	c.nodes, c.halt = make([]*node.Node, len(nats)), make([]context.CancelFunc, len(nats))
 	for i, nat := range nats {
+		c.ips[i] = fmt.Sprint("198.51.100.", i+1)
 		c.start(i, nat)
 	}
 	t.Cleanup(func() {
@@ -59,13 +66,17 @@ func (c *club) start(i int, nat simnet.NAT) {
 		Identity: c.ids[i], ServerKey: c.server.Public(), Log: slog.New(slog.DiscardHandler),
 		Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{serverAddr}, nil },
 		LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
+		Exchange:       c.office.exchange,
+		ResolveSTUN:    func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{stunAddr}, nil },
+		Saved:          c.saved[i].Load(),
+		Save:           func(s node.State) { c.saved[i].Store(&s) },
 	})
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.nodes[i], c.halt[i] = n, cancel
-	conn := c.network.Host(fmt.Sprint("198.51.100.", i+1), nat)
+	conn := c.network.Host(c.ips[i], nat)
 	c.running.Go(func() {
 		if err := n.Run(ctx, conn); err != nil {
 			c.t.Error(err)
@@ -86,7 +97,7 @@ func (c *club) serve(members ...int) {
 			Name: fmt.Sprint("n", i), PublicKey: c.ids[i].Public(), IP: netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 2)}),
 		})
 	}
-	s, err := coord.New(c.server, coord.Config{Network: netip.MustParsePrefix("10.77.0.0/24"), Nodes: configs}, slog.New(slog.DiscardHandler))
+	s, err := coord.New(c.server, coord.Config{Network: netip.MustParsePrefix("10.77.0.0/24"), Nodes: configs, Mailbox: c.mailbox}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -218,8 +229,15 @@ func TestReplayDoesNotRestoreMember(t *testing.T) {
 	})
 }
 
-// The same after a restart, when the node has forgotten everything.
+// The same after a restart, when the node has forgotten everything or remembers the
+// present members.
 func TestReplayToRestartedNode(t *testing.T) {
+	for _, remembers := range []bool{false, true} {
+		t.Run(fmt.Sprint("remembers ", remembers), func(t *testing.T) { testReplayToRestartedNode(t, remembers) })
+	}
+}
+
+func testReplayToRestartedNode(t *testing.T, remembers bool) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newClub(t, simnet.Open, simnet.PortRestricted, simnet.PortRestricted)
 		var captured [][]byte
@@ -232,6 +250,13 @@ func TestReplayToRestartedNode(t *testing.T) {
 		c.want(0, paths{"n1": node.PathDirect})
 
 		c.stop()
+		c.halt[0]()
+		time.Sleep(time.Second)
+		remembered := paths{"n1": node.PathDirect}
+		if !remembers {
+			c.saved[0].Store(nil)
+			remembered = paths{}
+		}
 		c.start(0, simnet.Open)
 		time.Sleep(time.Second)
 		for i, packet := range captured {
@@ -241,7 +266,7 @@ func TestReplayToRestartedNode(t *testing.T) {
 			}
 		}
 		time.Sleep(5 * time.Second)
-		c.want(0, paths{})
+		c.want(0, remembered)
 		c.serve(0, 1)
 		time.Sleep(10 * time.Second)
 		c.want(0, paths{"n1": node.PathDirect})

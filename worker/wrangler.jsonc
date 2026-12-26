@@ -1,0 +1,18 @@
+{
+  "name": "vlan-mailbox",
+  "main": "index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // The hash of the secret at the end of the URL is given with --var; see README.md. Later
+  // deployments without that option keep it.
+  "keep_vars": true,
+  "durable_objects": {
+    "bindings": [{ "name": "MAILBOX", "class_name": "Mailbox" }]
+  },
+  "exports": {
+    "Mailbox": { "type": "durable-object", "storage": "sqlite" }
+  },
+  // Logs would keep the secret and when each public address used the mailbox.
+  "observability": { "enabled": false }
+}

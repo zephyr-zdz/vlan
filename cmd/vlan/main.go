@@ -22,13 +22,18 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/coord"
 	"github.com/zephyr-zdz/vlan/internal/discovery"
 	"github.com/zephyr-zdz/vlan/internal/hosts"
+	"github.com/zephyr-zdz/vlan/internal/mailbox"
 	"github.com/zephyr-zdz/vlan/internal/netif"
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/tunnel"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-const socketBuffer = 4 << 20
+const (
+	socketBuffer = 4 << 20
+	// stunServer is used only together with a mailbox, which is at Cloudflare as well.
+	stunServer = "stun.cloudflare.com:3478"
+)
 
 type serverConfig struct {
 	Listen         string             `json:"listen"`
@@ -36,10 +41,12 @@ type serverConfig struct {
 	Network        netip.Prefix       `json:"network"`
 	Nodes          []coord.NodeConfig `json:"nodes"`
 	Relay          bool               `json:"relay"` // also relay traffic
+	// Mailbox is the URL of a mailbox that the devices use while this server is down.
+	Mailbox string `json:"mailbox,omitempty"`
 }
 
 func (c serverConfig) coord() coord.Config {
-	return coord.Config{Network: c.Network, Nodes: c.Nodes, Relay: c.Relay}
+	return coord.Config{Network: c.Network, Nodes: c.Nodes, Relay: c.Relay, Mailbox: c.Mailbox}
 }
 
 type nodeConfig struct {
@@ -200,6 +207,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	}
 	defer conn.Close()
 	port := conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	state := stateFile(path)
 	nodeSettings := node.Config{
 		Identity:  id,
 		ServerKey: config.Server.PublicKey,
@@ -209,8 +217,14 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		LocalEndpoints: func(overlay netip.Prefix) []netip.AddrPort {
 			return node.InterfaceEndpoints(port, overlay)
 		},
-		NoRelay: config.NoRelay,
-		Log:     log,
+		NoRelay:  config.NoRelay,
+		Exchange: mailbox.Exchange,
+		ResolveSTUN: func(ctx context.Context) ([]netip.AddrPort, error) {
+			return node.ResolveServer(ctx, stunServer)
+		},
+		Saved: loadState(state, log),
+		Save:  saveState(state, log),
+		Log:   log,
 	}
 	name := ""
 	var parts []func() error // what runs until the node stops
