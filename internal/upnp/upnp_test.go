@@ -2,6 +2,7 @@ package upnp
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -196,5 +197,19 @@ func TestKeeper(t *testing.T) {
 	defer r.mu.Unlock()
 	if len(r.ports) != 1 || r.ports["6000"] != "192.168.1.9:6000" {
 		t.Errorf("got %v", r.ports)
+	}
+}
+
+func TestGateways(t *testing.T) {
+	if binary.NativeEndian.Uint16([]byte{1, 0}) != 1 {
+		t.Skip("the table is from a little-endian machine")
+	}
+	const table = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\n" +
+		"wlan0\t00000000\t0132A8C0\t0003\t0\t0\t600\t00000000\n" +
+		"eth0\t00000000\t0132A8C0\t0003\t0\t0\t100\t00000000\n" +
+		"ppp0\t00000000\t00000000\t0001\t0\t0\t50\t00000000\n" +
+		"wlan0\t0032A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\n"
+	if got := fmt.Sprint(gateways(table)); got != "[192.168.50.1]" {
+		t.Errorf("got %s", got)
 	}
 }

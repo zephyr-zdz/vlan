@@ -459,10 +459,8 @@ func (n *Node) SetMapped(public netip.AddrPort) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.mapped = public
-	if n.connected(time.Now()) {
-		n.registerSoon(0) // so that the others learn about it
-		n.wakeUp()
-	}
+	n.registerSoon(0) // so that the others learn about it
+	n.wakeUp()
 }
 
 // Changed receives a value after the result of Members may have changed.

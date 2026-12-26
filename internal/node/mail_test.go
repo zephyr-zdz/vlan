@@ -238,8 +238,11 @@ func TestMappedPort(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newClub(t, simnet.PortRestricted, simnet.PortRestricted)
 		public := netip.MustParseAddrPort("198.51.100.77:4000")
-		c.nodes[0].SetMapped(public) // before the server answers
 		c.serve(0, 1)
+		// While the first registration is on its way. Without a pause both could be sent at
+		// the same instant of the simulated clock, and nodes ignore news that is not newer.
+		time.Sleep(time.Millisecond)
+		c.nodes[0].SetMapped(public)
 		time.Sleep(20 * time.Second)
 		check := func(want bool) {
 			t.Helper()

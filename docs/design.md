@@ -351,7 +351,9 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   node, if possible under the same number. The lease is one hour and is renewed every 10
   minutes. The node looks for a router again when its IPv4 addresses change, or after 15
   minutes without success. It uses no port that already leads elsewhere, and none if the
-  router has no public address itself. Only the URL of the device that answered is asked.
+  router has no public address itself. On Linux it also asks the default gateway directly,
+  because a firewall such as ufw drops answers to the multicast. Only the URL of the
+  device that answered is asked.
 - Interfaces of other VPNs (ZeroTier, Tailscale, WireGuard and generic tunnels) are
   skipped, by name. A path through one would look direct but depend on it.
 - On new candidates a node pings all of them every 500 ms for 10 s, and repeats

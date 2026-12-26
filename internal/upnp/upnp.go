@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,9 +49,39 @@ type Router struct {
 
 // Find searches the local network for a router, for at most three seconds. It returns
 // nil if there is none.
-func Find(ctx context.Context) *Router { return find(ctx, group) }
+func Find(ctx context.Context) *Router {
+	to := []netip.AddrPort{group}
+	// Firewalls of Linux often drop the answers to a multicast, but not those to a packet
+	// for the router itself. The file does not exist on other systems, which do not need it.
+	table, _ := os.ReadFile("/proc/net/route")
+	for _, gateway := range gateways(string(table)) {
+		to = append(to, netip.AddrPortFrom(gateway, group.Port()))
+	}
+	return find(ctx, to...)
+}
 
-func find(ctx context.Context, group netip.AddrPort) *Router {
+// gateways returns the routers of default routes in the format of /proc/net/route.
+func gateways(table string) []netip.Addr {
+	var found []netip.Addr
+	for line := range strings.Lines(table) {
+		fields := strings.Fields(line) // interface, destination, gateway and more
+		if len(fields) < 3 || fields[1] != "00000000" {
+			continue
+		}
+		raw, err := strconv.ParseUint(fields[2], 16, 32)
+		if err != nil {
+			continue
+		}
+		var ip [4]byte
+		binary.NativeEndian.PutUint32(ip[:], uint32(raw))
+		if a := netip.AddrFrom4(ip); a.IsPrivate() && !slices.Contains(found, a) {
+			found = append(found, a)
+		}
+	}
+	return found
+}
+
+func find(ctx context.Context, to ...netip.AddrPort) *Router {
 	conn, err := net.ListenUDP("udp4", nil)
 	if err != nil {
 		return nil
@@ -57,7 +90,9 @@ func find(ctx context.Context, group netip.AddrPort) *Router {
 	defer context.AfterFunc(ctx, func() { conn.SetReadDeadline(time.Unix(1, 0)) })()
 	buf := make([]byte, 4096)
 	for range 2 {
-		conn.WriteToUDPAddrPort([]byte(search), group) // a failure shows as no answer
+		for _, addr := range to {
+			conn.WriteToUDPAddrPort([]byte(search), addr) // a failure shows as no answer
+		}
 		conn.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
 		for ctx.Err() == nil {
 			size, src, err := conn.ReadFromUDPAddrPort(buf)
