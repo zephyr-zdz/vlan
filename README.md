@@ -227,6 +227,7 @@ configuration and the key. Uninstalling has not been tested on Windows yet.
 | `node.json` | `no_interface` | Create no network interface and only relay for others. Needs no root rights. Default `false`. |
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
 | `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
+| `node.json` | `no_discovery` | Do not tell the other devices which services run on this one, and do not show theirs. Default `false`. |
 | `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else in the user's configuration directory. |
 
 If two machines cannot connect directly, no third machine reaches both, and the
@@ -235,9 +236,17 @@ VPS does not relay, they have no connection. `vlan status` then shows
 
 ### Broadcast and discovery
 
+On a Mac, the file shares of the other devices appear in Finder under "Network", and
+their screen sharing and SSH in programs that look for these with Bonjour. This needs
+no setting. The devices tell each other which of these three services run on them, and
+the Mac keeps the result to itself: nothing goes to the physical network. A service
+appears even if a firewall on its device blocks it. `vlan status -v` lists the services
+on every system. `no_discovery` turns this off; it is not in versions up to 0.4.0.
+
 UDP broadcasts and multicasts reach all machines in the virtual LAN. Bonjour on
-macOS ignores this kind of interface, so `.local` names do not work there; use the
-names above. Avahi on Linux needs `allow-point-to-point=yes`. Section 5 of the
+macOS ignores this kind of interface, so what the devices themselves announce, such as
+printers and AirPlay, does not appear, and their own `.local` names do not work; use
+the names above. Avahi on Linux needs `allow-point-to-point=yes`. Section 5 of the
 [design](docs/design.md) has the details.
 
 ### If something does not work
@@ -270,6 +279,7 @@ The tests simulate different NAT types, packet loss, slow routes and outages.
 | `internal/netif` | Virtual network interface on each platform |
 | `internal/control` | Local control socket |
 | `internal/hosts` | Names of the devices in the hosts file |
+| `internal/discovery` | Services of the other devices, as in Finder |
 | `internal/service` | Installation as a service of systemd, launchd or Windows |
 | `internal/flow` | Splitting traffic over several paths; not in use yet |
 | `internal/simnet` | Simulated network for the tests |

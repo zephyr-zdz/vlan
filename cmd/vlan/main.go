@@ -20,6 +20,7 @@ import (
 
 	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/coord"
+	"github.com/zephyr-zdz/vlan/internal/discovery"
 	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/netif"
 	"github.com/zephyr-zdz/vlan/internal/node"
@@ -50,7 +51,10 @@ type nodeConfig struct {
 	// CaptureBroadcast sends general broadcasts to the virtual network.
 	CaptureBroadcast bool `json:"capture_broadcast,omitempty"`
 	NoHosts          bool `json:"no_hosts,omitempty"` // do not add names to the hosts file
-	Server           struct {
+	// NoDiscovery neither tells other devices about the services of this one nor shows
+	// theirs here.
+	NoDiscovery bool `json:"no_discovery,omitempty"`
+	Server      struct {
 		Address   string   `json:"address"`
 		PublicKey wire.Key `json:"public_key"`
 	} `json:"server"`
@@ -211,6 +215,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	name := ""
 	var parts []func() error // what runs until the node stops
 	var data *tunnel.Tunnel
+	var local discovery.Local
 	if !config.NoInterface {
 		device, err := netif.Create(tunnel.MTU)
 		if err != nil {
@@ -230,6 +235,9 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 			})
 		}, log)
 		nodeSettings.OnTunnel = data.Deliver
+		if !config.NoDiscovery {
+			nodeSettings.Services = local.Ports
+		}
 	}
 	n, err := node.New(nodeSettings)
 	if err != nil {
@@ -255,6 +263,12 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		parts = append(parts, func() error { return data.Run(ctx, n) })
 		if !config.NoHosts {
 			parts = append(parts, func() error { hosts.System().Run(ctx, n.Names, log); return nil })
+		}
+		if !config.NoDiscovery {
+			ip := func() netip.Addr { return n.Status().IP }
+			parts = append(parts,
+				func() error { local.Run(ctx, ip, log); return nil },
+				func() error { discovery.Show(ctx, n.Status, log); <-ctx.Done(); return nil })
 		}
 	}
 	log.Info("node started", "listen", conn.LocalAddr(), "public_key", id.Public(), "interface", name, "control", socket)

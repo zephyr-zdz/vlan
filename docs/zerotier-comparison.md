@@ -25,7 +25,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Broadcast | [A multicast group that all members join](https://docs.zerotier.com/protocol/) | 🟡 | UDP only, at most 100 packets/s per sender. Works from Linux to macOS. From macOS to Linux the packets arrived at the interface, but the firewall there dropped them. |
 | Multicast | [Groups with subscriptions and a recipient limit](https://docs.zerotier.com/protocol/) | 🟡 | UDP only. Sent to every reachable device, without subscriptions. Fine for tens of devices. |
 | Broadcasts to 255.255.255.255 from any program | Not stated | 🧪 | `capture_broadcast`, on Linux and Windows only. |
-| Bonjour, `.local` names | Not stated | ❌ | macOS ignores this kind of interface. Needs an mDNS responder in the node. |
+| Bonjour, `.local` names | Not stated | 🟡 | macOS ignores this kind of interface. The node itself makes file shares, screen sharing and SSH of other devices appear on macOS. Other services and `.local` names do not work. |
 | Bridge to a physical LAN | [Yes, by an appointed member](https://docs.zerotier.com/bridging/) | ➖ | Needs L2. Routing to a subnet, below, covers most uses. |
 | Several networks at once | [Yes](https://docs.zerotier.com/config/) | ❌ | One network per machine. |
 
@@ -86,7 +86,7 @@ Chosen for a few devices of one person.
 
 | | Feature | Why | Where to start | Effort |
 | --- | --- | --- | --- | --- |
-| 1 | Bonjour and mDNS | Finds file shares and AirPlay by itself on macOS | An mDNS responder in the node; it also needs a decision on which interface answers | Medium |
+| 1 | More discovery | Printers and AirPlay on macOS; services on Linux and Windows | `internal/discovery` | Medium |
 | 2 | Routes to a physical subnet | Reaches printers and NAS boxes that cannot run a node | Member entries with extra prefixes; allowed IPs in `internal/tunnel`, routes in `internal/netif` | Medium |
 | 3 | UPnP and NAT-PMP | More direct connections where punching fails | One more source of candidates in `internal/node/endpoints.go` | Medium |
 | 4 | Send twice under loss | Best protection for games and calls, for twice the traffic | `SendTunnel` in `internal/node` | Medium |

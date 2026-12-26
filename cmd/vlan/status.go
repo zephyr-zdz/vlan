@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
+	"github.com/zephyr-zdz/vlan/internal/discovery"
 	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/service"
@@ -20,7 +21,7 @@ import (
 func statusCommand(flags *flag.FlagSet) runner {
 	asJSON := flags.Bool("json", false, "print JSON, for scripts")
 	watch := flags.Bool("w", false, "update every second until Ctrl-C")
-	verbose := flags.Bool("v", false, "also show addresses and keys")
+	verbose := flags.Bool("v", false, "also show addresses, keys and services")
 	socket := flags.String("socket", "", "control socket `FILE` of the node, if it is not the usual one")
 	return func(ctx context.Context, _ []string, out io.Writer) error {
 		if *watch && *asJSON {
@@ -170,7 +171,7 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 
 	header := []string{"DEVICE", "IP", "CONNECTION", "LATENCY", "LOSS"}
 	if style.verbose {
-		header = append(header, "ADDRESS")
+		header = append(header, "ADDRESS", "SERVICES")
 	}
 	rows := [][]cell{{}}
 	for _, title := range header {
@@ -189,7 +190,15 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		}
 		row := []cell{{p.Name, bold}, {p.IP.String(), ""}, connection, latency, loss}
 		if style.verbose {
-			row = append(row, cell{address, ""})
+			services := "-"
+			if p.Path != node.PathNone && len(p.Services) > 0 {
+				var names []string
+				for _, s := range discovery.Known(p.Services) {
+					names = append(names, s.Name)
+				}
+				services = strings.Join(names, ", ")
+			}
+			row = append(row, cell{address, ""}, cell{services, ""})
 		}
 		rows = append(rows, row)
 	}

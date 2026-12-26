@@ -219,7 +219,7 @@ func TestWriteStatus(t *testing.T) {
 	s := node.Status{
 		Name: "mac", IP: netip.MustParseAddr("10.77.0.2"), Network: netip.MustParsePrefix("10.77.0.0/24"), Interface: "utun5", Connected: true,
 		Peers: []node.PeerStatus{
-			{Name: "客厅", IP: netip.MustParseAddr("10.77.0.3"), Path: node.PathDirect, Endpoint: netip.MustParseAddrPort("192.0.2.1:5"), RTT: 4567 * time.Microsecond},
+			{Name: "客厅", IP: netip.MustParseAddr("10.77.0.3"), Path: node.PathDirect, Endpoint: netip.MustParseAddrPort("192.0.2.1:5"), RTT: 4567 * time.Microsecond, Services: []uint16{445, 22, 9}},
 			{Name: "desktop", IP: netip.MustParseAddr("10.77.0.4"), Path: node.PathRelay, Via: "客厅", RTT: 45 * time.Millisecond, Loss: 0.03},
 			{Name: "nas", IP: netip.MustParseAddr("10.77.0.5"), Path: node.PathNone},
 		},
@@ -249,6 +249,12 @@ nas      10.77.0.5  unreachable  -        -
 	}
 	if plain != want || colored.String() == want {
 		t.Errorf("colored output differs:\n%s", plain)
+	}
+
+	out.Reset()
+	writeStatus(&out, s, statusStyle{verbose: true})
+	if !strings.Contains(out.String(), " ADDRESS      SERVICES\n") || !strings.Contains(out.String(), " 192.0.2.1:5  ssh, files\n") {
+		t.Errorf("verbose status:\n%s", &out)
 	}
 
 	out.Reset()

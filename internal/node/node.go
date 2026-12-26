@@ -124,6 +124,9 @@ type Config struct {
 	LocalEndpoints func(overlay netip.Prefix) []netip.AddrPort
 	// NoRelay stops this node from relaying for others.
 	NoRelay bool
+	// Services returns the ports of the services to tell other nodes about, if set. It
+	// must not block.
+	Services func() []uint16
 	// OnTunnel receives the WireGuard messages for this node, if set. It must not
 	// block or keep the message.
 	OnTunnel func(message []byte, from Source)
@@ -166,7 +169,8 @@ type PeerStatus struct {
 	Endpoint netip.AddrPort `json:"endpoint"` // valid only for PathDirect
 	Via      string         `json:"via"`      // relay name, only for PathRelay
 	RTT      time.Duration  `json:"rtt_ns"`
-	Loss     float64        `json:"loss"` // 0 to 1, measured over the round trip
+	Loss     float64        `json:"loss"`               // 0 to 1, measured over the round trip
+	Services []uint16       `json:"services,omitempty"` // ports, as told by the peer
 }
 
 // route is a way to reach a peer: an address or a relay. The zero route means
@@ -297,6 +301,7 @@ type peer struct {
 	infoAt     time.Time
 	channel    *wire.Channel
 	reflexive  []netip.AddrPort
+	services   []uint16
 	probes     map[uint64]probe
 	directAddr netip.AddrPort
 	direct     path
@@ -531,7 +536,7 @@ func (n *Node) Status() Status {
 }
 
 func (n *Node) peerStatus(p *peer) PeerStatus {
-	s := PeerStatus{Name: p.info.Name, Key: p.info.Key, IP: p.info.IP, Path: p.active.kind()}
+	s := PeerStatus{Name: p.info.Name, Key: p.info.Key, IP: p.info.IP, Path: p.active.kind(), Services: p.services}
 	switch s.Path {
 	case PathDirect:
 		s.Endpoint, s.RTT, s.Loss = p.directAddr, p.direct.rtt, p.direct.loss
@@ -823,7 +828,11 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		if json.Unmarshal(body, &ping) != nil {
 			return
 		}
-		n.sendPeer(p, from, wire.TypePong, wire.Pong{Tx: ping.Tx})
+		pong := wire.Pong{Tx: ping.Tx}
+		if n.cfg.Services != nil {
+			pong.Services = n.cfg.Services()
+		}
+		n.sendPeer(p, from, wire.TypePong, pong)
 		if from.addr.IsValid() && !p.direct.alive(now) {
 			p.addReflexive(from.addr)
 			n.ping(p, from, now)
@@ -838,6 +847,7 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 			return
 		}
 		delete(p.probes, pong.Tx)
+		p.services = pong.Services
 		p.confirm(sent, now)
 		n.choose(p, now)
 	case wire.TypeRelay:

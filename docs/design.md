@@ -210,7 +210,7 @@ program and its operating system:
 | --- | --- |
 | Programs that use the interface's broadcast address or bind to its IP | Expected on all platforms |
 | Programs that send to 255.255.255.255 without choosing an interface, as many games do | The system picks one interface, normally the physical one. `capture_broadcast` redirects these to the virtual network on Linux and Windows, and away from the physical LAN. Not available on macOS, where it would mean changing existing routes; sending to 255.255.255.255 from the virtual IP fails there with "No route to host". |
-| Bonjour on macOS (`.local` names) | **No.** The system service skips point-to-point interfaces. Checked on macOS 27: it had joined 224.0.0.251 on Ethernet and ZeroTier's L2 interface, but not on a utun interface. |
+| Bonjour on macOS (`.local` names) | **No.** The system service skips point-to-point interfaces. Checked on macOS 27: it had joined 224.0.0.251 on Ethernet and ZeroTier's L2 interface, but not on a utun interface. The node registers some services itself, see below. |
 | Avahi on Linux | Only with `allow-point-to-point=yes` in `avahi-daemon.conf`; the default is `no`. |
 
 **Names.** The node writes the names of all known devices to the hosts file, as `NAME`
@@ -231,8 +231,30 @@ and `NAME.vlan`. This needs no DNS server and no change to the DNS settings.
   takes precedence over the same name from DNS, such as that of Tailscale's MagicDNS.
 - A device that has been offline since the node started has no name yet.
 
-A way to support Bonjour without an L2 device is a small mDNS responder in the node,
-which could also resolve the names of the nodes. It is not planned in detail yet.
+**Discovery.** File shares, screen sharing and SSH of the other devices appear by
+themselves on macOS, for example in Finder. Each node tells the others, in its answers
+to their probes, which of these run on it: ports 445, 5900 and 22. The node on the Mac
+registers them with the system's Bonjour service, under the name and virtual IP of the
+device, as long as it can reach the device.
+
+- The registration is for the own machine only (`LocalOnly`), so nothing reaches the
+  physical network. It runs through `/usr/bin/dns-sd -lo -P`, one process for each
+  service, since the C interface would need cgo. It ends with the process.
+- Forwarding mDNS instead would not help: macOS does not listen on this kind of
+  interface, records would point to addresses of the other device's own LAN, and
+  Windows does not announce its shares that way.
+- The server does not learn the services. Only the three known ports are believed, the
+  name has to be a valid host name and the address has to be in the virtual network. A
+  member can at most claim to have a service that it does not have.
+- A service counts only if it can be reached at the virtual IP. Linux and Windows have
+  a list of open ports. On macOS the node instead tries to take the port at its virtual
+  IP, without listening, because `netstat` gave an empty list on macOS 27 when some
+  programs started it. Neither way connects to the service, which would leave
+  traces in its log. A firewall that blocks the service is not noticed.
+- On macOS 27, Finder showed a share registered like this and dropped it when the
+  registration ended.
+- Not done: Avahi on Linux and WS-Discovery on Windows for showing services there, and
+  passing on what devices announce themselves, such as printers and AirPlay.
 
 ## 6. Rendezvous
 

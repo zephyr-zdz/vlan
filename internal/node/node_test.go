@@ -7,6 +7,8 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -32,6 +34,7 @@ type options struct {
 	serverRelays bool
 	noRelay      int // index of a node that does not relay, if not 0
 	onTunnel     func(node int, message []byte, from node.Source)
+	services     func(node int) []uint16
 }
 
 // start runs a server and one node per conn, and stops them with the test. The
@@ -68,8 +71,12 @@ func startWith(t *testing.T, o options, server coord.Conn, addr netip.AddrPort, 
 		if o.onTunnel != nil {
 			onTunnel = func(message []byte, from node.Source) { o.onTunnel(i, message, from) }
 		}
+		var services func() []uint16
+		if o.services != nil {
+			services = func() []uint16 { return o.services(i) }
+		}
 		n, err := node.New(node.Config{
-			Identity: ids[i], ServerKey: serverID.Public(), Log: log, OnTunnel: onTunnel,
+			Identity: ids[i], ServerKey: serverID.Public(), Log: log, OnTunnel: onTunnel, Services: services,
 			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{addr}, nil },
 			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
 			NoRelay:        i > 0 && i == o.noRelay,
@@ -324,4 +331,35 @@ func TestRealSocketsOnLoopback(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+}
+
+func TestServices(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var network simnet.Network
+		var ports atomic.Pointer[[]uint16]
+		ports.Store(&[]uint16{22, 445})
+		o := options{services: func(node int) []uint16 {
+			if node == 0 {
+				return nil
+			}
+			return *ports.Load()
+		}}
+		nodes := startWith(t, o, network.Host("203.0.113.1", simnet.Open), serverAddr,
+			network.Host("198.51.100.1", simnet.PortRestricted), network.Host("198.51.100.2", simnet.PortRestricted))
+		check := func(node int, want ...uint16) {
+			t.Helper()
+			if peers := nodes[node].Status().Peers; len(peers) != 1 || !slices.Equal(peers[0].Services, want) {
+				t.Errorf("got %+v, want %v", peers, want)
+			}
+		}
+		time.Sleep(20 * time.Second)
+		check(0, 22, 445)
+		check(1)
+		ports.Store(&[]uint16{445})
+		time.Sleep(20 * time.Second)
+		check(0, 445)
+		ports.Store(&[]uint16{})
+		time.Sleep(20 * time.Second)
+		check(0)
+	})
 }
