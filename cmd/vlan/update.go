@@ -36,6 +36,7 @@ type updater struct {
 	homebrew  string       // directory with the programs of Homebrew, to take these instead
 	keys      release.Keys // that may sign a version
 	platform  string       // as in the names of the published files
+	byUser    bool         // the service belongs to the user who runs this
 	program   string       // the installed one
 	ui        string       // where the graphical front end belongs, if this machine should have it
 	roles     []service.Role
@@ -70,17 +71,22 @@ func updateCommand(flags *flag.FlagSet) runner {
 			return err
 		}
 		u := updater{
-			url: updateURL, homebrew: homebrew, keys: keys, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt, versionOf: fileVersion,
+			url: updateURL, homebrew: homebrew, keys: keys, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt, versionOf: fileVersion, byUser: service.ByUser(),
 			state: service.UpdateState(), previous: service.PreviousProgram(),
 			install: func(ctx context.Context, program string, role service.Role) error {
-				cmd := exec.CommandContext(ctx, program, "service", "install", string(role), "-config", service.ConfigFile(role))
+				args := []string{"service", "install", string(role), "-config", service.ConfigFile(role)}
+				if service.ByUser() {
+					args = append(args, "-user")
+				}
+				cmd := exec.CommandContext(ctx, program, args...)
 				cmd.Stdout, cmd.Stderr = out, os.Stderr
 				return cmd.Run()
 			},
 		}
 		// The server comes first, because the node needs it to connect.
 		for _, role := range []service.Role{service.Server, service.Node} {
-			if service.Installed(role) {
+			// A server on the same machine belongs to root and has a program of its own.
+			if service.Installed(role) && (role == service.Node || !u.byUser) {
 				u.roles = append(u.roles, role)
 			}
 		}
@@ -90,7 +96,7 @@ func updateCommand(flags *flag.FlagSet) runner {
 		if u.roles == nil {
 			return errors.New("no service is installed on this machine; install one with: vlan service install")
 		}
-		if !*check && !service.Administrator() {
+		if !*check && !u.byUser && !service.Administrator() {
 			if runtime.GOOS == "windows" {
 				return errors.New("updating needs a terminal that runs as administrator")
 			}
@@ -265,13 +271,17 @@ func (u updater) recovery(role service.Role) string {
 	if strings.HasPrefix(u.platform, "windows-") {
 		prefix, back = "", "& "
 	}
+	option := ""
+	if u.byUser {
+		prefix, back, option = "", "", " -user"
+	}
 	text := "To try again, run: " + prefix + "vlan update"
 	if u.homebrew != "" && strings.HasPrefix(u.platform, "linux-") { // sudo does not find it
-		text = "To try again, run: sudo " + filepath.Join(u.homebrew, "vlan") + " update"
+		text = "To try again, run: " + prefix + filepath.Join(u.homebrew, "vlan") + " update"
 	}
 	if exists(u.previous) {
-		text += fmt.Sprintf("\nTo go back to the version before, run:\n\n  %s'%s' service install %s -config '%s'\n",
-			back, u.previous, role, service.ConfigFile(role))
+		text += fmt.Sprintf("\nTo go back to the version before, run:\n\n  %s'%s' service install %s -config '%s'%s\n",
+			back, u.previous, role, service.ConfigFile(role), option)
 	}
 	return text
 }

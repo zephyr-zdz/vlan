@@ -27,12 +27,14 @@ func homebrew(program string) string {
 
 // UpdateCommand returns the command for a terminal that updates the service, and with
 // Homebrew the running program as well.
-func UpdateCommand() string { return updateCommand(runtime.GOOS, Homebrew()) }
+func UpdateCommand() string { return updateCommand(runtime.GOOS, Homebrew(), ByUser()) }
 
-func updateCommand(goos, homebrew string) string {
+func updateCommand(goos, homebrew string, byUser bool) string {
 	switch {
-	case goos == "windows":
+	case goos == "windows", byUser && homebrew == "":
 		return "vlan update"
+	case byUser:
+		return "brew upgrade vlan && " + homebrew + "/bin/vlan update"
 	case homebrew == "":
 		return "sudo vlan update"
 	case goos == "darwin":

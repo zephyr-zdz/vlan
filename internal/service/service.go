@@ -4,6 +4,9 @@
 //
 // The service runs with high privileges, so the program, its configuration and its
 // key are copied to places that only administrators can write to.
+//
+// On Linux, the own systemd of an ordinary user can run a node instead. It has only the
+// rights of that user, so everything is in the home directory.
 package service
 
 import (
@@ -36,6 +39,8 @@ type Options struct {
 	Config string // validated configuration file to copy, together with its key
 	// User may read the status of the node: a user ID, or a SID on Windows.
 	User string
+	// ByUser installs a service of the user who runs this, without root rights.
+	ByUser bool
 }
 
 // convert adapts a configuration file for its new place. The key is renamed to key

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -60,6 +59,8 @@ type doctor struct {
 	// sends nothing.
 	source func(ip netip.Addr) (netip.Addr, error)
 	dial   func(ctx context.Context, address string) error
+	// connect is like dial, but goes through a node without an interface.
+	connect func(ctx context.Context, to netip.AddrPort) error
 }
 
 func doctorCommand(flags *flag.FlagSet) runner {
@@ -72,11 +73,10 @@ func doctorCommand(flags *flag.FlagSet) runner {
 		}
 		var number uint16
 		if *port != "" {
-			n, err := strconv.ParseUint(*port, 10, 16)
-			if err != nil || n == 0 {
-				return fmt.Errorf("%q is not a port from 1 to 65535", *port)
+			var err error
+			if number, err = parsePort(*port); err != nil {
+				return err
 			}
-			number = uint16(n)
 		}
 		path := *socket
 		if path == "" {
@@ -94,6 +94,13 @@ func doctorCommand(flags *flag.FlagSet) runner {
 				return status, err
 			},
 			find: hosts.System().Find, source: sourceAddress, dial: dialTCP,
+			connect: func(ctx context.Context, to netip.AddrPort) error {
+				conn, err := control.Connect(ctx, path, to)
+				if err != nil {
+					return err
+				}
+				return conn.Close()
+			},
 		}
 		result := d.examine(ctx, args[0], number)
 		if *asJSON {
@@ -178,8 +185,22 @@ func (d doctor) examine(ctx context.Context, device string, port uint16) diagnos
 		return finish()
 	}
 	result.IP = peer.IP
-	add(d.examineName(peer))
-	if !add(d.examineInterface(status, peer)) || !add(examinePath(peer)) || port == 0 {
+	if status.Userspace {
+		add(exam{"name", examOK, "userspace", "vlan nc finds the device by its name", ""})
+		add(exam{"interface", examOK, "userspace", "this node has no interface; programs reach the device through vlan nc", ""})
+		dial := d.connect
+		d.dial = func(ctx context.Context, address string) error {
+			ctx, cancel := context.WithTimeout(ctx, serviceTimeout)
+			defer cancel()
+			return dial(ctx, netip.MustParseAddrPort(address))
+		}
+	} else {
+		add(d.examineName(peer))
+		if !add(d.examineInterface(status, peer)) {
+			return finish()
+		}
+	}
+	if !add(examinePath(peer)) || port == 0 {
 		return finish()
 	}
 	add(d.examineService(ctx, peer, port))
@@ -268,11 +289,11 @@ func (d doctor) examineName(p node.PeerStatus) exam {
 func (d doctor) examineInterface(s node.Status, p node.PeerStatus) exam {
 	if s.Interface == "" {
 		return exam{"interface", examFailed, "none", "this node has no network interface and only relays for others",
-			"Remove no_interface from node.json, then run: sudo vlan service restart node"}
+			"Remove no_interface from node.json, then run: " + nodeCommand("service restart node")}
 	}
 	source, err := d.source(p.IP)
 	if err != nil {
-		return exam{"interface", examFailed, "no-route", fmt.Sprintf("the system has no way to %v: %v", p.IP, err), "Restart the node: sudo vlan service restart node"}
+		return exam{"interface", examFailed, "no-route", fmt.Sprintf("the system has no way to %v: %v", p.IP, err), "Restart the node: " + nodeCommand("service restart node")}
 	}
 	if source != s.IP {
 		return exam{"interface", examFailed, "other-interface", fmt.Sprintf("the system sends packets for %v from %v and not through %s", p.IP, source, s.Interface),
@@ -309,7 +330,8 @@ func (d doctor) examineService(ctx context.Context, p node.PeerStatus, port uint
 		return exam{"service", examOK, "open", "something accepts connections at " + address, ""}
 	case isRefused(err):
 		return exam{"service", examFailed, "refused", address + " refused the connection",
-			fmt.Sprintf("On %s, check that the service runs and listens on %v or on all addresses, not only on 127.0.0.1", p.Name, p.IP)}
+			fmt.Sprintf("On %s, check that the service runs and listens on %v or on all addresses, not only on 127.0.0.1.\n"+
+				"If that node uses userspace, its services have to list the port", p.Name, p.IP)}
 	case errors.As(err, &timeout) && timeout.Timeout():
 		return exam{"service", examFailed, "timeout", fmt.Sprintf("%s did not answer within %v; the reason cannot be seen from here", address, serviceTimeout),
 			fmt.Sprintf("On %s, check whether its firewall lets TCP port %d in on the virtual interface", p.Name, port)}

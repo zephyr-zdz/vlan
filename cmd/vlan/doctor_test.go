@@ -60,6 +60,17 @@ func TestDoctor(t *testing.T) {
 		}, "interface", examFailed, "other-interface", "another VPN", false},
 		{"no interface", "nas", func(s *node.Status, _ *doctor, _ map[string][]netip.Addr) { s.Interface = "" },
 			"interface", examFailed, "none", "no_interface", false},
+		{"without an interface", "nas", func(s *node.Status, d *doctor, e map[string][]netip.Addr) {
+			clear(e) // the node does not write there
+			s.Interface, s.Userspace = "", true
+			d.dial = func(context.Context, string) error { return errors.New("there is no such way") }
+			d.connect = func(_ context.Context, to netip.AddrPort) error {
+				if to != netip.MustParseAddrPort("10.77.0.3:8080") {
+					return errors.New("wrong address")
+				}
+				return nil
+			}
+		}, "service", examOK, "open", "", false},
 		{"offline peer", "nas", func(s *node.Status, _ *doctor, _ map[string][]netip.Addr) { s.Peers[0].Path = node.PathNone },
 			"path", examFailed, "unreachable", "switched on", false},
 		{"relayed", "nas", func(s *node.Status, _ *doctor, _ map[string][]netip.Addr) {

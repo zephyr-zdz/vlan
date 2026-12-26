@@ -3,23 +3,31 @@
 package control
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/pipe"
 )
 
 const (
 	statusPath  = "/v1/status"
 	historyPath = "/v1/history"
+	connectPath = "/v1/connect"
 )
 
 // SystemSocket returns the socket of a node that runs as a service or as root.
@@ -45,18 +53,62 @@ func ListenSocket() (string, error) {
 
 // ClientSocket returns the default socket for finding a running node.
 func ClientSocket() (string, error) {
-	if socket, err := SystemSocket(); err == nil && isSocket(socket) {
-		return socket, nil
-	}
-	return userSocket()
-}
-
-func userSocket() (string, error) {
-	dir, err := os.UserConfigDir()
+	system, err := SystemSocket()
 	if err != nil {
+		system = ""
+	}
+	own, err := userSocket()
+	if err != nil && system == "" {
 		return "", err
 	}
+	return chooseSocket(system, own), nil
+}
+
+// chooseSocket prefers the node of the system, unless it belongs to somebody else and this
+// user has one too.
+func chooseSocket(system, own string) string {
+	if !isSocket(system) {
+		return own
+	}
+	if own != "" && isSocket(own) {
+		conn, err := net.DialTimeout("unix", system, time.Second)
+		if errors.Is(err, os.ErrPermission) {
+			return own
+		}
+		if err == nil {
+			conn.Close()
+		}
+	}
+	return system
+}
+
+// userSocket returns the socket for a node that an ordinary user runs. On Linux it is in a
+// directory that belongs to this machine, because some machines share the home directory.
+func userSocket() (string, error) {
+	dir := RuntimeDir()
+	if dir == "" {
+		var err error
+		if dir, err = os.UserConfigDir(); err != nil {
+			return "", err
+		}
+	}
 	return filepath.Join(dir, "vlan", "control.sock"), nil
+}
+
+// RuntimeDir returns the directory that systemd creates for the user, or nothing if there
+// is none. The variable is missing in some sessions, for example after su.
+func RuntimeDir() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(dir) {
+		return dir
+	}
+	dir := "/run/user/" + strconv.Itoa(os.Geteuid())
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
 }
 
 // Listen creates the control socket. It replaces the socket of a node that did
@@ -117,6 +169,9 @@ func isSocket(path string) bool {
 type Source struct {
 	Status  func() node.Status
 	History func() node.History
+	// Connect opens a TCP connection to another device. It is nil if the node has an
+	// interface, through which programs can do that themselves.
+	Connect func(ctx context.Context, to netip.AddrPort) (pipe.Conn, error)
 }
 
 // Serve answers requests until ctx is cancelled. It closes listener.
@@ -124,6 +179,9 @@ func Serve(ctx context.Context, listener net.Listener, source Source) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+statusPath, func(w http.ResponseWriter, _ *http.Request) { answer(w, source.Status()) })
 	mux.HandleFunc("GET "+historyPath, func(w http.ResponseWriter, _ *http.Request) { answer(w, source.History()) })
+	if source.Connect != nil {
+		mux.HandleFunc("GET "+connectPath, func(w http.ResponseWriter, r *http.Request) { connect(ctx, w, r, source) })
+	}
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	defer context.AfterFunc(ctx, func() { server.Close() })()
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
@@ -135,6 +193,100 @@ func Serve(ctx context.Context, listener net.Listener, source Source) error {
 func answer(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value) // the client may have gone away
+}
+
+// connect turns the connection of a request into one to another device.
+func connect(ctx context.Context, w http.ResponseWriter, r *http.Request, source Source) {
+	to, err := netip.ParseAddrPort(r.FormValue("to"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	remote, err := source.Connect(r.Context(), to)
+	if err != nil {
+		code := http.StatusBadGateway
+		switch {
+		case errors.Is(err, syscall.ECONNREFUSED):
+			code = http.StatusServiceUnavailable
+		case errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+			code = http.StatusGatewayTimeout
+		}
+		http.Error(w, err.Error(), code)
+		return
+	}
+	conn, buffered, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		remote.Close()
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	local := &stream{UnixConn: conn.(*net.UnixConn), reader: buffered.Reader}
+	_ = conn.SetDeadline(time.Time{})
+	if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+protocol+"\r\n\r\n"); err != nil {
+		remote.Close()
+		conn.Close()
+		return
+	}
+	_ = pipe.Join(ctx, local, remote) // either side may go away
+}
+
+// protocol is what a connection carries after the answer to a request for one: the bytes of
+// the TCP connection and nothing else.
+const protocol = "vlan-tcp"
+
+// stream is a connection of which the beginning may have been read already.
+type stream struct {
+	*net.UnixConn
+	reader *bufio.Reader
+}
+
+func (s *stream) Read(p []byte) (int, error) { return s.reader.Read(p) }
+
+// Connect asks the node that listens on socket for a TCP connection to another device. The
+// node must have no interface.
+func Connect(ctx context.Context, socket string, to netip.AddrPort) (pipe.Conn, error) {
+	conn, err := new(net.Dialer).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach a running node at %s: %w", socket, err)
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	fail := func(err error) (pipe.Conn, error) {
+		conn.Close()
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return nil, fmt.Errorf("connect to %v: %w", to, err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://vlan"+connectPath+"?to="+to.String(), nil)
+	if err != nil {
+		return fail(err)
+	}
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Upgrade", protocol)
+	if err := request.Write(conn); err != nil {
+		return fail(err)
+	}
+	reader := bufio.NewReader(conn)
+	answer, err := http.ReadResponse(reader, request)
+	if err != nil {
+		return fail(err)
+	}
+	switch answer.StatusCode {
+	case http.StatusSwitchingProtocols:
+		if !stop() { // it was cancelled in the last moment
+			return fail(ctx.Err())
+		}
+		return &stream{UnixConn: conn.(*net.UnixConn), reader: reader}, nil
+	case http.StatusServiceUnavailable:
+		return fail(syscall.ECONNREFUSED)
+	case http.StatusGatewayTimeout:
+		return fail(os.ErrDeadlineExceeded)
+	case http.StatusNotFound:
+		return fail(ErrTooOld)
+	}
+	text, _ := io.ReadAll(io.LimitReader(answer.Body, 1000))
+	return fail(errors.New(strings.TrimSpace(string(text))))
 }
 
 // ErrTooOld means that the running node does not know the request yet.

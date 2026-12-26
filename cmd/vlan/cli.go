@@ -46,6 +46,10 @@ func groups() []group {
 			{name: "netcheck", summary: "show the public address, NAT, UPnP and country of this device", setup: netcheckCommand,
 				details: "Asks servers of Cloudflare how they see this device, and the local network for a router\n" +
 					"with UPnP. It changes nothing and needs no running node."},
+			{name: "nc", args: "DEVICE PORT", maxArgs: 2, summary: "connect input and output to a TCP port of a device", setup: ncCommand,
+				details: "This is for a node with \"userspace\", whose devices other programs cannot reach by\n" +
+					"themselves, but it works with every node. For SSH, add this to ~/.ssh/config:\n\n" +
+					"  Host *.vlan\n      ProxyCommand vlan nc %h %p"},
 			{name: "logs", args: "[node|server]", maxArgs: 1, summary: "show the log of the background service", setup: logsCommand},
 		}},
 		{"Set up", []command{
@@ -57,7 +61,9 @@ func groups() []group {
 					"the VPS, with :PORT if that is not " + defaultPort + "."},
 			{name: "service install", args: "[node|server]", maxArgs: 1, summary: "run in the background and start with the machine", setup: installCommand,
 				details: "Uses node.json or server.json in the current directory unless -config names a file.\n" +
-					"Run it again to update the program or to replace the configuration."},
+					"Run it again to update the program or to replace the configuration.\n" +
+					"With -user it needs no sudo. The node then has no network interface, so node.json needs\n" +
+					"\"userspace\": true. The other commands find such a service by themselves."},
 			{name: "update", summary: "install the newest version", setup: updateCommand,
 				details: "Downloads the program that was published last, checks it and restarts the services of\n" +
 					"this machine with it. Configuration and keys stay as they are.\n" +
@@ -73,7 +79,8 @@ func groups() []group {
 		}},
 		{"Run in this terminal", []command{
 			{name: "node", summary: "run a node until Ctrl-C", setup: func(f *flag.FlagSet) runner { return runCommand(f, service.Node) },
-				details: "Needs administrator rights, to create the network interface."},
+				details: "Needs administrator rights, to create the network interface, unless node.json has\n" +
+					"\"userspace\": true."},
 			{name: "server", summary: "run the server until Ctrl-C", setup: func(f *flag.FlagSet) runner { return runCommand(f, service.Server) }},
 		}},
 		{"Other", []command{
@@ -323,12 +330,13 @@ func logsCommand(flags *flag.FlagSet) runner {
 
 func installCommand(flags *flag.FlagSet) runner {
 	config := flags.String("config", "", "configuration `FILE` to install")
+	byUser := flags.Bool("user", false, "install a node for this user only, without root rights (Linux)")
 	return func(ctx context.Context, args []string, out io.Writer) error {
 		role, path, err := roleToInstall(args, *config)
 		if err != nil {
 			return err
 		}
-		return installService(ctx, role, path, out)
+		return installService(ctx, role, path, *byUser, out)
 	}
 }
 

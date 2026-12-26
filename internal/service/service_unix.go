@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/hosts"
 )
 
@@ -21,20 +23,119 @@ const launchdLabel = "io.github.zephyr-zdz.vlan"
 type system struct {
 	goos string
 	root string // prefix of all files
+	// home is the home directory of the user whose own systemd runs the service. It is
+	// empty for a service of the machine.
+	home string
 	run  func(command string, args ...string) error
 	// query is like run and returns the output.
 	query func(command string, args ...string) (string, error)
 	wait  time.Duration // between attempts to start
 }
 
-func current() (*system, error) {
+// current returns the machine with everything that a change needs.
+func current(byUser bool) (*system, error) {
+	s := &system{goos: runtime.GOOS, run: runCommand, query: queryCommand, wait: 500 * time.Millisecond}
+	if byUser {
+		return s, s.useHome()
+	}
 	if os.Geteuid() != 0 {
 		return nil, errors.New("managing the service needs root rights; use sudo")
 	}
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return nil, fmt.Errorf("services are not supported on %s", runtime.GOOS)
 	}
-	return &system{goos: runtime.GOOS, run: runCommand, query: queryCommand, wait: 500 * time.Millisecond}, nil
+	return s, nil
+}
+
+// useHome changes s to the service of the user who runs this.
+func (s *system) useHome() error {
+	if s.goos != "linux" {
+		return errors.New("a service of a user is supported on Linux only")
+	}
+	if os.Geteuid() == 0 {
+		return errors.New("a service of a user is for ordinary users; run this without sudo")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	dir := control.RuntimeDir()
+	if dir == "" {
+		return errors.New("systemd does not run for this user; log in directly, for example with SSH, and not with su")
+	}
+	s.home = home
+	return os.Setenv("XDG_RUNTIME_DIR", dir) // which is how systemctl finds it
+}
+
+// ByUser reports whether the node on this machine is a service of the user who runs this.
+// It then comes before one of the machine.
+func ByUser() bool {
+	home, err := os.UserHomeDir()
+	if err != nil || runtime.GOOS != "linux" || os.Geteuid() == 0 {
+		return false
+	}
+	s := system{goos: runtime.GOOS, home: home}
+	return s.installed(Node) && s.belongsHere()
+}
+
+// installation returns where the service for a role is, for looking only.
+func installation(role Role) *system {
+	s := &system{goos: runtime.GOOS}
+	if role == Node && ByUser() {
+		s.home, _ = os.UserHomeDir() // ByUser had it too
+	}
+	return s
+}
+
+const machineID = "/etc/machine-id"
+
+// belongsHere is false if the service of the user is for another machine that has the same
+// home directory.
+func (s *system) belongsHere() bool {
+	definition, err := os.ReadFile(s.path(s.definition(Node)))
+	if err != nil {
+		return true
+	}
+	for line := range strings.Lines(string(definition)) {
+		if id, found := strings.CutPrefix(strings.TrimSpace(line), hostCondition); found {
+			return id == s.machine()
+		}
+	}
+	return true
+}
+
+// machine returns the ID of the machine, or nothing if it has none.
+func (s *system) machine() string {
+	id, err := os.ReadFile(s.path(machineID))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(id))
+}
+
+// Linger lets the service of the user run without a login, from the start of the machine.
+// Whether users may allow that themselves is up to the machine.
+func Linger() error {
+	s, err := current(true)
+	if err != nil {
+		return err
+	}
+	return s.linger(strconv.Itoa(os.Geteuid()))
+}
+
+func (s *system) linger(user string) error {
+	if state, err := s.query("loginctl", "show-user", user, "--property=Linger", "--value"); err == nil && strings.TrimSpace(state) == "yes" {
+		return nil
+	}
+	return s.run("loginctl", "--no-ask-password", "enable-linger", user)
+}
+
+// systemctl talks to the systemd that runs the service.
+func (s *system) systemctl(args ...string) error {
+	if s.home != "" {
+		args = append([]string{"--user"}, args...)
+	}
+	return s.run("systemctl", args...)
 }
 
 func runCommand(command string, args ...string) error {
@@ -55,7 +156,7 @@ func queryCommand(command string, args ...string) (string, error) {
 // Install installs or updates a service and starts it. The error is ErrNotReady if only
 // the last part failed.
 func Install(o Options) error {
-	s, err := current()
+	s, err := current(o.ByUser)
 	if err != nil {
 		return err
 	}
@@ -65,7 +166,7 @@ func Install(o Options) error {
 // Uninstall stops and removes a service. It keeps the configuration and the key and
 // returns the directory that holds them.
 func Uninstall(role Role) (string, error) {
-	s, err := current()
+	s, err := current(role == Node && ByUser())
 	if err != nil {
 		return "", err
 	}
@@ -74,7 +175,7 @@ func Uninstall(role Role) (string, error) {
 
 // Restart restarts a service, for example to read a changed configuration.
 func Restart(role Role) error {
-	s, err := current()
+	s, err := current(role == Node && ByUser())
 	if err != nil {
 		return err
 	}
@@ -98,7 +199,7 @@ const (
 func (s *system) restart(role Role) error {
 	name := unitName(role)
 	if role == Node {
-		return s.run("systemctl", "restart", name)
+		return s.systemctl("restart", name)
 	}
 	before, err := s.state(name)
 	if err != nil {
@@ -149,10 +250,7 @@ func (s *system) state(unit string) (map[string]string, error) {
 }
 
 // Installed reports whether the service is installed.
-func Installed(role Role) bool {
-	s := system{goos: runtime.GOOS}
-	return s.installed(role)
-}
+func Installed(role Role) bool { return installation(role).installed(role) }
 
 func (s *system) installed(role Role) bool {
 	// macOS has a single service, which is always a node.
@@ -160,24 +258,23 @@ func (s *system) installed(role Role) bool {
 }
 
 // Program returns the installed program.
-func Program() string {
-	s := system{goos: runtime.GOOS}
-	return s.program()
-}
+func Program() string { return installation(Node).program() }
 
 // Administrator reports whether this process may manage services.
 func Administrator() bool { return os.Geteuid() == 0 }
 
 // ConfigFile returns the configuration file of an installed service.
 func ConfigFile(role Role) string {
-	s := system{goos: runtime.GOOS}
-	return s.configDir() + "/" + string(role) + ".json"
+	return installation(role).configDir() + "/" + string(role) + ".json"
 }
 
 // LogCommand returns a program that shows the end of the log and, with follow,
 // continues with new lines.
 func LogCommand(role Role, follow bool) []string {
 	command, option := []string{"journalctl", "--unit", unitName(role), "--lines", "50", "--no-pager"}, "--follow"
+	if role == Node && ByUser() {
+		command[1] = "--user-unit"
+	}
 	if runtime.GOOS == "darwin" {
 		command, option = []string{"/usr/bin/tail", "-n", "50"}, "-F"
 	}
@@ -204,12 +301,18 @@ func (s *system) configDir() string {
 	if s.goos == "darwin" {
 		return darwinDir
 	}
+	if s.home != "" {
+		return s.home + "/.config/vlan"
+	}
 	return "/etc/vlan"
 }
 
 func (s *system) program() string {
 	if s.goos == "darwin" {
 		return darwinDir + "/vlan"
+	}
+	if s.home != "" {
+		return s.home + "/.local/bin/vlan"
 	}
 	return "/usr/local/bin/vlan"
 }
@@ -227,6 +330,9 @@ func (s *system) definition(role Role) string {
 	if s.goos == "darwin" {
 		return "/Library/LaunchDaemons/" + launchdLabel + ".plist"
 	}
+	if s.home != "" {
+		return s.home + "/.config/systemd/user/" + unitName(role)
+	}
 	return "/etc/systemd/system/" + unitName(role)
 }
 
@@ -234,9 +340,21 @@ func (s *system) install(o Options) error {
 	if s.goos == "darwin" && o.Role != Node {
 		return errors.New("the server service is supported on Linux only")
 	}
+	if s.home != "" && o.Role != Node {
+		return errors.New("the server cannot be a service of a user; use sudo and leave out -user")
+	}
+	if s.home != "" && !s.belongsHere() {
+		return fmt.Errorf("another machine with the same home directory runs a node with this key already.\n"+
+			"Only one of them can be in the virtual LAN. If the other one is gone, remove %s first", s.path(s.definition(Node)))
+	}
 	// Check the configuration before anything changes.
 	if _, _, err := convert(o.Config, "", ""); err != nil {
 		return err
+	}
+	if s.home != "" { // where others could look into it
+		if err := os.MkdirAll(s.path(s.configDir()), 0o700); err != nil {
+			return err
+		}
 	}
 	for _, dir := range []string{s.configDir(), filepath.Dir(s.program()), filepath.Dir(s.definition(o.Role))} {
 		if err := os.MkdirAll(s.path(dir), 0o755); err != nil {
@@ -255,8 +373,11 @@ func (s *system) install(o Options) error {
 		}
 	}
 	text := unit(o)
-	if s.goos == "darwin" {
+	switch {
+	case s.goos == "darwin":
 		text = plist(o)
+	case s.home != "":
+		text = userUnit(s.machine())
 	}
 	installed := s.installed(o.Role)
 	if err := WriteFile(s.path(s.definition(o.Role)), []byte(text), 0o644); err != nil {
@@ -264,7 +385,7 @@ func (s *system) install(o Options) error {
 	}
 	if s.goos == "linux" {
 		name := unitName(o.Role)
-		return errors.Join(s.run("systemctl", "daemon-reload"), s.run("systemctl", "enable", name), s.restart(o.Role))
+		return errors.Join(s.systemctl("daemon-reload"), s.systemctl("enable", name), s.restart(o.Role))
 	}
 
 	if err := os.MkdirAll(s.path(filepath.Dir(darwinLog)), 0o755); err != nil {
@@ -342,7 +463,7 @@ func (s *system) uninstall(role Role) error {
 		}
 		return errors.Join(os.Remove(definition), os.Remove(s.path(s.program())), s.removeUI(), s.removePrevious(), s.forgetNames())
 	}
-	if err := s.run("systemctl", "disable", "--now", unitName(role)); err != nil {
+	if err := s.systemctl("disable", "--now", unitName(role)); err != nil {
 		return err
 	}
 	if err := os.Remove(definition); err != nil {
@@ -358,12 +479,15 @@ func (s *system) uninstall(role Role) error {
 			return err
 		}
 	}
-	return s.run("systemctl", "daemon-reload")
+	return s.systemctl("daemon-reload")
 }
 
 // forgetNames removes the names of the devices from the hosts file, in case the node
 // could not do that when it stopped.
 func (s *system) forgetNames() error {
+	if s.home != "" {
+		return nil // such a node cannot write there
+	}
 	file := hosts.System()
 	file.Path = s.path(file.Path)
 	_, err := file.Update(nil)
@@ -426,6 +550,30 @@ ReadWritePaths=-/etc/hosts
 
 [Install]
 WantedBy=multi-user.target
+`
+}
+
+const hostCondition = "ConditionHost="
+
+// userUnit is for the systemd of a user, for which %h is the home directory. That may be
+// shared with other machines, where the same node must not run too.
+func userUnit(machine string) string {
+	condition := ""
+	if machine != "" {
+		condition = hostCondition + machine + "\n"
+	}
+	return `[Unit]
+Description=Virtual LAN node
+` + condition + `StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/vlan node -config %h/.config/vlan/node.json
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
 `
 }
 
