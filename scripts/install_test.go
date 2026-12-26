@@ -625,10 +625,10 @@ func TestFormula(t *testing.T) {
 	}
 	dir := t.TempDir()
 	sums := ""
-	for i, name := range []string{"vlan-darwin-amd64", "vlan-darwin-arm64", "vlan-linux-amd64", "vlan-linux-arm64", "vlan-ui-darwin-amd64", "vlan-ui-darwin-arm64"} {
+	for i, name := range []string{"vlan-darwin-amd64", "vlan-darwin-arm64", "vlan-linux-amd64", "vlan-linux-arm64", "vlan-ui-darwin-amd64", "vlan-ui-darwin-arm64", "vlan-app-darwin.tar.gz"} {
 		sums += fmt.Sprintf("%064x  %s\n", i+1, name)
 	}
-	for path, content := range map[string]string{"/scripts/formula.sh": string(data), "/dist/SHA256SUMS": sums} {
+	for path, content := range map[string]string{"/scripts/formula.sh": string(data), "/dist/SHA256SUMS": sums, "/dist/SHA256SUMS.sig": "signature"} {
 		if err := os.MkdirAll(filepath.Dir(dir+path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -645,6 +645,9 @@ func TestFormula(t *testing.T) {
 			"version \"1.2.3\"\n",
 			"/download/v1.2.3/vlan-linux-arm64\"\n      sha256 \"" + fmt.Sprintf("%064x", 4) + "\"\n",
 			"/download/v1.2.3/vlan-ui-darwin-arm64\"\n        sha256 \"" + fmt.Sprintf("%064x", 6) + "\"\n",
+			"/download/v1.2.3/SHA256SUMS\"\n    sha256 \"" + fmt.Sprintf("%x", sha256.Sum256([]byte(sums))) + "\"\n",
+			"/download/v1.2.3/SHA256SUMS.sig\"\n    sha256 \"" + fmt.Sprintf("%x", sha256.Sum256([]byte("signature"))) + "\"\n",
+			"/download/v1.2.3/vlan-app-darwin.tar.gz\"\n      sha256 \"" + fmt.Sprintf("%064x", 7) + "\"\n",
 			"#{bin}/vlan version",
 		} {
 			if !strings.Contains(string(out), want) {
@@ -657,6 +660,15 @@ func TestFormula(t *testing.T) {
 			}
 		}
 	})
+	if err := os.Rename(dir+"/dist/SHA256SUMS.sig", dir+"/signature"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", dir+"/scripts/formula.sh", "v1.2.3").Output(); err == nil || len(out) > 0 {
+		t.Errorf("without a signature: %v, %s", err, out)
+	}
+	if err := os.Rename(dir+"/signature", dir+"/dist/SHA256SUMS.sig"); err != nil {
+		t.Fatal(err)
+	}
 	// A missing program must not leave an empty checksum behind.
 	if err := os.WriteFile(dir+"/dist/SHA256SUMS", []byte(strings.Replace(sums, "vlan-linux-arm64", "other", 1)), 0o600); err != nil {
 		t.Fatal(err)

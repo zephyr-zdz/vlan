@@ -269,9 +269,9 @@ func versionText(version string) string {
 
 func updateHint() string {
 	if runtime.GOOS == "windows" {
-		return "vlan update, as administrator"
+		return service.UpdateCommand() + ", as administrator"
 	}
-	return "sudo vlan update"
+	return service.UpdateCommand()
 }
 
 func publicText(s node.Status) string {

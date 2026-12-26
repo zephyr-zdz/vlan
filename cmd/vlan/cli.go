@@ -60,7 +60,9 @@ func groups() []group {
 					"Run it again to update the program or to replace the configuration."},
 			{name: "update", summary: "install the newest version", setup: updateCommand,
 				details: "Downloads the program that was published last, checks it and restarts the services of\n" +
-					"this machine with it. Configuration and keys stay as they are."},
+					"this machine with it. Configuration and keys stay as they are.\n" +
+					"If Homebrew has installed this program, it takes the version of Homebrew instead of\n" +
+					"downloading one. Run first: brew upgrade vlan"},
 			{name: "service restart", args: "[node|server]", maxArgs: 1, summary: "restart it, for example after a change", setup: restartCommand},
 			{name: "service uninstall", args: "[node|server]", maxArgs: 1, summary: "stop it for good; keeps configuration and key", setup: uninstallCommand},
 		}},

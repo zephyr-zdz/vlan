@@ -5,33 +5,27 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"embed"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"sync/atomic"
 	"time"
 
-	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/node"
-	"github.com/zephyr-zdz/vlan/internal/service"
+	"github.com/zephyr-zdz/vlan/internal/webui"
 )
 
 // idleExit ends the program some time after its page was closed. Browsers slow
 // the page's requests down to one a minute while it is in the background.
 const idleExit = 5 * time.Minute
-
-//go:embed page
-var page embed.FS
 
 func main() {
 	socket := flag.String("socket", "", "control socket of the node (default: that of the running node)")
@@ -46,12 +40,6 @@ func main() {
 }
 
 func run(ctx context.Context, socket string, noBrowser bool) error {
-	if socket == "" {
-		var err error
-		if socket, err = control.ClientSocket(); err != nil {
-			return err
-		}
-	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -60,27 +48,20 @@ func run(ctx context.Context, socket string, noBrowser bool) error {
 	host := listener.Addr().String()
 	address := "http://" + host + "/" + token + "/"
 
-	var lastRequest atomic.Int64
-	lastRequest.Store(time.Now().UnixNano())
-	handler := newHandler(host, token, hosts.SuggestName(), source{
-		status: func(ctx context.Context) (node.Status, error) {
-			lastRequest.Store(time.Now().UnixNano())
-			return control.Status(ctx, socket)
-		},
-		history: func(ctx context.Context) (node.History, error) { return control.History(ctx, socket) },
-	})
+	var requests atomic.Int64
+	from := webui.Node(socket)
+	status := from.Status
+	from.Status = func(ctx context.Context) (node.Status, error) {
+		requests.Add(1)
+		return status(ctx)
+	}
+	handler := newHandler(host, token, hosts.SuggestName(), version(), from)
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
-		for time.Since(time.Unix(0, lastRequest.Load())) < idleExit {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(10 * time.Second):
-			}
-		}
+		waitIdle(ctx, &requests)
 		cancel()
 	}()
 	defer context.AfterFunc(ctx, func() { server.Close() })()
@@ -96,70 +77,46 @@ func run(ctx context.Context, socket string, noBrowser bool) error {
 	return nil
 }
 
-// answer is what the page gets. Without a node only the problem is set.
-type answer struct {
-	node.Status
-	SuggestedName string          `json:"suggested_name"` // for letting this device in
-	Problem       service.Problem `json:"problem,omitempty"`
-	Error         string          `json:"error,omitempty"`
+// version returns the version of this program, which Go takes from the tag of the commit.
+func version() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	return info.Main.Version
 }
 
-// source is the node, as seen from here.
-type source struct {
-	status  func(context.Context) (node.Status, error)
-	history func(context.Context) (node.History, error)
+// waitIdle returns once no request has come for idleExit. It counts its own ticks and does
+// not compare times, because a clock may go on while the computer sleeps. The page cannot
+// ask then, and the program would end as soon as the computer wakes up.
+func waitIdle(ctx context.Context, requests *atomic.Int64) {
+	const every = 10 * time.Second
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	seen := requests.Load()
+	for idle := time.Duration(0); idle < idleExit; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		idle += every
+		if n := requests.Load(); n != seen {
+			seen, idle = n, 0
+		}
+	}
 }
 
 // newHandler serves the page under /token/. The token keeps out other local
 // users, and the Host check keeps out web pages that rebind their DNS name.
-func newHandler(host, token, name string, from source) http.Handler {
-	files, err := fs.Sub(page, "page")
-	if err != nil {
-		panic(err) // the directory is embedded at build time
-	}
+func newHandler(host, token, name, version string, from webui.Source) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /"+token+"/", http.StripPrefix("/"+token, http.FileServerFS(files)))
-	mux.HandleFunc("GET /"+token+"/status", func(w http.ResponseWriter, r *http.Request) {
-		s, err := from.status(r.Context())
-		a := answer{Status: s, SuggestedName: name}
-		w.Header().Set("Content-Type", "application/json")
-		if err != nil {
-			a.Problem, a.Error = service.Diagnose(err), err.Error()
-			w.WriteHeader(http.StatusBadGateway)
-		}
-		_ = json.NewEncoder(w).Encode(a) // the page may have been closed
-	})
-	history := func(w http.ResponseWriter, r *http.Request, file string) {
-		h, err := from.history(r.Context())
-		if err != nil {
-			code := http.StatusBadGateway
-			if errors.Is(err, control.ErrTooOld) {
-				code = http.StatusNotFound
-			}
-			http.Error(w, err.Error(), code)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		encoder := json.NewEncoder(w)
-		if file != "" {
-			h = h.Redacted()
-			w.Header().Set("Content-Disposition", `attachment; filename="`+file+`"`)
-			encoder.SetIndent("", "  ")
-		}
-		_ = encoder.Encode(h)
-	}
-	mux.HandleFunc("GET /"+token+"/history", func(w http.ResponseWriter, r *http.Request) { history(w, r, "") })
-	mux.HandleFunc("GET /"+token+"/export", func(w http.ResponseWriter, r *http.Request) { history(w, r, "vlan-history.json") })
+	mux.Handle("/"+token+"/", http.StripPrefix("/"+token, webui.Handler(name, version, from)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; frame-ancestors 'none'")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Cache-Control", "no-store")
 		mux.ServeHTTP(w, r)
 	})
 }

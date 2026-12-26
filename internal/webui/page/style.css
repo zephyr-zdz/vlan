@@ -37,6 +37,7 @@ th { color: var(--muted); font-size: 13px; font-weight: 500; }
 td { font-variant-numeric: tabular-nums; }
 td:first-child button { color: inherit; font-weight: 600; }
 .address { color: var(--muted); font-size: 13px; }
+.endpoint { min-width: 160px; white-space: normal; overflow-wrap: anywhere; }
 .number { text-align: right; }
 #empty { margin: 0; padding: 20px 16px; color: var(--muted); border-bottom: 1px solid var(--line); }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 20px; margin: 0; padding: 14px 16px; font-size: 13px; }

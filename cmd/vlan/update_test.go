@@ -280,3 +280,79 @@ func TestUpdateIsFinishedLater(t *testing.T) {
 		})
 	}
 }
+
+// With Homebrew the service gets the programs that are installed there, and no download.
+func TestUpdateFromHomebrew(t *testing.T) {
+	keys, sign := signer(t)
+	list := release.Checksum([]byte("new")) + "  vlan-darwin-arm64\n" + release.Checksum([]byte("new ui")) + "  vlan-ui-darwin-arm64\n"
+	for name, test := range map[string]struct {
+		installed, ui string
+		change        map[string]string // of the files of Homebrew
+		age           time.Duration
+		check         bool
+		calls, want   string
+	}{
+		"new version":  {installed: "old", ui: "old", calls: "node", want: "Taking vlan-ui from Homebrew"},
+		"newest":       {installed: "new", ui: "new ui", want: "brew upgrade vlan"},
+		"no front end": {installed: "old", calls: "node", want: "Taking vlan from Homebrew"},
+		"not signed":   {installed: "old", change: map[string]string{"share/vlan/SHA256SUMS.sig": ""}, want: "the signature is wrong"},
+		"other vlan":   {installed: "old", change: map[string]string{"bin/vlan": "other"}, want: "the checksum of vlan-darwin-arm64 is wrong"},
+		"other ui":     {installed: "old", change: map[string]string{"bin/vlan-ui": "other"}, want: "the checksum of vlan-ui-darwin-arm64 is wrong"},
+		"check":        {installed: "old", ui: "old", check: true, want: "There is a new version"},
+		"older":        {installed: "old", ui: "old", age: time.Hour, want: "newer than the one of Homebrew"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, brew := t.TempDir(), t.TempDir()
+			files := map[string]string{
+				dir + "/vlan": test.installed, brew + "/bin/vlan": "new", brew + "/bin/vlan-ui": "new ui",
+				brew + "/share/vlan/SHA256SUMS": list, brew + "/share/vlan/SHA256SUMS.sig": sign(list),
+			}
+			if test.ui != "" {
+				files[dir+"/vlan-ui"] = test.ui
+			}
+			for name, content := range test.change {
+				files[brew+"/"+name] = content
+			}
+			for path, content := range files {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var calls []string
+			u := updater{
+				url: "http://127.0.0.1:1", homebrew: filepath.Join(brew, "bin"), keys: keys, platform: "darwin-arm64", program: filepath.Join(dir, "vlan"), ui: filepath.Join(dir, "vlan-ui"),
+				roles: []service.Role{service.Node}, state: filepath.Join(dir, "update.json"), previous: filepath.Join(dir, "vlan-previous"),
+				builtAt: func(program string) time.Time {
+					if program == filepath.Join(dir, "vlan") {
+						return time.Unix(1e9, 0)
+					}
+					return time.Unix(1e9, 0).Add(-test.age)
+				},
+				versionOf: func(string) string { return "v1.2.3" },
+				install: func(_ context.Context, program string, role service.Role) error {
+					calls = append(calls, string(role))
+					if strings.HasPrefix(program, brew) {
+						t.Error("runs a program that an ordinary user can change")
+					}
+					data, _ := os.ReadFile(program)
+					ui, _ := os.ReadFile(filepath.Join(filepath.Dir(program), "vlan-ui"))
+					if string(data) != "new" || string(ui) != "new ui" {
+						t.Errorf("installs %q and %q", data, ui)
+					}
+					return nil
+				},
+			}
+			var out bytes.Buffer
+			err := u.run(t.Context(), test.check, &out)
+			if err != nil {
+				out.WriteString(err.Error())
+			}
+			if (err != nil) != (test.change != nil) || strings.Join(calls, " ") != test.calls || !strings.Contains(out.String(), test.want) {
+				t.Errorf("installed %q, error %v, output:\n%s", calls, err, &out)
+			}
+		})
+	}
+}

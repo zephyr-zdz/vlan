@@ -178,6 +178,15 @@ GitHub Actions.
 the program, where everyone may read it) before it replaces the program, and keeps the old
 program as `vlan-previous` until all of them run. If it is interrupted, the next run finishes the rest.
 
+If Homebrew has installed the `vlan` that runs, `vlan update` copies the programs of that
+version and downloads nothing, so that Homebrew alone decides about the version. The service
+does not run them where they are, because the user who owns the directory of Homebrew could
+then change a program that runs as root. For the same reason `brew upgrade` cannot update the
+service, and the step with `sudo` remains. The front ends compare their version with that of
+the service and show the command if the service is older. Installing and upgrading with the
+formula were tried with a separate copy of Homebrew on macOS 27, and `vlan update` from there
+only as far as `-check`.
+
 **Signatures.** The list of the published files (`SHA256SUMS`, with the installers and
 licences) is signed, and `vlan update` checks that (`SHA256SUMS.sig`) before it uses the list
 for anything. There is no option to skip this.
@@ -196,6 +205,9 @@ for anything. There is no option to skip this.
   programs, nor against someone who controls the computer that builds and signs. Someone who
   controls the account can also keep new versions back.
 - Versions before 0.9.0 do not check signatures, the update from them to 0.9.0 included.
+- With Homebrew, the formula installs the signed list too, and `vlan update` checks the
+  programs with it in the same way. But the `vlan` that checks then comes from Homebrew itself,
+  so this does not help against a formula that someone else has changed.
 
 `vlan member` edits the configuration of the server and restarts it. It holds a lock on
 `server.json.lock` from reading to writing, so that commands at the same time do not lose
@@ -209,8 +221,13 @@ belong to anyone; compare it with the device before adding it.
 default browser. The URL contains a random token and the `Host` header is
 checked, so other local users and web pages cannot read the status. The page shows text from
 other devices only as text. It makes links only for `http` and `https`, and requests nothing
-from them by itself. A native
-window and a tray icon need a third-party toolkit and are planned for M4.
+from them by itself.
+
+`VLAN.app` shows the same page in a native window on macOS, with the web view of the system. It
+serves the page on a URL scheme that only its own window can reach, so it needs no port and no
+token. It is built with MyGo, a third-party toolkit that is still in beta. `desktop/` is therefore
+a Go module of its own: neither the toolkit nor its newer versions of `golang.org/x` get into
+`vlan` and `vlan-ui`. A tray icon is planned for M4.
 
 ## 4. Identity and packet format
 

@@ -20,6 +20,7 @@ routed. The default route and DNS settings stay as they are.
 | --- | --- |
 | `vlan` | Headless and complete: server, node and command line. Contains no UI code. |
 | `vlan-ui` | Optional graphical front end, for macOS and Windows, where the installers and updates include it; it also builds on Linux. |
+| `VLAN.app` | The same front end in a window of its own, for macOS. [Homebrew](#with-homebrew) installs it from the version after v0.9.0 on. You can also [build it](#the-app-for-macos). |
 
 ## Build
 
@@ -38,6 +39,21 @@ GOOS=linux GOARCH=amd64 go build -o bin/linux/ ./cmd/vlan
 ```bash
 GOOS=windows GOARCH=amd64 go build -o bin/windows/ ./cmd/...
 ```
+
+### The app for macOS
+
+`VLAN.app` needs Go 1.27.3 or later and is built with [MyGo](https://github.com/egoist/mygo).
+On a Mac:
+
+```bash
+cd desktop
+go tool mygo build -platform darwin/universal -version "$(git describe --tags)"
+```
+
+The app and a disk image are then in `desktop/build/darwin-universal/`. They are signed ad hoc.
+That is enough for the Mac that built them, and for Homebrew, whose downloads macOS does not
+check. A copy that comes through a browser does not open on other Macs until it is signed with
+a Developer ID and notarized.
 
 ## Set up
 
@@ -136,15 +152,30 @@ brew install zephyr-zdz/tap/vlan
 This installs the published programs and builds nothing. It does not set up a node; the
 steps for that are the same as after building, and Homebrew shows them. The service runs
 a copy of its own, because a program with root rights must not be in a directory that an
-ordinary user can change. `brew upgrade` therefore only updates the commands, and
-`sudo vlan update` the service.
+ordinary user can change. `brew upgrade` therefore only updates the commands and the app, and
+`sudo vlan update` the service. It then takes the version that Homebrew has installed and
+downloads nothing. So this updates everything, and stops the connections for a moment:
+
+```bash
+brew upgrade vlan && sudo vlan update
+```
+
+`vlan status`, `vlan-ui` and `VLAN.app` say so if the service is older than they are. Up to
+v0.9.0, `sudo vlan update` always downloads the version that was published last.
+
+On macOS, a link brings `VLAN.app` among the applications. It stays valid after updates, but
+Spotlight may not find it:
+
+```bash
+ln -s "$(brew --prefix vlan)/VLAN.app" /Applications/
+```
 
 ### Publish a version
 
 The programs are in a repository of their own, `zephyr-zdz/vlan-releases`, from which the
 installers and updates load them. To publish a version, commit it and give the commit a
 tag, which becomes the version of the programs. Then build the files and create a release
-from them:
+from them. This needs a Mac and, for `VLAN.app`, Go 1.27.3 or later:
 
 ```bash
 git tag VERSION
@@ -169,7 +200,7 @@ scripts/formula.sh VERSION > ../homebrew-tap/Formula/vlan.rb
 ignores, and `vlan update` accepts nothing else, from version 0.9.0 on. So someone who
 controls the GitHub account, but not the key, cannot change what runs on devices that are set
 up already. The installers and Homebrew come from that account themselves, so a first
-installation is only as safe as the account. To check files first, get the source from a
+installation, and every update with Homebrew, is only as safe as the account. To check files first, get the source from a
 place that you trust, download them into an empty directory, and run:
 
 ```bash
@@ -196,7 +227,7 @@ go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
 | `vlan netcheck` | Show how this device is connected to the internet: public addresses, kind of NAT, UPnP and country. It asks servers of Cloudflare. |
 | `vlan logs` | Show the log of the service. `-f` keeps following it. |
 | `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within seconds. |
-| `sudo vlan update` | Install the version that was published last. `-check` only looks for one. Not for programs that you have built yourself. |
+| `sudo vlan update` | Install the version that was published last. `-check` only looks for one. With [Homebrew](#with-homebrew), it installs the version from there instead. Not for programs that you have built yourself. |
 | `vlan service restart` | Read a configuration that you have edited. |
 | `vlan help COMMAND` | Explain a command. |
 | `vlan-ui` | Show the connections in the browser, in English or Chinese, with their changes in the last 10 minutes and the [services](#list-your-own-services) of the devices. A click on a name or address copies it. |
@@ -454,6 +485,8 @@ There they also run the installer for Windows, and the server as a service of sy
 | Path | Content |
 | --- | --- |
 | `cmd/vlan`, `cmd/vlan-ui` | The two programs |
+| `desktop` | `VLAN.app`, a Go module of its own, so that its dependencies stay out of the programs |
+| `internal/webui` | The page that `vlan-ui` and `VLAN.app` show |
 | `internal/wire` | Identities, encryption and messages |
 | `internal/coord` | Server |
 | `internal/node` | Node: punching, relaying and route selection |
