@@ -37,6 +37,13 @@ after a direct path in use is blocked. After 30% loss begins, it typically needs
 loss is measured higher at first, and then falls slowly at one ping every 2 s.
 Nothing was lost while waiting for it.
 
+Removing a member was tried once, with a node on the VPS that had direct paths to both
+machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
+not come back, and their own direct path was not affected.
+
+The installer updated both machines from the public release and kept their keys. It has
+not set up a new device on a real machine yet.
+
 ## 1. Goal
 
 A self-hosted virtual LAN for a small set of personally owned machines, inspired

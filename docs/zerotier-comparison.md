@@ -61,7 +61,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Feature | ZeroTier | Here | Notes |
 | --- | --- | --- | --- |
 | Members need approval | [Yes, in private networks](https://docs.zerotier.com/controller/) | ✅ | Always. There are no public networks. |
-| Remove a member at once | [Yes](https://docs.zerotier.com/protocol/) | 🧪 | Within seconds in simulations. A device that cannot reach the server drops it later. |
+| Remove a member at once | [Yes](https://docs.zerotier.com/protocol/) | ✅ | Took 0.6 and 1.0 s in one test. A device that cannot reach the server drops it later. |
 | Membership signed for the devices | [Certificates by the controller](https://docs.zerotier.com/protocol/) | ❌ | The devices trust what the VPS says. Planned (M5). |
 | Rules for the traffic | [Rules, tags and capabilities](https://docs.zerotier.com/rules/), in paid plans | ❌ | Only the firewall of each machine. |
 | Single sign-on | [Paid](https://docs.zerotier.com/sso/) | ➖ | Of no use for one person's devices. |
