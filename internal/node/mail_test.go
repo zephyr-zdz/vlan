@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -191,5 +194,70 @@ func TestBadMail(t *testing.T) {
 		c.halt[1]()
 		time.Sleep(2 * time.Minute)
 		c.want(0, paths{"n1": node.PathNone})
+	})
+}
+
+// Devices tell each other their version and country.
+func TestVersionAndCountry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClub(t, simnet.PortRestricted, simnet.PortRestricted)
+		var calls atomic.Int32
+		c.locate = func(url string) (string, error) {
+			if url != mailboxURL {
+				t.Errorf("asked %q", url)
+			}
+			if calls.Add(1) <= 2 {
+				return "", errors.New("on purpose") // once for each node
+			}
+			return "JP", nil
+		}
+		c.serve(0, 1)
+		time.Sleep(time.Hour)
+		if calls.Load() != 0 {
+			t.Error("looked for the country without a mailbox")
+		}
+		c.mailbox = mailboxURL
+		c.serve(0, 1)
+		time.Sleep(5 * time.Minute)
+		s := c.nodes[0].Status()
+		if s.Version != "v1.0.0" || !s.BehindNAT || s.Country != "" || calls.Load() != 2 {
+			t.Errorf("got %+v after %d calls", s, calls.Load())
+		}
+		if p := s.Peers[0]; p.Version != "v1.0.1" || p.Country != "" || p.Local || fmt.Sprint(p.Public) != "[198.51.100.2]" {
+			t.Errorf("got %+v", p)
+		}
+		time.Sleep(time.Hour) // the second attempt succeeds, and there is no third
+		if s := c.nodes[0].Status(); s.Country != "JP" || s.Peers[0].Country != "JP" || calls.Load() != 4 {
+			t.Errorf("got %+v after %d calls", s, calls.Load())
+		}
+	})
+}
+
+// The others hear at once that the router opened a port.
+func TestMappedPort(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClub(t, simnet.PortRestricted, simnet.PortRestricted)
+		public := netip.MustParseAddrPort("198.51.100.77:4000")
+		c.serve(0, 1)
+		// While the first registration is on its way. Without a pause both could be sent at
+		// the same instant of the simulated clock, and nodes ignore news that is not newer.
+		time.Sleep(time.Millisecond)
+		c.nodes[0].SetMapped(public)
+		time.Sleep(20 * time.Second)
+		check := func(want bool) {
+			t.Helper()
+			s, p := c.nodes[0].Status(), c.nodes[1].Status().Peers[0]
+			if (s.Mapped == public) != want || slices.Contains(p.Public, public.Addr()) != want {
+				t.Errorf("got %v and %v, want the port: %v", s.Mapped, p.Public, want)
+			}
+		}
+		check(true)
+		c.nodes[0].SetMapped(netip.AddrPort{})
+		time.Sleep(time.Second)
+		check(false)
+		c.nodes[0].SetMapped(public)
+		time.Sleep(time.Second)
+		check(true)
+		c.want(1, paths{"n0": node.PathDirect})
 	})
 }

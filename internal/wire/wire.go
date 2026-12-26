@@ -127,6 +127,10 @@ type Pong struct {
 	Services []uint16 `json:"services,omitempty"`
 	// OS is the operating system, as Go calls it. It is only told with Services.
 	OS string `json:"os,omitempty"`
+	// Version is the version of the program, and Country the two letters of the country
+	// that the device seems to be in, if known. Both are only for people to read.
+	Version string `json:"version,omitempty"`
+	Country string `json:"country,omitempty"`
 	// OffersRev changes with the offers. It is 0 if there are none, and in versions that
 	// do not know them.
 	OffersRev uint32 `json:"offers_rev,omitempty"`

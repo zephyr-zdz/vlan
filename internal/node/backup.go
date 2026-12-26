@@ -117,7 +117,11 @@ func (n *Node) cutOff(now time.Time) bool {
 
 // endpoints returns the addresses at which others may reach this node.
 func (n *Node) endpoints() []netip.AddrPort {
-	endpoints := n.cfg.LocalEndpoints(n.self.Network)
+	var endpoints []netip.AddrPort
+	if n.mapped.IsValid() {
+		endpoints = append(endpoints, n.mapped) // first, as the server limits the number
+	}
+	endpoints = append(endpoints, n.cfg.LocalEndpoints(n.self.Network)...)
 	for i, public := range n.mail.public {
 		if time.Since(n.mail.publicAt[i]) < stunExpiry && !slices.Contains(endpoints, public) {
 			endpoints = append(endpoints, public)

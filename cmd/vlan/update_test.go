@@ -107,6 +107,7 @@ func TestUpdate(t *testing.T) {
 					}
 					return time.Unix(1e9, 0).Add(-test.age)
 				},
+				versionOf: func(string) string { return "v1.2.3" },
 				install: func(_ context.Context, program string, role service.Role) error {
 					calls = append(calls, string(role))
 					data, err := os.ReadFile(program)
@@ -183,8 +184,9 @@ func TestUpdateIsFinishedLater(t *testing.T) {
 			u := updater{
 				url: server.URL, platform: "linux-amd64", program: filepath.Join(dir, "vlan"),
 				state: filepath.Join(dir, "update.json"), previous: filepath.Join(dir, "vlan-previous"),
-				roles:   []service.Role{service.Server, service.Node},
-				builtAt: func(string) time.Time { return time.Time{} },
+				roles:     []service.Role{service.Server, service.Node},
+				builtAt:   func(string) time.Time { return time.Time{} },
+				versionOf: func(string) string { return "" },
 				install: func(_ context.Context, program string, role service.Role) error {
 					calls = append(calls, string(role))
 					if role == service.Node && broken {

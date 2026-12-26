@@ -8,6 +8,9 @@
 #
 #   https://github.com/OWNER/REPOSITORY/releases/latest/download
 #
+# The commit needs a tag such as v0.7.0, which becomes the version of the programs. With
+# --allow-dirty neither that nor a clean tree is needed, which is good only for tests.
+#
 # With SERVER-KEY@ADDRESS new devices join that server without an argument to the
 # installer. Everybody who can download the installer can read it there.
 
@@ -47,6 +50,15 @@ main() {
 	changes=$(git --no-optional-locks status --porcelain)
 	if [ -n "$changes" ] && [ -z "$allow_dirty" ]; then
 		die "there are changes that are not committed; commit them, or use --allow-dirty for a test"
+	fi
+
+	version=$(git tag --points-at HEAD | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' || true)
+	if [ -z "$allow_dirty" ]; then
+		case $version in
+		v*[!0-9.]*) die "the commit has more than one version; see: git tag --points-at HEAD" ;;
+		v*) ;;
+		*) die "the commit has no version; add one with: git tag v0.7.0" ;;
+		esac
 	fi
 
 	new=
@@ -146,6 +158,10 @@ build() {
 		yes* | *vcs.modified=false*) ;;
 		*) die "a file changed during the build" ;;
 		esac
+		case $allow_dirty$(printf '%s\n' "$info" | awk '$1 == "mod" { print $3 }') in
+		yes* | "$version") ;;
+		*) die "$file does not have the version $version" ;;
+		esac
 	done
 }
 
@@ -227,7 +243,7 @@ cleanup() {
 
 report() {
 	echo "
-dist/ now holds commit $commit${changes:+ with uncommitted changes}."
+dist/ now holds ${version:-no version}, commit $commit${changes:+ with uncommitted changes}."
 	repository=${base#https://github.com/}
 	repository=${repository%/releases/latest/download}
 	if [ "$base" = "https://github.com/$repository/releases/latest/download" ]; then

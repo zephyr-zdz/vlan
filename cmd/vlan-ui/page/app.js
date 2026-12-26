@@ -2,8 +2,8 @@
 
 const text = navigator.language.startsWith("zh") ? {
   lang: "zh-CN",
-  columns: ["设备", "虚拟 IP", "连接", "延迟", "丢包", "地址"],
-  direct: "直连", via: (name) => `经 ${name} 转发`, viaServer: "经服务器转发", none: "未连通",
+  columns: ["设备", "虚拟 IP", "连接", "延迟", "丢包", "地址", "版本"],
+  direct: "直连", lan: "局域网", nat: "在 NAT 后面", opened: (port) => `路由器已开放端口 ${port}`, region: "地区", version: "版本", old: "早于 v0.7.0", via: (name) => `经 ${name} 转发`, viaServer: "经服务器转发", none: "未连通",
   connected: "已连接服务器", disconnected: "服务器未连接", stopped: "节点未运行",
   offline: "连不上服务器。已有的连接不受影响，新的连接在它恢复之前可能连不上。",
   waiting: "等待加入",
@@ -35,8 +35,8 @@ const text = navigator.language.startsWith("zh") ? {
   },
 } : {
   lang: "en",
-  columns: ["Device", "Virtual IP", "Connection", "Latency", "Loss", "Address"],
-  direct: "Direct", via: (name) => `Via ${name}`, viaServer: "Via the server", none: "Unreachable",
+  columns: ["Device", "Virtual IP", "Connection", "Latency", "Loss", "Address", "Version"],
+  direct: "Direct", lan: "LAN", nat: "behind NAT", opened: (port) => `the router opened port ${port}`, region: "Region", version: "Version", old: "before v0.7.0", via: (name) => `Via ${name}`, viaServer: "Via the server", none: "Unreachable",
   connected: "Server connected", disconnected: "Server not connected", stopped: "Node not running",
   offline: "The server cannot be reached. Existing connections go on, new ones may fail until it is back.",
   waiting: "Waiting to be let in",
@@ -128,6 +128,17 @@ function cell(content, className) {
   return element("td", content, className);
 }
 
+// regionName turns the two letters of a country into its name.
+function regionName(code) {
+  if (!/^[A-Z]{2}$/.test(code || "")) return "";
+  return new Intl.DisplayNames([text.lang], { type: "region" }).of(code);
+}
+
+function directText(p) {
+  const family = p.endpoint.startsWith("[") ? "IPv6" : "IPv4";
+  return [text.direct, family, ...(p.local ? [text.lan] : [])].join(" · ");
+}
+
 function peerRow(p) {
   const row = document.createElement("tr");
   const reachable = p.path !== "none";
@@ -136,11 +147,13 @@ function peerRow(p) {
     // The name does not always lead to the device.
     cell(makeCopyable(element("button", p.name), !p.name_problem || p.name_problem === "short-used" ? p.name + ".vlan" : p.ip)),
     cell(makeCopyable(element("button", p.ip), p.ip)),
-    cell(...connection(p.path, p.via)),
+    cell(...(p.path === "direct" ? [directText(p), "good"] : connection(p.path, p.via))),
     cell(reachable ? milliseconds(p.rtt_ns) : "–", "number"),
     cell(reachable ? percent(p.loss) : "–", "number" + (reachable ? lossClass : "")),
     cell(p.path === "direct" ? p.endpoint : "–", "address"),
+    cell(p.version || (reachable ? text.old : "–")),
   );
+  row.title = [...(p.public || []), regionName(p.country)].filter(Boolean).join(", ");
   return row;
 }
 
@@ -292,7 +305,10 @@ function show(status) {
   $("details").replaceChildren(...[
     [text.network, status.network],
     [text.interface, status.interface || text.noInterface],
-    [text.observed, status.observed.join(", ")],
+    [text.observed, status.observed.map((a) => (a.startsWith("[") || !status.behind_nat ? a : `${a} (${text.nat})`)).join(", ")],
+    ...(status.mapped ? [["UPnP", text.opened(status.mapped.split(":").pop())]] : []),
+    ...(regionName(status.country) ? [[text.region, regionName(status.country)]] : []),
+    [text.version, status.version || text.old],
     [text.key, status.key],
   ].flatMap(([name, value]) => [element("dt", name), element("dd", value || "–")]));
 }

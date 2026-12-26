@@ -3,6 +3,7 @@ package node_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -32,6 +33,7 @@ type club struct {
 	saved   []atomic.Pointer[node.State]
 	mailbox string // its URL
 	office  office
+	locate  func(url string) (string, error)
 }
 
 func newClub(t *testing.T, nats ...simnet.NAT) *club {
@@ -70,6 +72,13 @@ func (c *club) start(i int, nat simnet.NAT) {
 		ResolveSTUN:    func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{stunAddr}, nil },
 		Saved:          c.saved[i].Load(),
 		Save:           func(s node.State) { c.saved[i].Store(&s) },
+		Version:        fmt.Sprint("v1.0.", i),
+		Locate: func(_ context.Context, url string) (string, error) {
+			if c.locate == nil {
+				return "", errors.New("not in this test")
+			}
+			return c.locate(url)
+		},
 	})
 	if err != nil {
 		c.t.Fatal(err)

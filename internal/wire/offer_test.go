@@ -62,7 +62,7 @@ func TestLongestPong(t *testing.T) {
 	if err := CheckOffers(offers); err != nil {
 		t.Fatal(err)
 	}
-	pong := Pong{Tx: 1<<64 - 1, Services: []uint16{22, 445, 5900}, OS: "windows", OffersRev: 1<<32 - 1, Offers: offers}
+	pong := Pong{Tx: 1<<64 - 1, Services: []uint16{22, 445, 5900}, OS: "windows", Version: "v0.7.1-0.20261226130000-0123456789ab", Country: "JP", OffersRev: 1<<32 - 1, Offers: offers}
 	packet, err := channel.SealJSON(TypePong, pong)
 	if err != nil {
 		t.Fatal(err)

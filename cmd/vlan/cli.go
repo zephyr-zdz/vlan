@@ -43,6 +43,9 @@ func groups() []group {
 			{name: "doctor", args: "DEVICE", maxArgs: 1, summary: "find out why a device or one of its services cannot be reached", setup: doctorCommand,
 				details: "DEVICE is the name or the virtual IP of another device. This changes nothing, and\n" +
 					"connects to the device only if -tcp names a port."},
+			{name: "netcheck", summary: "show the public address, NAT, UPnP and country of this device", setup: netcheckCommand,
+				details: "Asks servers of Cloudflare how they see this device, and the local network for a router\n" +
+					"with UPnP. It changes nothing and needs no running node."},
 			{name: "logs", args: "[node|server]", maxArgs: 1, summary: "show the log of the background service", setup: logsCommand},
 		}},
 		{"Set up", []command{
@@ -389,7 +392,7 @@ func versionCommand(*flag.FlagSet) runner {
 				}
 			}
 		}
-		_, err := fmt.Fprintf(out, "vlan, commit %s%s%s, %s, %s/%s\n", revision, date, changed, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		_, err := fmt.Fprintf(out, "vlan %s, commit %s%s%s, %s, %s/%s\n", version(), revision, date, changed, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return err
 	}
 }

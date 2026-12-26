@@ -24,9 +24,11 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/discovery"
 	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/mailbox"
+	"github.com/zephyr-zdz/vlan/internal/netcheck"
 	"github.com/zephyr-zdz/vlan/internal/netif"
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/tunnel"
+	"github.com/zephyr-zdz/vlan/internal/upnp"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
@@ -64,7 +66,9 @@ type nodeConfig struct {
 	NoDiscovery bool `json:"no_discovery,omitempty"`
 	// Services are listed on the other devices, whether they run or not.
 	Services []wire.Offer `json:"services,omitempty"`
-	Server   struct {
+	// NoUPnP does not ask the router to open a port.
+	NoUPnP bool `json:"no_upnp,omitempty"`
+	Server struct {
 		Address   string   `json:"address"`
 		PublicKey wire.Key `json:"public_key"`
 	} `json:"server"`
@@ -253,6 +257,8 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		},
 		NoRelay:  config.NoRelay,
 		Offers:   config.Services,
+		Version:  version(),
+		Locate:   netcheck.TraceURL,
 		Exchange: mailbox.Exchange,
 		ResolveSTUN: func(ctx context.Context) ([]netip.AddrPort, error) {
 			return node.ResolveServer(ctx, stunServer)
@@ -313,6 +319,13 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	parts = []func() error{
 		func() error { return control.Serve(ctx, listener, control.Source{Status: status, History: n.History}) },
 		func() error { return n.Run(ctx, conn) },
+	}
+	if !config.NoUPnP {
+		keeper := upnp.Keeper{
+			Port: port, Opened: n.SetMapped, Log: log,
+			Local: func() []netip.AddrPort { return node.InterfaceEndpoints(port, n.Status().Network) },
+		}
+		parts = append(parts, func() error { keeper.Run(ctx); return nil })
 	}
 	if data != nil {
 		parts = append(parts, func() error { return data.Run(ctx, n) })

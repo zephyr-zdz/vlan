@@ -33,14 +33,15 @@ const (
 
 // updater replaces the installed program. Tests replace its parts.
 type updater struct {
-	url      string
-	platform string // as in the names of the published files
-	program  string // the installed one
-	ui       string // where the graphical front end belongs, if this machine should have it
-	roles    []service.Role
-	state    string // file that lists the roles which an update has not finished
-	previous string // where the program that worked before stays until then
-	builtAt  func(program string) time.Time
+	url       string
+	platform  string // as in the names of the published files
+	program   string // the installed one
+	ui        string // where the graphical front end belongs, if this machine should have it
+	roles     []service.Role
+	builtAt   func(program string) time.Time
+	versionOf func(program string) string
+	state     string // file that lists the roles which an update has not finished
+	previous  string // where the program that worked before stays until then
 	// install lets the new program install itself for a role.
 	install func(ctx context.Context, program string, role service.Role) error
 }
@@ -53,7 +54,7 @@ func updateCommand(flags *flag.FlagSet) runner {
 				"where new versions are. Install the new one with: vlan service install")
 		}
 		u := updater{
-			url: updateURL, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt,
+			url: updateURL, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt, versionOf: fileVersion,
 			state: service.UpdateState(), previous: service.PreviousProgram(),
 			install: func(ctx context.Context, program string, role service.Role) error {
 				cmd := exec.CommandContext(ctx, program, "service", "install", string(role), "-config", service.ConfigFile(role))
@@ -167,13 +168,16 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		}
 	}
 	from, to := u.builtAt(u.program), u.builtAt(file)
+	describe := func(program string, built time.Time) string {
+		return strings.TrimSpace(u.versionOf(program) + " of " + built.UTC().Format(dateFormat))
+	}
+	installedOne, published := describe(u.program, from), describe(file, to)
 	if to.Before(from) {
-		fmt.Fprintf(out, "The installed version, of %s, is newer than the published one, of %s.\nNothing was changed.\n",
-			from.UTC().Format(dateFormat), to.UTC().Format(dateFormat))
+		fmt.Fprintf(out, "The installed version, %s, is newer than the published one, %s.\nNothing was changed.\n", installedOne, published)
 		return nil
 	}
 	if check {
-		fmt.Fprintf(out, "There is a new version, of %s. The installed one is of %s.\n", to.UTC().Format(dateFormat), from.UTC().Format(dateFormat))
+		fmt.Fprintf(out, "There is a new version, %s. The installed one is %s.\n", published, installedOne)
 		return nil
 	}
 	// On Windows the program needs a library, which has to be beside it.
@@ -263,6 +267,14 @@ func builtAt(program string) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+func fileVersion(program string) string {
+	info, err := buildinfo.ReadFile(program)
+	if err != nil {
+		return ""
+	}
+	return versionOf(info)
 }
 
 // fetch downloads a published file. A redirect may not lead from https to http.

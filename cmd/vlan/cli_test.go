@@ -217,9 +217,11 @@ func TestRoleToInstall(t *testing.T) {
 
 func TestWriteStatus(t *testing.T) {
 	s := node.Status{
-		Name: "mac", IP: netip.MustParseAddr("10.77.0.2"), Network: netip.MustParsePrefix("10.77.0.0/24"), Interface: "utun5", Connected: true,
+		Name: "mac", IP: netip.MustParseAddr("10.77.0.2"), Network: netip.MustParsePrefix("10.77.0.0/24"), Interface: "utun5", Connected: true, Version: version(),
+		Observed: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.9:7")}, BehindNAT: true, Country: "JP",
 		Peers: []node.PeerStatus{
 			{Name: "客厅", IP: netip.MustParseAddr("10.77.0.3"), Path: node.PathDirect, Endpoint: netip.MustParseAddrPort("192.0.2.1:5"), RTT: 4567 * time.Microsecond, Services: []uint16{445, 22, 9},
+				OS: "darwin", Country: "DE", Version: "v0.7.0", Public: []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("192.0.2.1")},
 				Offers: []wire.Offer{{Name: "照片", Port: 8080, Protocol: "https"}}},
 			{Name: "desktop", IP: netip.MustParseAddr("10.77.0.4"), Path: node.PathRelay, Via: "客厅", RTT: 45 * time.Millisecond, Loss: 0.03},
 			{Name: "nas", IP: netip.MustParseAddr("10.77.0.5"), Path: node.PathNone},
@@ -227,15 +229,17 @@ func TestWriteStatus(t *testing.T) {
 	}
 	var out bytes.Buffer
 	writeStatus(&out, s, statusStyle{})
-	want := `mac  10.77.0.2
+	want := `mac  10.77.0.2  ` + version() + `
 
 Server:     connected
 Interface:  utun5, network 10.77.0.0/24
+Public IP:  192.0.2.9 (behind NAT)
+Region:     JP
 
-DEVICE   IP         CONNECTION   LATENCY  LOSS
-客厅     10.77.0.3  direct       4.6 ms   0%
-desktop  10.77.0.4  via 客厅     45 ms    3%
-nas      10.77.0.5  unreachable  -        -
+DEVICE   IP         CONNECTION    LATENCY  LOSS  VERSION
+客厅     10.77.0.3  direct, IPv4  4.6 ms   0%    v0.7.0
+desktop  10.77.0.4  via 客厅      45 ms    3%    < v0.7.0
+nas      10.77.0.5  unreachable   -        -     -
 `
 	if out.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", &out, want)
@@ -264,8 +268,16 @@ nas      10.77.0.5  unreachable  -        -
 
 	out.Reset()
 	writeStatus(&out, s, statusStyle{verbose: true})
-	if !strings.Contains(out.String(), " ADDRESS      SERVICES\n") || !strings.Contains(out.String(), " 192.0.2.1:5  ssh, files, 照片 (https 8080)\n") {
+	if !strings.Contains(out.String(), " OS     REGION  PUBLIC IPV4  ADDRESS      SERVICES\n") ||
+		!strings.Contains(out.String(), " macOS  DE      192.0.2.1    192.0.2.1:5  ssh, files, 照片 (https 8080)\n") {
 		t.Errorf("verbose status:\n%s", &out)
+	}
+
+	s.Version = ""
+	out.Reset()
+	writeStatus(&out, s, statusStyle{})
+	if !strings.Contains(out.String(), "The node runs < v0.7.0, but this command is "+version()+".") {
+		t.Errorf("another version of the node is not mentioned:\n%s", &out)
 	}
 
 	out.Reset()
