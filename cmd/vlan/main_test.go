@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
 func TestKeyCommands(t *testing.T) {
@@ -44,6 +47,47 @@ func TestConfigRejectsUnknownField(t *testing.T) {
 	var config nodeConfig
 	if err := loadConfig(file, &config); err == nil {
 		t.Fatal("accepted a misspelled field")
+	}
+}
+
+func TestConfigRejectsTrailingData(t *testing.T) {
+	const config = `{"listen": ":47700", "private_key_file": "server.key", "network": "10.77.0.0/24"}`
+	for name, test := range map[string]struct {
+		after string
+		ok    bool
+	}{
+		"nothing":       {"", true},
+		"whitespace":    {" \r\n\t\n", true},
+		"second value":  {"\n{}\n", false},
+		"other values":  {" null", false},
+		"garbage":       {"\ngarbage", false},
+		"closing brace": {"}", false},
+		"open string":   {`"`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "server.json")
+			content := []byte(config + test.after)
+			if err := os.WriteFile(file, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, message := cli(t, "member", "list", "-config", file)
+			if ok := message == ""; ok != test.ok {
+				t.Fatalf("got output %q and error %q", out, message)
+			}
+			if test.ok {
+				return
+			}
+			if !strings.Contains(message, file) || !strings.Contains(message, "after the end") {
+				t.Errorf("unhelpful error %q", message)
+			}
+			// A change must not write the file without the rest.
+			if _, message := cli(t, "member", "add", "x", wire.Key{1}.String(), "-config", file); !strings.Contains(message, "after the end") {
+				t.Errorf("member add: got error %q", message)
+			}
+			if now, err := os.ReadFile(file); err != nil || !bytes.Equal(now, content) {
+				t.Errorf("the file is now %q, %v", now, err)
+			}
+		})
 	}
 }
 

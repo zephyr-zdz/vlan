@@ -109,7 +109,8 @@ func loadIdentity(path string) (*wire.Identity, error) {
 	return id, nil
 }
 
-// loadConfig decodes a JSON file. Unknown fields are errors, to catch typos.
+// loadConfig decodes a JSON file. To catch mistakes, unknown fields are errors, and
+// so is anything after the configuration, which would otherwise be ignored.
 func loadConfig(path string, config any) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -120,6 +121,10 @@ func loadConfig(path string, config any) error {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(config); err != nil {
 		return fmt.Errorf("%s: %s", path, strings.TrimPrefix(err.Error(), "json: "))
+	}
+	end := decoder.InputOffset()
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("%s: there is something after the end of the configuration (byte %d); remove it", path, end)
 	}
 	return nil
 }
