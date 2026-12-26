@@ -4,16 +4,17 @@ const text = navigator.language.startsWith("zh") ? {
   lang: "zh-CN",
   columns: ["设备", "虚拟 IP", "连接", "延迟", "丢包", "地址", "版本"],
   direct: "直连", lan: "局域网", nat: "在 NAT 后面", opened: (port) => `路由器已开放端口 ${port}`, region: "地区", version: "版本", old: "早于 v0.7.0", via: (name) => `经 ${name} 转发`, viaServer: "经服务器转发", none: "未连通",
-  connected: "已连接服务器", disconnected: "服务器未连接", stopped: "节点未运行",
+  connected: "已连接服务器", disconnected: "服务器未连接", stopped: "节点未运行", unreadable: "读不到状态", exited: "界面已退出",
   offline: "连不上服务器。已有的连接不受影响，新的连接在它恢复之前可能连不上。",
+  remembered: (time) => `设备的名字和地址是 ${time} 的。`,
   waiting: "等待加入",
   join: "这台设备还没有加入虚拟局域网。如果是新设备，请在 VPS 上运行（名字可以改）：",
   joinElse: "如果早就加入了，说明服务器没有运行，或者它的 UDP 端口被挡住了。",
   empty: "本机启动后还没有其他设备上线。",
   network: "虚拟网段", interface: "虚拟网卡", noInterface: "无（只转发）", observed: "公网地址", key: "本机公钥",
-  copy: "复制", copied: "已复制", copyTitle: (value) => `点击复制 ${value}`,
+  copy: "复制", copied: "已复制", copyFailed: "复制失败", copyTitle: (value) => `点击复制 ${value}`,
   problems: {
-    "no-access": "正在运行的节点属于另一个用户。请用安装它的用户运行 vlan-ui。",
+    "no-access": "正在运行的节点属于另一个用户。请用安装它的用户打开这个界面。",
     "stopped": "节点已经安装，但没有运行。先看日志找原因，再重新启动：",
     "server-only": "这台机器运行的是服务器，没有节点。",
     "not-installed": "这台电脑上没有节点。设置方法见：",
@@ -37,16 +38,17 @@ const text = navigator.language.startsWith("zh") ? {
   lang: "en",
   columns: ["Device", "Virtual IP", "Connection", "Latency", "Loss", "Address", "Version"],
   direct: "Direct", lan: "LAN", nat: "behind NAT", opened: (port) => `the router opened port ${port}`, region: "Region", version: "Version", old: "before v0.7.0", via: (name) => `Via ${name}`, viaServer: "Via the server", none: "Unreachable",
-  connected: "Server connected", disconnected: "Server not connected", stopped: "Node not running",
+  connected: "Server connected", disconnected: "Server not connected", stopped: "Node not running", unreadable: "State unknown", exited: "Front end not running",
   offline: "The server cannot be reached. Existing connections go on, new ones may fail until it is back.",
+  remembered: (time) => `Names and addresses are from ${time}.`,
   waiting: "Waiting to be let in",
   join: "This device has not been let into the virtual LAN yet. If it is new, run this on the VPS. You can choose another name:",
   joinElse: "Otherwise the server is down or its UDP port is blocked.",
   empty: "No other device has been online since this one started.",
   network: "Virtual network", interface: "Virtual interface", noInterface: "none (relay only)", observed: "Public address", key: "Public key",
-  copy: "Copy", copied: "Copied", copyTitle: (value) => `Click to copy ${value}`,
+  copy: "Copy", copied: "Copied", copyFailed: "Not copied", copyTitle: (value) => `Click to copy ${value}`,
   problems: {
-    "no-access": "The running node belongs to another user. Run vlan-ui as the user who installed it.",
+    "no-access": "The running node belongs to another user. Open this front end as the user who installed it.",
     "stopped": "The node is installed but does not run. See the log for the reason, then start it again:",
     "server-only": "This machine runs the server and no node.",
     "not-installed": "No node runs on this computer. To set one up, see:",
@@ -85,19 +87,69 @@ function element(tag, content, className = "") {
   return e;
 }
 
+const copying = new Map(); // buttons that show the result of a click, with their own text
+
 // makeCopyable lets a button copy a value, which is its own text by default.
 function makeCopyable(button, value) {
   button.type = "button";
   button.title = value ? text.copyTitle(value) : text.copy;
-  let label = null;
+  if (value) button.dataset.copy = value; // not only in here, as update may change it
   button.addEventListener("click", async () => {
-    if (label !== null) return; // still shows that it was copied
-    label = button.textContent;
-    await navigator.clipboard.writeText(value || label);
-    button.textContent = text.copied;
-    setTimeout(() => { button.textContent = label; label = null; }, 900);
+    if (copying.has(button)) return;
+    copying.set(button, button.textContent);
+    let result = text.copied;
+    try {
+      await navigator.clipboard.writeText(button.dataset.copy || copying.get(button));
+    } catch {
+      result = text.copyFailed; // the browser does not allow it
+    }
+    button.textContent = result;
+    setTimeout(() => {
+      button.textContent = copying.get(button);
+      copying.delete(button);
+    }, 900);
   });
   return button;
+}
+
+// update gives parent these children. It changes the present ones where it can, which
+// keeps the focus and the selection. Those with a data-key are told apart by it.
+function update(parent, nodes) {
+  const key = (node) => node.dataset?.key;
+  const wanted = new Set(nodes.map(key));
+  const present = new Map();
+  for (const node of [...parent.childNodes]) {
+    if (key(node) && !wanted.has(key(node))) node.remove(); else if (key(node)) present.set(key(node), node);
+  }
+  let next = parent.firstChild;
+  for (const node of nodes) {
+    const old = key(node) ? present.get(key(node)) : next;
+    if (!old || old.nodeName !== node.nodeName || key(old) !== key(node)) {
+      parent.insertBefore(node, next);
+      continue;
+    }
+    if (old === next) next = next.nextSibling; else parent.insertBefore(old, next);
+    updateNode(old, node);
+  }
+  while (next) {
+    const rest = next;
+    next = next.nextSibling;
+    rest.remove();
+  }
+}
+
+function updateNode(old, node) {
+  if (old.nodeType === Node.TEXT_NODE) {
+    if (old.data !== node.data) old.data = node.data;
+    return;
+  }
+  for (const { name } of [...old.attributes]) if (!node.hasAttribute(name)) old.removeAttribute(name);
+  for (const { name, value } of node.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+  if (copying.has(old)) copying.set(old, node.textContent); else update(old, [...node.childNodes]);
+}
+
+function setText(e, value) {
+  if (copying.has(e)) copying.set(e, value); else if (e.textContent !== value) e.textContent = value;
 }
 
 function commandLine(command) {
@@ -141,6 +193,7 @@ function directText(p) {
 
 function peerRow(p) {
   const row = document.createElement("tr");
+  row.dataset.key = p.key;
   const reachable = p.path !== "none";
   const lossClass = p.loss >= 0.1 ? " bad" : p.loss >= 0.02 ? " warn" : "";
   row.append(
@@ -150,7 +203,7 @@ function peerRow(p) {
     cell(...(p.path === "direct" ? [directText(p), "good"] : connection(p.path, p.via))),
     cell(reachable ? milliseconds(p.rtt_ns) : "–", "number"),
     cell(reachable ? percent(p.loss) : "–", "number" + (reachable ? lossClass : "")),
-    cell(p.path === "direct" ? p.endpoint : "–", "address"),
+    cell(p.path === "direct" ? p.endpoint : "–", "address endpoint"),
     cell(p.version || (reachable ? text.old : "–")),
   );
   row.title = [...(p.public || []), regionName(p.country)].filter(Boolean).join(", ");
@@ -182,7 +235,7 @@ function showOffers(status) {
   ];
   all.sort((a, b) => a.offer.name.localeCompare(b.offer.name) || a.device.localeCompare(b.device));
   $("services").hidden = all.length === 0;
-  $("offers").replaceChildren(...all.map(offerRow));
+  update($("offers"), all.map(offerRow));
 }
 
 function svg(tag, attributes) {
@@ -192,6 +245,7 @@ function svg(tag, attributes) {
 }
 
 const clock = new Intl.DateTimeFormat(text.lang, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const dateTime = new Intl.DateTimeFormat(text.lang, { dateStyle: "medium", timeStyle: "short" });
 const opened = new Set(); // devices whose changes are unfolded
 
 // timeline draws the paths to a device over time and lists the changes below. The scale
@@ -264,19 +318,18 @@ async function refreshHistory() {
 }
 
 function setServer(label, className) {
-  $("server").textContent = label;
+  setText($("server"), label);
   $("server").className = "state " + className;
 }
 
 function setNotice(message, commands = []) {
   $("notice").hidden = !message;
-  $("message").textContent = message;
-  $("commands").replaceChildren(...commands.map(commandLine));
+  setText($("message"), message);
+  update($("commands"), commands.map(commandLine));
 }
 
 let shown = "";
-// changed reports whether there is something new to show. Otherwise the page stays as
-// it is, which keeps the focus and the selection.
+// changed reports whether there is something new to show.
 function changed(content) {
   const current = JSON.stringify(content);
   if (current === shown) return false;
@@ -288,21 +341,23 @@ function show(status) {
   if (!changed(status)) return;
   const member = status.name !== "";
   setServer(status.connected ? text.connected : text.disconnected, status.connected ? "good" : "bad");
-  $("name").textContent = member ? status.name : text.waiting;
+  setText($("name"), member ? status.name : text.waiting);
   $("ip").hidden = !status.ip;
-  $("ip").textContent = status.ip;
+  setText($("ip"), status.ip);
   if (!member) {
     setNotice(text.join, [`sudo vlan member add ${status.suggested_name} ${status.key}`]);
     $("commands").append(element("p", text.joinElse));
   } else {
     const names = status.peers.filter((p) => text.names[p.name_problem]).map((p) => text.names[p.name_problem](p));
-    setNotice([...(status.connected ? [] : [text.offline]), ...names].join("\n"));
+    const offline = status.connected ? [] : [text.offline];
+    if (offline.length && status.remembered) offline.push(text.remembered(dateTime.format(new Date(status.remembered))));
+    setNotice([...offline, ...names].join("\n"));
   }
   $("content").hidden = !member;
-  $("peers").replaceChildren(...status.peers.map(peerRow));
+  update($("peers"), status.peers.map(peerRow));
   $("empty").hidden = status.peers.length > 0;
-  if (member) showOffers(status); else $("services").hidden = true;
-  $("details").replaceChildren(...[
+  if (member) showOffers(status); else $("services").hidden = $("history").hidden = true;
+  update($("details"), [
     [text.network, status.network],
     [text.interface, status.interface || text.noInterface],
     [text.observed, status.observed.map((a) => (a.startsWith("[") || !status.behind_nat ? a : `${a} (${text.nat})`)).join(", ")],
@@ -313,13 +368,13 @@ function show(status) {
   ].flatMap(([name, value]) => [element("dt", name), element("dd", value || "–")]));
 }
 
-function showProblem(message, commands) {
+function showProblem(message, commands, label = text.stopped, className = "bad") {
   if (!changed([message, commands])) return;
-  $("name").textContent = "VLAN";
+  setText($("name"), "VLAN");
   $("ip").hidden = true;
   for (const id of ["content", "services", "history"]) $(id).hidden = true;
   setNotice(message, commands);
-  setServer(text.stopped, "bad");
+  setServer(label, className);
 }
 
 async function refresh() {
@@ -330,10 +385,14 @@ async function refresh() {
       show(status);
     } else {
       const message = text.problems[status.problem];
-      showProblem(status.problem === "unknown" ? `${message}\n${status.error}` : message, problemCommands[status.problem]);
+      const commands = problemCommands[status.problem];
+      // The node may well be running if it only cannot be read.
+      if (status.problem === "unknown") showProblem(`${message}\n${status.error}`, commands, text.unreadable, "warn");
+      else if (status.problem === "no-access") showProblem(message, commands, text.unreadable, "warn");
+      else showProblem(message, commands);
     }
   } catch {
-    showProblem(text.closed);
+    showProblem(text.closed, [], text.exited);
   }
   setTimeout(refresh, 2000);
 }

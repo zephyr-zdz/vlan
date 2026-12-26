@@ -8,18 +8,22 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/webui"
 )
 
 func TestHandler(t *testing.T) {
 	const host = "127.0.0.1:1234"
 	var failure error
-	handler := newHandler(host, "secret", "my-laptop", source{
-		status: func(context.Context) (node.Status, error) { return node.Status{Name: "laptop"}, failure },
-		history: func(context.Context) (node.History, error) {
+	handler := newHandler(host, "secret", "my-laptop", webui.Source{
+		Status: func(context.Context) (node.Status, error) { return node.Status{Name: "laptop"}, failure },
+		History: func(context.Context) (node.History, error) {
 			return node.History{Peers: []node.PeerHistory{{Name: "nas"}}}, failure
 		},
 	})
@@ -63,8 +67,28 @@ func TestHandler(t *testing.T) {
 			t.Errorf("without a node: got %d %s, want %s", w.Code, w.Body, want)
 		}
 	}
+	if w := get(host, "/secret/export"); w.Code != http.StatusNoContent {
+		t.Errorf("an export without a node: got %d", w.Code)
+	}
 	failure = control.ErrTooOld
 	if w := get(host, "/secret/history"); w.Code != http.StatusNotFound {
 		t.Errorf("the history of an older node: got %d", w.Code)
 	}
+}
+
+func TestWaitIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var requests atomic.Int64
+		start := time.Now()
+		go func() {
+			for range 10 { // as slow as a page in the background
+				time.Sleep(time.Minute)
+				requests.Add(1)
+			}
+		}()
+		waitIdle(t.Context(), &requests)
+		if got := time.Since(start) - 10*time.Minute; got < idleExit || got > idleExit+10*time.Second {
+			t.Errorf("ended %v after the last request, want %v", got, idleExit)
+		}
+	})
 }

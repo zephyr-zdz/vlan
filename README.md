@@ -20,6 +20,7 @@ routed. The default route and DNS settings stay as they are.
 | --- | --- |
 | `vlan` | Headless and complete: server, node and command line. Contains no UI code. |
 | `vlan-ui` | Optional graphical front end, for macOS and Windows, where the installers and updates include it; it also builds on Linux. |
+| `VLAN.app` | The same front end in a window of its own, for macOS. You have to [build it](#the-app-for-macos); it is not part of the releases yet. |
 
 ## Build
 
@@ -38,6 +39,20 @@ GOOS=linux GOARCH=amd64 go build -o bin/linux/ ./cmd/vlan
 ```bash
 GOOS=windows GOARCH=amd64 go build -o bin/windows/ ./cmd/...
 ```
+
+### The app for macOS
+
+`VLAN.app` needs Go 1.27.3 or later and is built with [MyGo](https://github.com/egoist/mygo).
+On a Mac:
+
+```bash
+cd desktop
+go tool mygo build -platform darwin/universal -version "$(git describe --tags)"
+```
+
+The app and a disk image are then in `desktop/build/darwin-universal/`. They are signed ad hoc,
+which is good only for the Mac that built them: others refuse to open the app until it is signed
+with a Developer ID and notarized.
 
 ## Set up
 
@@ -435,6 +450,8 @@ There they also run the installer for Windows, and the server as a service of sy
 | Path | Content |
 | --- | --- |
 | `cmd/vlan`, `cmd/vlan-ui` | The two programs |
+| `desktop` | `VLAN.app`, a Go module of its own, so that its dependencies stay out of the programs |
+| `internal/webui` | The page that `vlan-ui` and `VLAN.app` show |
 | `internal/wire` | Identities, encryption and messages |
 | `internal/coord` | Server |
 | `internal/node` | Node: punching, relaying and route selection |

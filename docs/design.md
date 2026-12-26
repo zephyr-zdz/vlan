@@ -190,8 +190,13 @@ belong to anyone; compare it with the device before adding it.
 default browser. The URL contains a random token and the `Host` header is
 checked, so other local users and web pages cannot read the status. The page shows text from
 other devices only as text. It makes links only for `http` and `https`, and requests nothing
-from them by itself. A native
-window and a tray icon need a third-party toolkit and are planned for M4.
+from them by itself.
+
+`VLAN.app` shows the same page in a native window on macOS, with the web view of the system. It
+serves the page on a URL scheme that only its own window can reach, so it needs no port and no
+token. It is built with MyGo, a third-party toolkit that is still in beta. `desktop/` is therefore
+a Go module of its own: neither the toolkit nor its newer versions of `golang.org/x` get into
+`vlan` and `vlan-ui`. A tray icon is planned for M4.
 
 ## 4. Identity and packet format
 
