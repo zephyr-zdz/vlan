@@ -39,7 +39,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Routes to a physical subnet | [Managed routes](https://docs.zerotier.com/route-between-phys-and-virt/) | ❌ | WireGuard accepts only the one address of each device so far. |
 | Default route, exit node | [Opt-in](https://docs.zerotier.com/exitnode/) | ➖ | This is a virtual LAN and not a tunnel for all traffic. |
 | DNS settings | [Opt-in, limited on Linux](https://docs.zerotier.com/dns-management/) | ➖ | DNS stays untouched. |
-| Names for devices | [Not by itself](https://docs.zerotier.com/dns-management/); a separate program | 🧪 | `NAME` and `NAME.vlan`, through the hosts file. No DNS server. |
+| Names for devices | [Not by itself](https://docs.zerotier.com/dns-management/); a separate program | ✅ | `NAME` and `NAME.vlan`, through the hosts file. No DNS server. |
 
 ## Connections
 

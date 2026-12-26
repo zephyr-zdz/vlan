@@ -209,8 +209,10 @@ and `NAME.vlan`. This needs no DNS server and no change to the DNS settings.
   `isatap`. It can still hide a short name that only DNS knows; `no_hosts` avoids that.
 - The service on Linux may write to `/etc/hosts` but not to the rest of `/etc`. It
   therefore changes the file in place. If another program replaces the file, this
-  permission is lost until the service restarts; the log says so. Both were checked on
-  two Ubuntu machines with the same mounts in bubblewrap, not yet with the service.
+  permission is lost until the service restarts; the log says so. The loss was only
+  tried with the same mounts in bubblewrap, not with the service.
+- On one Mac and two Ubuntu machines all names worked in all directions. A short name
+  takes precedence over the same name from DNS, such as that of Tailscale's MagicDNS.
 - A device that has been offline since the node started has no name yet.
 
 A way to support Bonjour without an L2 device is a small mDNS responder in the node,
