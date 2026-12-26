@@ -21,6 +21,7 @@ finish() {
 	fi
 	"$HOME/.local/bin/vlan" service uninstall node || true
 	rm -rf "$HOME/.config/vlan"
+	sudo rm -rf "/etc/systemd/system/user@$(id -u).service.d/vlan-test.conf"
 	sudo /usr/local/bin/vlan service uninstall server || true
 	sudo rm -rf /etc/vlan "$tmp"
 }
@@ -128,5 +129,25 @@ refuse "refused" request 22
 expect "device=home" "$vlan" logs node
 expect "Restarted" "$vlan" service restart node
 expect "Removed" "$vlan" service uninstall node
+
+echo "== The systemd of the user looks for units elsewhere"
+sudo mkdir -p "/etc/systemd/system/user@$(id -u).service.d"
+printf '[Service]\nEnvironment=XDG_CONFIG_HOME=%s/xdg\n' "$tmp" |
+	sudo tee "/etc/systemd/system/user@$(id -u).service.d/vlan-test.conf" >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart "user@$(id -u)"
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
+paths=$(systemctl --user show --property=UnitPath --value)
+case " $paths " in
+*" $HOME/.config/systemd/user "*) fail "it still looks in ~/.config" ;;
+*" $tmp/xdg/systemd/user "*) ;;
+*) fail "it looks in $paths" ;;
+esac
+expect "without a login" ./vlan service install node -user -config lab/node.json
+expect "Restarted" "$vlan" service restart node
+systemctl --user is-enabled vlan || fail "it does not start by itself"
+expect "Removed" "$vlan" service uninstall node
+[ -z "$(find "$tmp/xdg" -name 'vlan*')" ] || fail "a link remains"
 
 echo "== All is well"

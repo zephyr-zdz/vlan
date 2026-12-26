@@ -56,7 +56,7 @@ func TestUserService(t *testing.T) {
 			t.Errorf("the unit lacks %q:\n%s", want, unit)
 		}
 	}
-	if want := []string{"systemctl --user daemon-reload", "systemctl --user enable vlan.service", "systemctl --user restart vlan.service"}; !slices.Equal(f.calls, want) {
+	if want := []string{"systemctl --user daemon-reload", "systemctl --user enable " + definition, "systemctl --user restart vlan.service"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls %q, want %q", f.calls, want)
 	}
 	for _, path := range []string{"/etc/vlan", "/usr/local/bin/vlan", "/etc/systemd"} {

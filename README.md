@@ -103,10 +103,9 @@ To try a node without installing it, run `sudo vlan node` in the directory of
 ### On Linux without root rights
 
 With an account but no `sudo`, for example on a shared server, a node can do without a network
-interface. This needs a version after v0.10.0, and has not been tried on a real Linux machine
-yet. If the machine
-belongs to someone else, check first that you may do this: it makes the machine reachable
-from your other devices.
+interface. This needs a version after v0.10.0. So far it was only tested automatically, with
+both nodes on one machine. If the machine belongs to someone else, check first that you may do
+this: it makes the machine reachable from your other devices.
 
 Get the program, here for a PC, and create the configuration. Let the device in on the
 VPS as usual:

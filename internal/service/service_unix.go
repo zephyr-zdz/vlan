@@ -385,6 +385,11 @@ func (s *system) install(o Options) error {
 	}
 	if s.goos == "linux" {
 		name := unitName(o.Role)
+		if s.home != "" {
+			// The systemd of the user may look elsewhere, if it has another XDG_CONFIG_HOME
+			// than this process. With the path it links the file to where it looks.
+			name = s.definition(o.Role)
+		}
 		return errors.Join(s.systemctl("daemon-reload"), s.systemctl("enable", name), s.restart(o.Role))
 	}
 

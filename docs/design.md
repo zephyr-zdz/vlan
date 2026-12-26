@@ -1,8 +1,8 @@
 # Design
 
 Status: draft. M1 and the code of M2 are implemented. The services of M4
-are implemented too, and so is M6, which has not run on Linux yet. Everything else marked
-M3 or later is a plan. Tested on real machines so far (2026-12-26): macOS 27 (arm64) and
+are implemented too, and so is M6, which was only tested on single machines. Everything
+else marked M3 or later is a plan. Tested on real machines so far (2026-12-26): macOS 27 (arm64) and
 Ubuntu 26.04 (amd64) on one LAN, with a server on a VPS. Ping, full-size packets and TCP
 work in both directions, at about the speed of the Wi-Fi underneath (230 to 300
 Mbit/s). Broadcast and multicast work from Linux to macOS. In the other direction
@@ -396,9 +396,10 @@ are.
 
 It was tried with real programs as an ordinary user on one Mac: a server, two nodes and an SSH
 server that listened on 127.0.0.1 only. SSH reached it through `vlan nc`, and 200 MB arrived at
-371 Mbit/s, in a single run. That says nothing about a real network. **Nothing has run on
-Linux yet**, neither the node nor the service; `scripts/test-systemd.sh` tests both in GitHub
-Actions from the next pull request on.
+371 Mbit/s, in a single run. That says nothing about a real network. On Linux,
+`scripts/test-systemd.sh` installs such a node with the real systemd in GitHub Actions, as an
+ordinary user, and connects to it from another node on the same machine. Two machines and
+a reboot have not been tried.
 
 **Connections to other devices.** The system has no route to the virtual network, so
 programs have to go through the node. `vlan nc HOST PORT` connects its input and output to a
@@ -453,6 +454,9 @@ without `sudo`.
   themselves depends on the system. The installation tries it and says so if it fails; the
   node then still runs during a login. Uninstalling leaves it on, since other services of the
   user may need it.
+- The systemd of the user can have another `XDG_CONFIG_HOME` than the shell, and then does not
+  look into `~/.config`. The installation therefore enables the unit by its path, which makes
+  systemd link it to where it does look.
 - Only the installation needs `-user`. The other commands choose the service of the user if
   there is one, unless root runs them.
 - A system service must not run a program that an ordinary user can replace. This does not
@@ -717,7 +721,7 @@ It is tested but deliberately not connected, for these reasons:
 | M3 | Duplicate sending under loss, relay limits, perhaps several hops | Measured latency and loss between real nodes improve over direct paths alone |
 | M4 | systemd, launchd and Windows service (implemented; installed and running on all three), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
 | M5 | Signed membership, enrolment without a restart, ACLs, peer names (implemented through the hosts file) | A node can be added without touching the others; revoking works already |
-| M6 | Linux without root rights: `userspace`, `vlan nc`, user service (implemented, not tried on Linux yet) | An account without `sudo` on a real server can reach another device with SSH and be reached by it |
+| M6 | Linux without root rights: `userspace`, `vlan nc`, user service (implemented, tested on single machines) | An account without `sudo` on a real server can reach another device with SSH and be reached by it |
 | Later | TCP/443 fallback, NAT-PMP, flow splitting, mobile | |
 
 Dependencies: `golang.zx2c4.com/wireguard` and what it needs (`wintun`,
