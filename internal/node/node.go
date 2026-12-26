@@ -102,6 +102,11 @@ const (
 	// and saves this much.
 	relayGain = 50 * time.Millisecond
 
+	// An address in the local network is used unless another one takes less than half the
+	// time, and this much less. Through a public address of the own router, packets would
+	// depend on its NAT without need. Wi-Fi varies more than the two paths differ.
+	localGain = 10 * time.Millisecond
+
 	// relayPenalty is added to the round-trip time of relayed paths, because
 	// they cost another machine's bandwidth.
 	relayPenalty = 10 * time.Millisecond
@@ -634,7 +639,7 @@ func (n *Node) Status() Status {
 	}
 	for _, p := range n.peers {
 		peer := n.peerStatus(p)
-		peer.Local = sameNetwork(peer.Endpoint.Addr(), local)
+		peer.Local = p.isLocal(peer.Endpoint, local)
 		s.Peers = append(s.Peers, peer)
 	}
 	slices.SortFunc(s.Peers, func(a, b PeerStatus) int { return cmp.Compare(a.Name, b.Name) })
@@ -1014,7 +1019,7 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		p.services, p.os = pong.Services, harmless(pong.OS)
 		p.version, p.country = harmless(pong.Version), harmless(pong.Country)
 		p.handleOffers(pong)
-		p.confirm(sent, now)
+		n.confirm(p, sent, now)
 		n.choose(p, now)
 	case wire.TypeRelay:
 		if from.addr.IsValid() {
@@ -1067,7 +1072,7 @@ func (p *peer) addReflexive(src netip.AddrPort) {
 
 // confirm records an answered probe. The path is the route that was probed, not
 // the one the answer came from.
-func (p *peer) confirm(sent probe, now time.Time) {
+func (n *Node) confirm(p *peer, sent probe, now time.Time) {
 	if sent.route.kind() == PathRelay {
 		p.relays[sent.route.via].resume(now)
 		p.relays[sent.route.via].answered(sent, now)
@@ -1081,12 +1086,24 @@ func (p *peer) confirm(sent probe, now time.Time) {
 	case !alive:
 		p.directAddr = sent.route.addr
 		p.direct = path{rtt: rtt, loss: p.direct.recentLoss(now), lastLost: p.direct.lastLost, since: now, resumed: now, lastPong: now, lastPing: now, steady: now}
-	case p.direct.down(now) || rtt < p.direct.rtt*4/5:
-		// Switch only for a clear gain, so that similar addresses do not flap. They
-		// often share a link, so the loss stays until measured otherwise.
+	case p.direct.down(now) || n.better(p, sent.route.addr, rtt):
+		// The addresses often share a link, so the loss stays until measured otherwise.
 		p.directAddr = sent.route.addr
 		p.direct = path{rtt: rtt, loss: p.direct.loss, lastLost: p.direct.lastLost, since: p.direct.since, resumed: p.direct.resumed, lastPong: now, lastPing: now, steady: now}
 	}
+}
+
+// better reports whether another address of a peer that answered after rtt should replace
+// the one in use.
+func (n *Node) better(p *peer, addr netip.AddrPort, rtt time.Duration) bool {
+	local := n.cfg.LocalEndpoints(n.self.Network)
+	switch was, is := p.isLocal(p.directAddr, local), p.isLocal(addr, local); {
+	case is && !was:
+		return rtt <= 2*p.direct.rtt+localGain
+	case was && !is:
+		return p.direct.rtt > 2*rtt+localGain
+	}
+	return rtt < p.direct.rtt*4/5 // a clear gain, so that similar addresses do not flap
 }
 
 // choose selects the active route to a peer. The direct path wins unless it is

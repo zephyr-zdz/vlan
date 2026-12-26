@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
 func TestSameNetwork(t *testing.T) {
@@ -38,6 +41,39 @@ func TestHarmless(t *testing.T) {
 	} {
 		if got := harmless(text); got != want {
 			t.Errorf("%q: got %q", text, got)
+		}
+	}
+}
+
+// An address in the local network is used unless it is much slower.
+func TestPreferLocalAddress(t *testing.T) {
+	public, lan, lan6 := netip.MustParseAddrPort("203.0.113.1:5"), netip.MustParseAddrPort("192.168.1.9:5"), netip.MustParseAddrPort("[2001:db8:1:2::9]:5")
+	router := netip.MustParseAddrPort("192.168.1.1:5") // not announced by the peer
+	n := &Node{cfg: Config{LocalEndpoints: func(netip.Prefix) []netip.AddrPort {
+		return []netip.AddrPort{netip.MustParseAddrPort("192.168.1.2:5"), netip.MustParseAddrPort("[2001:db8:1:2::3]:5")}
+	}}}
+	now := time.Now()
+	const ms = time.Millisecond
+	for _, test := range []struct {
+		used, other     netip.AddrPort
+		usedRTT, answer time.Duration
+		want            netip.AddrPort
+	}{
+		{public, lan, 5 * ms, 15 * ms, lan},
+		{public, lan6, 5 * ms, 5 * ms, lan6},
+		{public, lan, 5 * ms, 50 * ms, public}, // probably through another tunnel
+		{lan, public, 15 * ms, 5 * ms, lan},
+		{lan, public, 50 * ms, 5 * ms, public},
+		{lan, lan6, 5 * ms, 4500 * time.Microsecond, lan},
+		{lan, lan6, 5 * ms, 3 * ms, lan6},
+		{router, lan, 5 * ms, 6 * ms, lan},
+		{public, router, 5 * ms, 5 * ms, public},
+	} {
+		p := &peer{info: wire.Peer{Endpoints: []netip.AddrPort{public, lan}}, told: []netip.AddrPort{lan6}, directAddr: test.used}
+		p.direct = path{rtt: test.usedRTT, lastPong: now, since: now}
+		n.confirm(p, probe{route: route{addr: test.other}, sent: now.Add(-test.answer)}, now)
+		if p.directAddr != test.want {
+			t.Errorf("%v with %v, then %v after %v: got %v, want %v", test.used, test.usedRTT, test.other, test.answer, p.directAddr, test.want)
 		}
 	}
 }

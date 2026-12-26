@@ -83,6 +83,13 @@ func publicAddrs(endpoints []netip.AddrPort) []netip.Addr {
 	return public
 }
 
+// isLocal reports whether the peer has this address in a local network of this node. The
+// address has to come from the peer: through the public address of its router, a packet can
+// seem to come from the router's address in the local network.
+func (p *peer) isLocal(addr netip.AddrPort, local []netip.AddrPort) bool {
+	return sameNetwork(addr.Addr(), local) && (slices.Contains(p.info.Endpoints, addr) || slices.Contains(p.told, addr))
+}
+
 // sameNetwork reports whether an address belongs to a local network of this node, which
 // has the given endpoints. Devices in one IPv6 network share the first 64 bits.
 func sameNetwork(a netip.Addr, local []netip.AddrPort) bool {
