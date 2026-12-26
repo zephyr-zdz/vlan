@@ -182,6 +182,92 @@ func TestLossIsNoticedSoon(t *testing.T) {
 	}
 }
 
+// drop loses a share of the packets that go directly from n0 to n1.
+func (n *trio) drop(percent int, seed uint64) {
+	random := rand.New(rand.NewPCG(seed, 1)) // called with the network locked
+	n.network.SetDrop(func(from, to netip.AddrPort) bool {
+		return between(from, to) && to.Addr() == hostB && random.IntN(100) < percent
+	})
+}
+
+func TestReturnsSoonAfterLoss(t *testing.T) {
+	var times []time.Duration
+	for seed := range uint64(30) {
+		synctest.Test(t, func(t *testing.T) {
+			n := newTrio(t)
+			n.drop(30, seed)
+			time.Sleep(90 * time.Second)
+			n.want(node.PathRelay)
+			n.network.SetDrop(nil)
+			began := time.Now()
+			for path(t, n.nodes[0], "n1").Path != node.PathDirect {
+				if time.Since(began) > 5*time.Minute {
+					t.Fatalf("seed %d: still relayed", seed)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			times = append(times, time.Since(began))
+		})
+	}
+	slices.Sort(times)
+	t.Logf("returned after %v in the middle, %v at most", times[len(times)/2], times[len(times)-1])
+	if times[len(times)-1] > 45*time.Second {
+		t.Error("too slow")
+	}
+}
+
+// Moderate loss must not make the path change all the time.
+func TestModerateLossSeldomSwitches(t *testing.T) {
+	for _, percent := range []int{3, 5, 8, 12} {
+		count := 0
+		for seed := range uint64(6) {
+			synctest.Test(t, func(t *testing.T) {
+				n := newTrio(t)
+				n.drop(percent, seed)
+				time.Sleep(time.Minute)
+				count += n.switches(20 * time.Minute)
+			})
+		}
+		t.Logf("%d%% loss: switched %d times in 2 hours", percent, count)
+		if count > 36 {
+			t.Errorf("%d%% loss: switched %d times in 2 hours", percent, count)
+		}
+	}
+}
+
+// A lossy direct path is still better than an even worse relay.
+func TestLeavesWorseRelay(t *testing.T) {
+	for seed := range uint64(10) {
+		synctest.Test(t, func(t *testing.T) {
+			n := newTrio(t)
+			n.drop(30, seed)
+			time.Sleep(time.Minute)
+			n.want(node.PathRelay)
+			n.drop(4, seed)
+			time.Sleep(10 * time.Minute)
+			random := rand.New(rand.NewPCG(seed, 2))
+			n.network.SetDrop(func(from, to netip.AddrPort) bool {
+				share := 15
+				if between(from, to) {
+					share = 4
+				}
+				return (from.Addr() == hostA || to.Addr() == hostA) && random.IntN(100) < share
+			})
+			time.Sleep(time.Minute)
+			direct := 0
+			for range 100 {
+				time.Sleep(time.Second)
+				if path(t, n.nodes[0], "n1").Path == node.PathDirect {
+					direct++
+				}
+			}
+			if direct < 90 {
+				t.Errorf("seed %d: direct for %d%% of the time", seed, direct)
+			}
+		})
+	}
+}
+
 // When everything stalls, for example the Wi-Fi, a relay does not help.
 func TestStallDoesNotSwitch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

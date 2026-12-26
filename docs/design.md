@@ -33,9 +33,13 @@ once with commit 38286d7, and once with the faster switching of sections 7 and 8
 
 The relay added about 10 ms. In simulations the faster version needs 0.9 to 1.9 s
 after a direct path in use is blocked. After 30% loss begins, it typically needs 6 s;
-90% of 1200 runs took at most 14 s, and the slowest took 36 s. The return after loss probably takes longer now because the
-loss is measured higher at first, and then falls slowly at one ping every 2 s.
-Nothing was lost while waiting for it.
+90% of 1200 runs took at most 14 s, and the slowest took 36 s. Nothing was lost while
+waiting for the return to the direct path.
+
+The return after loss has been made faster since then, which is only simulated so far:
+in 100 runs with 30% loss it took 26 s after the loss ended, and at most 30 s, instead
+of about 2 minutes. With a steady loss of 5% or 8% the path also changes less often: 3
+times and less than once in 20 minutes, instead of 11 and 10 times.
 
 Removing a member was tried once, with a node on the VPS that had direct paths to both
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
@@ -268,7 +272,11 @@ Implemented in M1:
 - A node leaves a working direct path for a relay only if that at least halves the
   cost and saves more than 50 ms. In practice this means roughly 7% loss or more,
   or a large detour in the direct route. It returns once the relay's cost is no
-  longer at least 25% lower.
+  longer at least 25% lower. If it left because of loss, the average loss over a longer
+  time counts for this, and without that discount.
+- That average falls slowly, so there is a shortcut for a direct path that is good
+  again: after 10 s without loss it is pinged every 200 ms, and 100 answers in a row
+  clear its loss. The 10 s double, up to 5 minutes, if it soon has to be left again.
 - After a lost or overdue ping, the path in use is pinged every 200 ms for 10 s, at most once a
   minute, to measure the loss soon. Loss counts against the direct path only if it
   goes on while the relay works, since an idle relay did not take part in earlier

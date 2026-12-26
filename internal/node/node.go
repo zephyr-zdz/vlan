@@ -56,6 +56,18 @@ const (
 	examineFor   = 10 * time.Second
 	examineEvery = time.Minute // start to start
 
+	// While a relay replaces a lossy direct path, that is examined closely once it has
+	// lost nothing for a while. Only enough answers in a row make it count as good again.
+	// If it then has to be left soon, the next time takes twice as long.
+	recoverAfter    = 10 * time.Second
+	maxRecoverAfter = 5 * time.Minute
+	recoverPings    = 100
+	recoverLoss     = 0.01 // below this, regular probes are enough
+	// Until then its average loss over a longer time counts, starting with the loss
+	// that made it be left. The usual estimate varies so much that with a few percent
+	// of loss, the path would change all the time.
+	longSmoothing = 0.005
+
 	// After a direct path went down, it has to last this long before it replaces a
 	// working relay. The time doubles with each failure that soon follows another.
 	minHold    = 5 * time.Second
@@ -176,6 +188,8 @@ type path struct {
 	waiting  time.Time // when the first probe after the last answer was sent, or zero
 	steady   time.Time // when it last started to answer without a break
 	lastLost time.Time // when the latest probe that was lost was sent
+	inRow    int       // answers since then
+	longLoss float64   // like loss, but varies less
 	lastPong time.Time
 	lastPing time.Time
 }
@@ -208,9 +222,12 @@ func (p *path) answered(sent probe, now time.Time) {
 		p.rtt = (7*p.rtt + rtt) / 8
 		if !sent.lost {
 			p.loss -= p.loss * lossSmoothing
+			p.longLoss -= p.longLoss * longSmoothing
+			p.inRow++
 		}
 	} else {
 		p.rtt, p.loss, p.since = rtt, p.recentLoss(now), now
+		p.longLoss = p.loss
 	}
 	p.lastPong, p.waiting = now, time.Time{}
 }
@@ -229,6 +246,8 @@ func (p *path) recentLoss(now time.Time) float64 {
 func (p *path) lost(sent, now time.Time) {
 	if p.alive(now) && !sent.Before(p.since) {
 		p.loss += (1 - p.loss) * lossSmoothing
+		p.longLoss += (1 - p.longLoss) * longSmoothing
+		p.inRow = 0
 		if sent.After(p.lastLost) {
 			p.lastLost = sent
 		}
@@ -262,6 +281,8 @@ type peer struct {
 	examineStart   time.Time
 	hold           time.Duration // see minHold
 	lastDirectFail time.Time
+	recoverWait    time.Duration // see recoverAfter
+	recoveredAt    time.Time
 }
 
 // path returns the path of a route in use, or nil.
@@ -859,6 +880,8 @@ func (n *Node) choose(p *peer, now time.Time) {
 	if relay != (wire.Key{}) && direct != never && !p.direct.lastLost.After(p.relays[relay].steady) {
 		present = p.direct.rtt
 	}
+	// After loss, the direct path has to be better than the relay without any discount.
+	lasting := p.direct.rtt*3/4 + time.Duration(p.direct.longLoss*float64(lossPenalty))
 	next := route{}
 	switch {
 	case direct == never && relayed == never:
@@ -868,7 +891,7 @@ func (n *Node) choose(p *peer, now time.Time) {
 	case direct == never:
 		next.via = relay
 	case relayed < present/2 && present-relayed > relayGain,
-		p.active.kind() == PathRelay && relayed < direct*3/4, // do not flap
+		p.active.kind() == PathRelay && relayed < max(direct*3/4, lasting), // do not flap
 		p.active.kind() == PathRelay && relayed != never && now.Sub(p.direct.since) < p.hold:
 		next.via = relay
 	default:
@@ -885,6 +908,13 @@ func (n *Node) choose(p *peer, now time.Time) {
 	}
 	if next == p.active {
 		return
+	}
+	if !failing && p.active.kind() == PathDirect && next.kind() == PathRelay {
+		p.direct.longLoss = p.direct.loss
+		p.recoverWait = min(2*p.recoverWait, maxRecoverAfter)
+		if p.recoverWait == 0 || now.Sub(p.recoveredAt) > forgetHold {
+			p.recoverWait = recoverAfter
+		}
 	}
 	// Moving between addresses of a direct path is common and changes little.
 	level := slog.LevelInfo
@@ -924,7 +954,7 @@ func (n *Node) tick(now time.Time) time.Duration {
 	for _, p := range n.peers {
 		n.maintain(p, now)
 		n.choose(p, now)
-		if used := p.path(p.active); used != nil && (!used.waiting.IsZero() || p.examined(now)) {
+		if used := p.path(p.active); used != nil && (!used.waiting.IsZero() || p.examined(now) || p.recovering(now)) {
 			next = fastTick
 		}
 	}
@@ -939,6 +969,13 @@ func (n *Node) registerSoon(wait time.Duration) {
 	if at := time.Now().Add(wait); n.registerAt.IsZero() || at.Before(n.registerAt) {
 		n.registerAt = at
 	}
+}
+
+// recovering reports whether a direct path that was left because of its loss seems to
+// have become good again.
+func (p *peer) recovering(now time.Time) bool {
+	return p.active.kind() == PathRelay && p.direct.alive(now) && p.direct.longLoss > recoverLoss &&
+		now.Sub(p.direct.lastLost) >= max(p.recoverWait, recoverAfter)
 }
 
 func (n *Node) register(now time.Time) {
@@ -988,9 +1025,16 @@ func (n *Node) maintain(p *peer, now time.Time) {
 	if suspect || p.examined(now) {
 		pingWait = urgentPing
 	}
+	if p.recovering(now) && p.direct.inRow >= recoverPings {
+		p.direct.loss, p.direct.longLoss, p.recoveredAt = 0, 0, now
+	}
 	// Paths in use are kept up even if the server is gone.
 	directAlive := p.direct.alive(now)
-	if directAlive && now.Sub(p.direct.lastPing) >= pingWait {
+	directWait := pingWait
+	if p.recovering(now) {
+		directWait = urgentPing
+	}
+	if directAlive && now.Sub(p.direct.lastPing) >= directWait {
 		n.ping(p, route{addr: p.directAddr}, now)
 	}
 	if p.active.kind() == PathRelay {
