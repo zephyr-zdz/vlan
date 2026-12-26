@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -355,6 +356,9 @@ func TestServices(t *testing.T) {
 		time.Sleep(20 * time.Second)
 		check(0, 22, 445)
 		check(1)
+		if a, b := nodes[0].Status().Peers[0].OS, nodes[1].Status().Peers[0].OS; a != runtime.GOOS || b != "" {
+			t.Errorf("operating systems %q and %q", a, b)
+		}
 		ports.Store(&[]uint16{445})
 		time.Sleep(20 * time.Second)
 		check(0, 445)

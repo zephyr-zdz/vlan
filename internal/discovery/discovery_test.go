@@ -193,6 +193,28 @@ func TestShow(t *testing.T) {
 	})
 }
 
+func TestDeviceInfo(t *testing.T) {
+	for _, c := range []struct {
+		os    string
+		ports []uint16
+		want  int // records
+		info  bool
+	}{
+		{"windows", []uint16{22, 445, 5900}, 4, true},
+		{"linux", []uint16{445}, 2, true},
+		{"linux", []uint16{22}, 1, false},
+		{"darwin", []uint16{445}, 1, false},
+		{"", []uint16{445}, 1, false}, // version 0.5.0
+	} {
+		got := wanted(node.Status{Network: netip.MustParsePrefix("10.77.0.0/24"), Peers: []node.PeerStatus{
+			{Name: "PC", IP: netip.MustParseAddr("10.77.0.5"), Path: node.PathDirect, Services: c.ports, OS: c.os},
+		}})
+		if len(got) != c.want || got[record{"PC", netip.MustParseAddr("10.77.0.5"), true, deviceInfo}] != c.info {
+			t.Errorf("%s %v: %v", c.os, c.ports, got)
+		}
+	}
+}
+
 func TestHost(t *testing.T) {
 	if got := (record{name: strings.Repeat("a", 63)}).host(); len(got) != 63+len(".local") {
 		t.Errorf("%s has %d characters", got, len(got))

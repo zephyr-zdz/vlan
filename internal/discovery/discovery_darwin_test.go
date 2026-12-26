@@ -38,8 +38,12 @@ func TestTaken(t *testing.T) {
 }
 
 func TestRegisterArgs(t *testing.T) {
-	got := strings.Join(registerArgs(record{"PC", netip.MustParseAddr("10.77.0.5"), Services[1]}), " ")
-	if want := "-lo -P PC _smb._tcp local 445 pc-vlan.local 10.77.0.5"; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for service, want := range map[Service]string{
+		Services[1]: "-lo -P PC _smb._tcp local 445 pc-vlan.local 10.77.0.5",
+		deviceInfo:  "-lo -P PC _device-info._tcp local 9 pc-vlan.local 10.77.0.5 model=Windows",
+	} {
+		if got := strings.Join(registerArgs(record{"PC", netip.MustParseAddr("10.77.0.5"), true, service}), " "); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
 }

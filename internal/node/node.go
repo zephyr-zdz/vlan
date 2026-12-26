@@ -14,6 +14,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -171,6 +172,7 @@ type PeerStatus struct {
 	RTT      time.Duration  `json:"rtt_ns"`
 	Loss     float64        `json:"loss"`               // 0 to 1, measured over the round trip
 	Services []uint16       `json:"services,omitempty"` // ports, as told by the peer
+	OS       string         `json:"os,omitempty"`       // as told by a peer with services
 }
 
 // route is a way to reach a peer: an address or a relay. The zero route means
@@ -302,6 +304,7 @@ type peer struct {
 	channel    *wire.Channel
 	reflexive  []netip.AddrPort
 	services   []uint16
+	os         string
 	probes     map[uint64]probe
 	directAddr netip.AddrPort
 	direct     path
@@ -536,7 +539,7 @@ func (n *Node) Status() Status {
 }
 
 func (n *Node) peerStatus(p *peer) PeerStatus {
-	s := PeerStatus{Name: p.info.Name, Key: p.info.Key, IP: p.info.IP, Path: p.active.kind(), Services: p.services}
+	s := PeerStatus{Name: p.info.Name, Key: p.info.Key, IP: p.info.IP, Path: p.active.kind(), Services: p.services, OS: p.os}
 	switch s.Path {
 	case PathDirect:
 		s.Endpoint, s.RTT, s.Loss = p.directAddr, p.direct.rtt, p.direct.loss
@@ -830,7 +833,9 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		}
 		pong := wire.Pong{Tx: ping.Tx}
 		if n.cfg.Services != nil {
-			pong.Services = n.cfg.Services()
+			if pong.Services = n.cfg.Services(); len(pong.Services) > 0 {
+				pong.OS = runtime.GOOS
+			}
 		}
 		n.sendPeer(p, from, wire.TypePong, pong)
 		if from.addr.IsValid() && !p.direct.alive(now) {
@@ -847,7 +852,7 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 			return
 		}
 		delete(p.probes, pong.Tx)
-		p.services = pong.Services
+		p.services, p.os = pong.Services, pong.OS
 		p.confirm(sent, now)
 		n.choose(p, now)
 	case wire.TypeRelay:

@@ -41,6 +41,10 @@ var Services = []Service{
 	{5900, "screen", "_rfb._tcp"},
 }
 
+// deviceInfo is not a real service. Finder reads it to tell a PC from a Mac, which is
+// what it takes every device for otherwise.
+var deviceInfo = Service{9, "", "_device-info._tcp"}
+
 // Known returns the services with these ports.
 func Known(ports []uint16) []Service {
 	return slices.DeleteFunc(slices.Clone(Services), func(s Service) bool {
@@ -90,6 +94,7 @@ func (l *Local) run(ctx context.Context, ip func() netip.Addr, scan func(netip.A
 type record struct {
 	name string
 	ip   netip.Addr
+	pc   bool // there is a deviceInfo as well
 	Service
 }
 
@@ -109,7 +114,12 @@ func wanted(s node.Status) map[record]bool {
 			continue
 		}
 		for _, service := range Known(p.Services) {
-			records[record{p.Name, p.IP, service}] = true
+			inFinder := service.Type != "_ssh._tcp"
+			pc := inFinder && p.OS != "" && p.OS != "darwin"
+			records[record{p.Name, p.IP, pc, service}] = true
+			if pc {
+				records[record{p.Name, p.IP, pc, deviceInfo}] = true
+			}
 		}
 	}
 	return records

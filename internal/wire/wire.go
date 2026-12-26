@@ -118,6 +118,8 @@ type Pong struct {
 	Tx uint64 `json:"tx"`
 	// Services are the ports of the services that others may find on this device.
 	Services []uint16 `json:"services,omitempty"`
+	// OS is the operating system, as Go calls it. It is only told with Services.
+	OS string `json:"os,omitempty"`
 }
 
 // Key is an X25519 public key.
