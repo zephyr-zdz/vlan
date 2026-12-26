@@ -65,6 +65,12 @@ The installer updated both machines from the public release and kept their keys.
 set up a new one, an Ubuntu machine in another network. That got direct paths to the
 other two within a second of being let in, and 360 pings lost nothing.
 
+Discovery ran with version 0.5.0 on all four machines. The two Ubuntu machines were seen
+with SSH, the Windows machine with file sharing, and the Mac with all three services.
+Finder on the Mac showed the Windows machine, and its port answered under the registered
+name. Whether logging in to the share works has not been recorded. Finder called the
+machine a Mac; section 5 has the remedy, which so far was only tried with test entries.
+
 ## 1. Goal
 
 A self-hosted virtual LAN for a small set of personally owned machines, inspired
@@ -251,8 +257,11 @@ device, as long as it can reach the device.
   IP, without listening, because `netstat` gave an empty list on macOS 27 when some
   programs started it. Neither way connects to the service, which would leave
   traces in its log. A firewall that blocks the service is not noticed.
-- On macOS 27, Finder showed a share registered like this and dropped it when the
-  registration ended.
+- Finder takes a device without a `_device-info` record for a Mac. Nodes with services
+  therefore also tell their operating system, and the Mac registers `model=Windows` for
+  those that are not Macs, so that Finder shows a PC. There is no model for Linux. On
+  macOS 27 Finder read the record only when the device appeared, so it is registered one
+  second before the services. A record with port 0 had no effect.
 - Not done: Avahi on Linux and WS-Discovery on Windows for showing services there, and
   passing on what devices announce themselves, such as printers and AirPlay.
 

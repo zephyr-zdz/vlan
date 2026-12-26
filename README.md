@@ -6,7 +6,7 @@ goes directly between them, or through another of your machines if the direct pa
 is missing, lossy or much slower.
 
 > **Status: early.** It works between macOS and Linux, on one LAN, from a
-> mobile hotspot through NAT, and through a relay. Windows has run on one machine. See
+> mobile hotspot through NAT, and through a relay. Windows has run on one machine, whose shares appear in Finder. See
 > [docs/design.md](docs/design.md), and
 > [docs/zerotier-comparison.md](docs/zerotier-comparison.md) for what is missing
 > compared with ZeroTier.
