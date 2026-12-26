@@ -83,7 +83,8 @@ expect "It is running." sudo vlan service restart server
 echo "== A unit from an older version"
 sudo sed -i '/^Type=notify$/d; /^TimeoutStartSec=/d' /etc/systemd/system/vlan-server.service
 sudo systemctl daemon-reload
-[ "$(property Type)" = simple ] || fail "the type is $(property Type)"
+# Without a type in the unit it is simple, or exec with a newer systemd.
+[ "$(property Type)" != notify ] || fail "the type is still notify"
 expect "It is running." sudo vlan service restart server
 
 echo "== All is well"

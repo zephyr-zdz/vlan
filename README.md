@@ -426,6 +426,9 @@ go test -race ./...
 The tests simulate different NAT types, packet loss, slow routes and outages. The one for
 the Worker needs a recent Node.js (tried with version 26) and is skipped without it.
 
+GitHub Actions runs them on Linux and Windows for each pull request and each push to `main`.
+There they also run the installer for Windows, and the server as a service of systemd.
+
 ## Layout
 
 | Path | Content |

@@ -169,7 +169,8 @@ user without privileges.
 The unit of the server has `Type=notify`: the server tells systemd that it is ready once it
 has its port. After a restart, `vlan` waits for that and reports an error if the server ends
 or keeps restarting. A unit from an older version cannot tell, so `vlan` then watches for a
-moment whether the process stays. This was only tested with a simulated systemd.
+moment whether the process stays. `scripts/test-systemd.sh` tests this with the real systemd in
+GitHub Actions.
 
 `vlan update` writes down which services still have to be restarted (`update.json`, beside the
 configuration) before it replaces the program, and keeps the old program as `vlan-previous`

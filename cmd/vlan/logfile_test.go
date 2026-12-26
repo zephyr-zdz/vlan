@@ -16,7 +16,7 @@ func TestLogFileRotates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer log.file.Close()
+	defer func() { log.file.Close() }() // the one after the rotation
 	for _, line := range []string{"one\n", "two\n", "three\n"} {
 		if _, err := log.Write([]byte(line)); err != nil {
 			t.Fatal(err)

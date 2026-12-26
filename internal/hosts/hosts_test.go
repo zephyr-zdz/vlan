@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -231,12 +232,18 @@ func TestOthersChangeTheFile(t *testing.T) {
 			{content + line, nil, content + theirs}, // when the node stops
 		} {
 			t.Run(name, func(t *testing.T) {
+				// Windows does not let others replace a file that is open. They get an
+				// error, so nothing of theirs is lost.
+				refused := name == "replace" && runtime.GOOS == "windows"
+				if refused {
+					test.after = strings.Replace(test.after, theirs, "", 1)
+				}
 				f := file(t, test.before)
 				changed := false
 				f.beforeWrite = func() {
 					if !changed {
 						changed = true
-						if err := change(f.Path); err != nil {
+						if err := change(f.Path); (err != nil) != refused {
 							t.Fatal(err)
 						}
 					}
