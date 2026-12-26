@@ -40,7 +40,7 @@ class Vlan < Formula
   desc "Self-hosted virtual LAN with direct connections between devices"
   homepage "https://github.com/zephyr-zdz/vlan-releases"
   version "$version"
-  license :cannot_represent
+  license "MIT"
 
   on_macos do
     on_arm do

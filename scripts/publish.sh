@@ -172,7 +172,8 @@ collect_licenses() {
 	license=$goroot/LICENSE
 	[ -e "$license" ] || license=$goroot/../LICENSE # in Homebrew
 	{
-		echo "The programs contain the following software of others."
+		add_license "vlan" LICENSE
+		printf '\nThe programs contain the following software of others.\n'
 		add_license "Go standard library" "$license"
 		for platform in $platforms; do
 			GOOS=${platform%-*} GOARCH=${platform#*-} CGO_ENABLED=0 go list -deps \

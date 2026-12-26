@@ -144,9 +144,10 @@ ordinary user can change. `brew upgrade` therefore only updates the commands, an
 
 ### Publish a version
 
-The programs are in a public repository of their own, since downloads from this private
-one need a login. To publish a version, commit it and give the commit a tag, which
-becomes the version of the programs. Then build the files and create a release from them:
+The programs are in a repository of their own, `zephyr-zdz/vlan-releases`, from which the
+installers and updates load them. To publish a version, commit it and give the commit a
+tag, which becomes the version of the programs. Then build the files and create a release
+from them:
 
 ```bash
 git tag VERSION
@@ -344,3 +345,8 @@ the Worker needs a recent Node.js (tried with version 26) and is skipped without
 | `internal/service` | Installation as a service of systemd, launchd or Windows |
 | `internal/flow` | Splitting traffic over several paths; not in use yet |
 | `internal/simnet` | Simulated network for the tests |
+
+## License
+
+[MIT](LICENSE). The published programs contain software of others, whose licences are in
+`LICENSES.txt` of each release.
