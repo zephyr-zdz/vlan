@@ -11,6 +11,10 @@
 # The commit needs a tag such as v0.7.0, which becomes the version of the programs. With
 # --allow-dirty neither that nor a clean tree is needed, which is good only for tests.
 #
+# The list of the files is signed with release.key in the root of the repository, or with
+# the file in RELEASE_KEY. Without a key, --allow-dirty leaves the signature out; "vlan
+# update" refuses such files.
+#
 # With SERVER-KEY@ADDRESS new devices join that server without an argument to the
 # installer. Everybody who can download the installer can read it there.
 
@@ -37,7 +41,8 @@ main() {
 
 	root=$(cd "$(dirname "$0")/.." && pwd -P)
 	dist=$root/dist
-	files='SHA256SUMS LICENSES.txt install.sh install.ps1'
+	key=${RELEASE_KEY:-$root/release.key}
+	files='SHA256SUMS SHA256SUMS.sig LICENSES.txt install.sh install.ps1'
 	for platform in $platforms; do
 		files="$files $(program vlan "$platform")"
 	done
@@ -61,6 +66,10 @@ main() {
 		esac
 	fi
 
+	if [ ! -e "$key" ] && [ -z "$allow_dirty" ]; then
+		die "there is no key to sign with at $key; see docs/design.md"
+	fi
+
 	new=
 	old=
 	trap cleanup EXIT
@@ -74,10 +83,15 @@ main() {
 	build vlan-ui $ui_platforms
 	collect_licenses
 	fill_in
-	(cd "$new" && sha256 vlan-*) >"$new/SHA256SUMS"
+	(cd "$new" && sha256 LICENSES.txt install.sh install.ps1 vlan-*) >"$new/SHA256SUMS"
 	rm "$new/.gitignore"
-	# shellcheck disable=SC2086 # the list has to be split
-	(cd "$new" && chmod 644 $files)
+	if [ -e "$key" ]; then
+		go run ./scripts/sign sign "$key" "$new"
+		go run ./scripts/sign verify "$new"
+	else
+		echo "Warning: there is no key at $key, so \"vlan update\" will refuse these files." >&2
+	fi
+	(cd "$new" && chmod 644 ./*)
 	chmod 755 "$new"
 	swap
 	report

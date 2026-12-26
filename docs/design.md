@@ -178,6 +178,25 @@ GitHub Actions.
 the program, where everyone may read it) before it replaces the program, and keeps the old
 program as `vlan-previous` until all of them run. If it is interrupted, the next run finishes the rest.
 
+**Signatures.** The list of the published files (`SHA256SUMS`, with the installers and
+licences) is signed, and `vlan update` checks that (`SHA256SUMS.sig`) before it uses the list
+for anything. There is no option to skip this.
+
+- The signature is ML-DSA-87 (FIPS 204) from the standard library of Go. Its keys stay in the
+  installed programs for years, so it should also resist a quantum computer. The context
+  string `vlan release` keeps signatures for other purposes from being accepted.
+- `internal/release/keys.txt` has the public keys and is part of the programs. One signature
+  by any of them is enough, so there can be a second key that is kept offline. Keep a copy of
+  a private key too: without any, every device has to be updated by hand once.
+- To replace a key that was lost or stolen, publish a version without it, signed with another
+  one that the devices trust. Until a device has that version, it still trusts a stolen key.
+- `vlan update` never goes back to an older commit, and the date is part of the signed
+  program. So an old version that was published again with its signature is refused.
+- This does not help a first installation, whose installer comes from the same place as the
+  programs, nor against someone who controls the computer that builds and signs. Someone who
+  controls the account can also keep new versions back.
+- Versions before 0.9.0 do not check signatures, the update from them to 0.9.0 included.
+
 `vlan member` edits the configuration of the server and restarts it. It holds a lock on
 `server.json.lock` from reading to writing, so that commands at the same time do not lose
 each other's changes. The restart interrupts

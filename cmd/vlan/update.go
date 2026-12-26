@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"debug/buildinfo"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zephyr-zdz/vlan/internal/release"
 	"github.com/zephyr-zdz/vlan/internal/service"
 )
 
@@ -34,9 +33,10 @@ const (
 // updater replaces the installed program. Tests replace its parts.
 type updater struct {
 	url       string
-	platform  string // as in the names of the published files
-	program   string // the installed one
-	ui        string // where the graphical front end belongs, if this machine should have it
+	keys      release.Keys // that may sign a version
+	platform  string       // as in the names of the published files
+	program   string       // the installed one
+	ui        string       // where the graphical front end belongs, if this machine should have it
 	roles     []service.Role
 	builtAt   func(program string) time.Time
 	versionOf func(program string) string
@@ -53,8 +53,12 @@ func updateCommand(flags *flag.FlagSet) runner {
 			return errors.New("this program was not published, but built from source, so it does not know\n" +
 				"where new versions are. Install the new one with: vlan service install")
 		}
+		keys, err := release.Trusted()
+		if err != nil {
+			return err
+		}
 		u := updater{
-			url: updateURL, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt, versionOf: fileVersion,
+			url: updateURL, keys: keys, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt, versionOf: fileVersion,
 			state: service.UpdateState(), previous: service.PreviousProgram(),
 			install: func(ctx context.Context, program string, role service.Role) error {
 				cmd := exec.CommandContext(ctx, program, "service", "install", string(role), "-config", service.ConfigFile(role))
@@ -92,15 +96,18 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		extension = ".exe"
 	}
 	name, ui := "vlan-"+u.platform+extension, "vlan-ui-"+u.platform+extension
-	sums, err := u.fetch(ctx, "SHA256SUMS", 1<<20)
+	list, err := u.fetch(ctx, release.List, 1<<20)
 	if err != nil {
 		return err
 	}
-	want := map[string]string{}
-	for line := range strings.Lines(string(sums)) {
-		if fields := strings.Fields(line); len(fields) == 2 {
-			want[strings.TrimPrefix(fields[1], "*")] = fields[0]
-		}
+	signature, err := u.fetch(ctx, release.Signature, 1<<20)
+	if err != nil {
+		return err
+	}
+	_, want, err := u.keys.Open(list, signature)
+	if err != nil {
+		return fmt.Errorf("%w, so the published files may come from someone else; nothing was changed.\n"+
+			"If a new version is being published right now, try again in a moment", err)
 	}
 	if want[name] == "" {
 		return fmt.Errorf("there is no published program for %s; nothing was changed", u.platform)
@@ -109,7 +116,7 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	newest := checksum(installed) == want[name]
+	newest := release.Checksum(installed) == want[name]
 	// The roles share the program. So if the last update did not get to all of them, one
 	// may still run an old version although the program is new.
 	unfinished, err := u.unfinished()
@@ -131,7 +138,7 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if checksum(present) != want[ui] {
+		if release.Checksum(present) != want[ui] {
 			files = append(files, ui)
 		}
 	}
@@ -159,7 +166,7 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if checksum(program) != want[name] {
+		if release.Checksum(program) != want[name] {
 			return fmt.Errorf("the checksum of %s is wrong; nothing was changed.\n"+
 				"If a new version is being published right now, try again in a moment", name)
 		}
@@ -246,11 +253,6 @@ func remove(file string) error {
 		return err
 	}
 	return nil
-}
-
-func checksum(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
 }
 
 // builtAt returns the time of the commit that a program was built from, or the zero

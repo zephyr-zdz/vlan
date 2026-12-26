@@ -23,7 +23,7 @@ routed. The default route and DNS settings stay as they are.
 
 ## Build
 
-Go 1.25 or later.
+Go 1.27 or later.
 
 ```bash
 go build -o bin/ ./cmd/...
@@ -165,8 +165,27 @@ and commit and push it there:
 scripts/formula.sh VERSION > ../homebrew-tap/Formula/vlan.rb
 ```
 
-The checksums detect damaged downloads. They do not help against someone who controls
-the GitHub account.
+`scripts/publish.sh` signs the list of the files with the key in `release.key`, which git
+ignores, and `vlan update` accepts nothing else, from version 0.9.0 on. So someone who
+controls the GitHub account, but not the key, cannot change what runs on devices that are set
+up already. The installers and Homebrew come from that account themselves, so a first
+installation is only as safe as the account. To check files first, get the source from a
+place that you trust, download them into an empty directory, and run:
+
+```bash
+go run ./scripts/sign verify DIRECTORY
+```
+
+For programs of your own, empty `internal/release/keys.txt` and create a key. Keep a copy of
+it. A second one on a disk elsewhere can replace the first if that is lost or stolen:
+
+```bash
+go run ./scripts/sign keygen main release.key
+```
+
+```bash
+go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
+```
 
 ## Everyday commands
 
@@ -449,6 +468,7 @@ There they also run the installer for Windows, and the server as a service of sy
 | `internal/discovery` | Services of the other devices, as in Finder |
 | `internal/filelock` | Locks for files that several commands change |
 | `internal/service` | Installation as a service of systemd, launchd or Windows |
+| `internal/release`, `scripts/sign` | Signatures of the published versions |
 | `internal/flow` | Splitting traffic over several paths; not in use yet |
 | `internal/simnet` | Simulated network for the tests |
 
