@@ -529,6 +529,26 @@ func TestTruncated(t *testing.T) {
 
 // TestPublishArguments runs a copy outside of any repository, so that it cannot
 // build anything even if it accepts an argument.
+// TestPowerShell checks the installer for Windows as far as that works elsewhere.
+func TestPowerShell(t *testing.T) {
+	data, err := os.ReadFile("install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Windows PowerShell would misread anything else, as the download has no encoding.
+	if i := bytes.IndexFunc(data, func(r rune) bool { return r > 126 || r < 32 && r != '\n' }); i >= 0 {
+		t.Errorf("byte %d is not plain ASCII", i)
+	}
+	shell, err := exec.LookPath("pwsh")
+	if err != nil {
+		t.Skip("there is no PowerShell to check the syntax")
+	}
+	out, err := exec.Command(shell, "-NoProfile", "-Command", "[void][scriptblock]::Create((Get-Content -Raw install.ps1))").CombinedOutput()
+	if err != nil || len(out) > 0 {
+		t.Errorf("%v: %s", err, out)
+	}
+}
+
 func TestPublishArguments(t *testing.T) {
 	data, err := os.ReadFile("publish.sh")
 	if err != nil {

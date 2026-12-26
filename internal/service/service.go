@@ -120,6 +120,12 @@ func copyProgram(name, target string) error {
 	if err != nil {
 		return err
 	}
+	if old, err := os.ReadFile(target); err == nil && bytes.Equal(old, data) {
+		return nil
+	}
+	if err := makeWay(target); err != nil {
+		return err
+	}
 	return writeFile(target, data, 0o755)
 }
 

@@ -6,10 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
@@ -121,8 +124,11 @@ func Install(o Options) error {
 	if err := copyConfig(o, configDir(), socket); err != nil {
 		return err
 	}
-	program := filepath.Join(programDir(), "vlan.exe")
+	program := Program()
 	if err := copyProgram("", program); err != nil {
+		return err
+	}
+	if err := changePath(withDir); err != nil {
 		return err
 	}
 	if err := copyProgram("wintun.dll", filepath.Join(programDir(), "wintun.dll")); err != nil {
@@ -168,8 +174,66 @@ func Uninstall(role Role) (string, error) {
 	if err := s.Delete(); err != nil {
 		return "", err
 	}
-	return configDir(), errors.Join(hosts.System().Update(nil),
-		os.Remove(filepath.Join(programDir(), "vlan.exe")), os.Remove(filepath.Join(programDir(), "wintun.dll")))
+	return configDir(), errors.Join(hosts.System().Update(nil), changePath(withoutDir),
+		makeWay(Program()), makeWay(filepath.Join(programDir(), "wintun.dll")))
+}
+
+// makeWay removes a program. Windows does not allow that while it runs, and it may be
+// the very program that does this. Such a file is renamed and disappears later.
+func makeWay(path string) error {
+	const suffix = ".old-"
+	old, _ := filepath.Glob(path + suffix + "*")
+	for _, file := range old {
+		_ = os.Remove(file) // fails if it still runs
+	}
+	if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	aside := path + suffix + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if err := os.Rename(path, aside); err != nil {
+		return err
+	}
+	name, err := windows.UTF16PtrFromString(aside)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(name, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
+}
+
+// changePath edits the directories in which the system looks for commands. It keeps
+// references to variables in the other entries as they are.
+func changePath(edit func(path, dir string) string) error {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE,
+		`SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	path, kind, err := key.GetStringValue("Path")
+	if err != nil {
+		return err
+	}
+	changed := edit(path, programDir())
+	if changed == path {
+		return nil
+	}
+	if kind == registry.EXPAND_SZ {
+		err = key.SetExpandStringValue("Path", changed)
+	} else {
+		err = key.SetStringValue("Path", changed)
+	}
+	if err != nil {
+		return err
+	}
+	// Tell the desktop, so that new terminals see the change.
+	const broadcast, settingChange, abortIfHung = 0xffff, 0x1a, 2
+	name, err := windows.UTF16PtrFromString("Environment")
+	if err != nil {
+		return err
+	}
+	send := windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageTimeoutW")
+	_, _, _ = send.Call(broadcast, settingChange, 0, uintptr(unsafe.Pointer(name)), abortIfHung, 1000, 0)
+	return nil
 }
 
 // Restart restarts the service, for example to read a changed configuration.
@@ -191,8 +255,14 @@ func Restart(role Role) error {
 
 // Installed reports whether the service is installed.
 func Installed(role Role) bool {
-	return role == Node && exists(filepath.Join(programDir(), "vlan.exe"))
+	return role == Node && exists(Program())
 }
+
+// Program returns the installed program.
+func Program() string { return filepath.Join(programDir(), "vlan.exe") }
+
+// Administrator reports whether this process may manage services.
+func Administrator() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
 // ConfigFile returns the configuration file of the installed service.
 func ConfigFile(role Role) string { return filepath.Join(configDir(), string(role)+".json") }

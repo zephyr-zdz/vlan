@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds vlan for macOS and Linux and puts it into dist/, together with the
-# installer and the licences:
+# Builds vlan for macOS, Linux and Windows and puts it into dist/, together with the
+# installers and the licences:
 #
 #   scripts/publish.sh [--allow-dirty] BASE-URL [SERVER-KEY@ADDRESS]
 #
@@ -13,7 +13,7 @@
 
 set -eu
 
-platforms='darwin-amd64 darwin-arm64 linux-amd64 linux-arm64'
+platforms='darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64 windows-arm64'
 
 main() {
 	LC_ALL=C
@@ -33,9 +33,9 @@ main() {
 
 	root=$(cd "$(dirname "$0")/.." && pwd -P)
 	dist=$root/dist
-	files='SHA256SUMS LICENSES.txt install.sh'
+	files='SHA256SUMS LICENSES.txt install.sh install.ps1'
 	for platform in $platforms; do
-		files="$files vlan-$platform"
+		files="$files $(program "$platform")"
 	done
 	check_dist
 	cd "$root"
@@ -112,12 +112,20 @@ check_dist() {
 	done
 }
 
+# program prints the name of the file for a platform.
+program() {
+	case $1 in
+	windows-*) echo "vlan-$1.exe" ;;
+	*) echo "vlan-$1" ;;
+	esac
+}
+
 build() {
 	for platform in $platforms; do
-		file=vlan-$platform
+		file=$(program "$platform")
 		echo "Building $file"
 		CGO_ENABLED=0 GOOS=${platform%-*} GOARCH=${platform#*-} \
-			go build -trimpath -buildvcs=true -o "$new/$file" ./cmd/vlan
+			go build -trimpath -buildvcs=true -ldflags "-X main.updateURL=$base" -o "$new/$file" ./cmd/vlan
 		# The commit or a file may have changed since the check above.
 		info=$(go version -m "$new/$file")
 		case $info in
@@ -165,6 +173,11 @@ fill_in() {
 		[ "$(grep -Fxc "$line" "$new/install.sh")" = 1 ] || die "cannot fill in scripts/install.sh"
 	done
 	sh -n "$new/install.sh"
+	sed -e "s|^    \\\$BaseUrl = ''\$|    \\\$BaseUrl = '$base'|" \
+		-e "s|^    \\\$DefaultJoin = ''\$|    \\\$DefaultJoin = '$join'|" scripts/install.ps1 >"$new/install.ps1"
+	for line in "    \$BaseUrl = '$base'" "    \$DefaultJoin = '$join'"; do
+		[ "$(grep -Fxc "$line" "$new/install.ps1")" = 1 ] || die "cannot fill in scripts/install.ps1"
+	done
 }
 
 sha256() {
@@ -217,10 +230,16 @@ dist/ now holds commit $commit${changes:+ with uncommitted changes}."
 	echo "
 To install or update vlan on a device:
 
-  curl -fsSL $base/install.sh | sh"
+  curl -fsSL $base/install.sh | sh
+
+On Windows, in a PowerShell that runs as administrator:
+
+  irm $base/install.ps1 | iex"
 	if [ -z "$join" ]; then
 		echo "
-A new device also needs the server: add \"-s -- SERVER-KEY@ADDRESS\" to the end."
+A new device also needs the server: add \"-s -- SERVER-KEY@ADDRESS\" to the end, or on Windows:
+
+  & ([scriptblock]::Create((irm $base/install.ps1))) SERVER-KEY@ADDRESS"
 	fi
 }
 

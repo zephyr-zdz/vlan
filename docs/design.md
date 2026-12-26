@@ -41,6 +41,10 @@ in 100 runs with 30% loss it took 26 s after the loss ended, and at most 30 s, i
 of about 2 minutes. With a steady loss of 5% or 8% the path also changes less often: 3
 times and less than once in 20 minutes, instead of 11 and 10 times.
 
+`vlan update` was tried in an isolated environment on Ubuntu, with a systemd that did
+nothing: it replaced the program and kept the key. The installer for Windows and the
+whole Windows version have never run.
+
 Removing a member was tried once, with a node on the VPS that had direct paths to both
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
 not come back, and their own direct path was not affected.

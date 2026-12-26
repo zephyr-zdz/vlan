@@ -87,6 +87,15 @@ func (s *system) installed(role Role) bool {
 	return (s.goos != "darwin" || role == Node) && exists(s.path(s.definition(role)))
 }
 
+// Program returns the installed program.
+func Program() string {
+	s := system{goos: runtime.GOOS}
+	return s.program()
+}
+
+// Administrator reports whether this process may manage services.
+func Administrator() bool { return os.Geteuid() == 0 }
+
 // ConfigFile returns the configuration file of an installed service.
 func ConfigFile(role Role) string {
 	s := system{goos: runtime.GOOS}
@@ -113,6 +122,9 @@ const (
 	darwinDir = "/Library/Application Support/vlan"
 	darwinLog = "/Library/Logs/vlan/vlan.log"
 )
+
+// makeWay has nothing to do here, because a running program can be replaced.
+func makeWay(string) error { return nil }
 
 func (s *system) path(p string) string { return filepath.Join(s.root, p) }
 

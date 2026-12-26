@@ -52,6 +52,9 @@ func groups() []group {
 			{name: "service install", args: "[node|server]", maxArgs: 1, summary: "run in the background and start with the machine", setup: installCommand,
 				details: "Uses node.json or server.json in the current directory unless -config names a file.\n" +
 					"Run it again to update the program or to replace the configuration."},
+			{name: "update", summary: "install the newest version", setup: updateCommand,
+				details: "Downloads the program that was published last, checks it and restarts the services of\n" +
+					"this machine with it. Configuration and keys stay as they are."},
 			{name: "service restart", args: "[node|server]", maxArgs: 1, summary: "restart it, for example after a change", setup: restartCommand},
 			{name: "service uninstall", args: "[node|server]", maxArgs: 1, summary: "stop it for good; keeps configuration and key", setup: uninstallCommand},
 		}},

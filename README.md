@@ -79,8 +79,7 @@ Each command prints the next steps, with the keys already filled in.
 
    On Windows, use a terminal that runs as administrator, without `sudo`. First
    download Wintun from [wintun.net](https://www.wintun.net) and put the `wintun.dll`
-   for your processor next to `vlan.exe`. Windows also blocks incoming pings and
-   connections on new networks until its firewall allows them.
+   for your processor next to `vlan.exe`. The installer below does that by itself.
 
 To try a node without installing it, run `sudo vlan node` in the directory of
 `node.json`. It ends with the terminal or the SSH session.
@@ -103,7 +102,31 @@ curl -fsSL https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/
 ```
 
 It asks for `sudo` for the installation alone. On the VPS it updates the server, but it
-cannot set up a new one. Windows is not covered.
+cannot set up a new one.
+
+On Windows, use a PowerShell that runs as administrator. The first command updates, the
+second one sets up a new device. **This has not been tested on a real machine yet.**
+
+```powershell
+irm https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/install.ps1 | iex
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/install.ps1))) SERVER-KEY@vps.example.com
+```
+
+It also downloads the driver of the virtual interface from
+[wintun.net](https://www.wintun.net) and adds `vlan` to the search path. Windows blocks
+incoming pings and connections on new networks. This allows them for all members of the
+virtual LAN:
+
+```powershell
+New-NetFirewallRule -DisplayName vlan -Direction Inbound -InterfaceAlias vlan-net -Action Allow
+```
+
+Programs in WSL are expected to reach the virtual LAN through Windows, so WSL needs no
+node of its own. Other devices reach a service in WSL only through a port that Windows
+forwards.
 
 The programs are in a public repository of their own, since downloads from this private
 one need a login. To publish a version, commit it, build the files, and create a
@@ -127,6 +150,7 @@ the GitHub account.
 | `vlan status` | Show the connections. `-w` keeps updating, `-v` adds addresses and keys, `-json` is for scripts. |
 | `vlan logs` | Show the log of the service. `-f` keeps following it. |
 | `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within seconds. |
+| `sudo vlan update` | Install the version that was published last. `-check` only looks for one. Not for programs that you have built yourself. |
 | `vlan service restart` | Read a configuration that you have edited. |
 | `vlan help COMMAND` | Explain a command. |
 

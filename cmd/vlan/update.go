@@ -1,0 +1,203 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"debug/buildinfo"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/service"
+)
+
+// updateURL is where the published files are. scripts/publish.sh sets it.
+var updateURL string
+
+const (
+	updateTimeout = 10 * time.Minute
+	maxProgram    = 200 << 20
+	dateFormat    = "2006-01-02 15:04 UTC"
+)
+
+// updater replaces the installed program. Tests replace its parts.
+type updater struct {
+	url      string
+	platform string // as in the names of the published files
+	program  string // the installed one
+	roles    []service.Role
+	builtAt  func(program string) time.Time
+	// install lets the new program install itself for a role.
+	install func(ctx context.Context, program string, role service.Role) error
+}
+
+func updateCommand(flags *flag.FlagSet) runner {
+	check := flags.Bool("check", false, "only say whether there is a new version")
+	return func(ctx context.Context, _ []string, out io.Writer) error {
+		if updateURL == "" {
+			return errors.New("this program was not published, but built from source, so it does not know\n" +
+				"where new versions are. Install the new one with: vlan service install")
+		}
+		u := updater{
+			url: updateURL, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt,
+			install: func(ctx context.Context, program string, role service.Role) error {
+				cmd := exec.CommandContext(ctx, program, "service", "install", string(role), "-config", service.ConfigFile(role))
+				cmd.Stdout, cmd.Stderr = out, os.Stderr
+				return cmd.Run()
+			},
+		}
+		// The server comes first, because the node needs it to connect.
+		for _, role := range []service.Role{service.Server, service.Node} {
+			if service.Installed(role) {
+				u.roles = append(u.roles, role)
+			}
+		}
+		if u.roles == nil {
+			return errors.New("no service is installed on this machine; install one with: vlan service install")
+		}
+		if !*check && !service.Administrator() {
+			if runtime.GOOS == "windows" {
+				return errors.New("updating needs a terminal that runs as administrator")
+			}
+			return errors.New("updating needs root rights: sudo vlan update")
+		}
+		return u.run(ctx, *check, out)
+	}
+}
+
+func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
+	name := "vlan-" + u.platform
+	if strings.HasPrefix(u.platform, "windows-") {
+		name += ".exe"
+	}
+	sums, err := u.fetch(ctx, "SHA256SUMS", 1<<20)
+	if err != nil {
+		return err
+	}
+	want := ""
+	for line := range strings.Lines(string(sums)) {
+		if fields := strings.Fields(line); len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == name {
+			want = fields[0]
+		}
+	}
+	if want == "" {
+		return fmt.Errorf("there is no published program for %s; nothing was changed", u.platform)
+	}
+	installed, err := os.ReadFile(u.program)
+	if err != nil {
+		return err
+	}
+	if checksum(installed) == want {
+		fmt.Fprintln(out, "This is the newest version.")
+		return nil
+	}
+
+	fmt.Fprintf(out, "Downloading %s from %s\n", name, u.url)
+	program, err := u.fetch(ctx, name, maxProgram)
+	if err != nil {
+		return err
+	}
+	if checksum(program) != want {
+		return errors.New("the checksum of the download is wrong; nothing was changed.\n" +
+			"If a new version is being published right now, try again in a moment")
+	}
+	// Other users may not change the program before it runs.
+	dir, err := os.MkdirTemp("", "vlan-update-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "vlan"+filepath.Ext(name))
+	if err := os.WriteFile(file, program, 0o700); err != nil {
+		return err
+	}
+	from, to := u.builtAt(u.program), u.builtAt(file)
+	if to.Before(from) {
+		fmt.Fprintf(out, "The installed version, of %s, is newer than the published one, of %s.\nNothing was changed.\n",
+			from.UTC().Format(dateFormat), to.UTC().Format(dateFormat))
+		return nil
+	}
+	if check {
+		fmt.Fprintf(out, "There is a new version, of %s. The installed one is of %s.\n", to.UTC().Format(dateFormat), from.UTC().Format(dateFormat))
+		return nil
+	}
+	// On Windows the program needs a library, which has to be beside it.
+	const library = "wintun.dll"
+	if data, err := os.ReadFile(filepath.Join(filepath.Dir(u.program), library)); err == nil {
+		if err := os.WriteFile(filepath.Join(dir, library), data, 0o600); err != nil {
+			return err
+		}
+	}
+	for _, role := range u.roles {
+		fmt.Fprintf(out, "Updating the %s.\n", role)
+		if err := u.install(ctx, file, role); err != nil {
+			return fmt.Errorf("updating the %s failed: %w", role, err)
+		}
+	}
+	return nil
+}
+
+func checksum(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// builtAt returns the time of the commit that a program was built from, or the zero
+// time if that is unknown.
+func builtAt(program string) time.Time {
+	info, err := buildinfo.ReadFile(program)
+	if err != nil {
+		return time.Time{}
+	}
+	for _, s := range info.Settings {
+		if s.Key == "vcs.time" {
+			t, _ := time.Parse(time.RFC3339, s.Value)
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// fetch downloads a published file. A redirect may not lead from https to http.
+func (u updater) fetch(ctx context.Context, name string, limit int64) ([]byte, error) {
+	client := http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		if r.URL.Scheme != via[0].URL.Scheme {
+			return fmt.Errorf("refused a redirect to %s", r.URL.Scheme)
+		}
+		return nil
+	}}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.url+"/"+name, nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("cannot download %s; nothing was changed: %w", name, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("cannot download %s; nothing was changed: %s", request.URL, response.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("cannot download %s; nothing was changed: %w", name, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is too large; nothing was changed", request.URL)
+	}
+	return data, nil
+}
