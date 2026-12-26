@@ -87,29 +87,38 @@ To try a node without installing it, run `sudo vlan node` in the directory of
 
 ## Install with one command
 
-On macOS and Linux, this installs or updates `vlan` on a device in the same tailnet as
-the machine that serves the files:
+On macOS and Linux, as an alternative to building it. This updates `vlan` on a device
+that is set up already, and keeps its key and configuration:
 
 ```bash
-curl -fsSL https://HOST.TAILNET.ts.net/vlan/install.sh | sh
+curl -fsSL https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/install.sh | sh
 ```
 
-On a new device it creates the key, installs the node, and prints the command that lets
-the device in on the VPS. On a device that is set up already, it only updates the
-program and keeps the key and the configuration. It asks for `sudo` for the
-installation alone.
-
-To publish a version, commit it, then build the files with the address they will have
-and, optionally, the server that new devices should join:
+A new device needs the key and the address of the server as well. The installer then
+creates the key of the device, installs the node, and prints the command that lets the
+device in on the VPS:
 
 ```bash
-scripts/publish.sh https://HOST.TAILNET.ts.net/vlan SERVER-KEY@vps.example.com
+curl -fsSL https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/install.sh | sh -s -- SERVER-KEY@vps.example.com
 ```
 
-This fills `dist/` and prints the `tailscale serve` command. Copy `dist/` to a Linux
-machine that is always on and serve it there; the Tailscale app for macOS cannot serve
-a directory. The checksums detect damaged downloads, but whoever controls that machine
-controls what gets installed. Windows and the setup of a server are not covered.
+It asks for `sudo` for the installation alone. On the VPS it updates the server, but it
+cannot set up a new one. Windows is not covered.
+
+The programs are in a public repository of their own, since downloads from this private
+one need a login. To publish a version, commit it, build the files, and create a
+release from them:
+
+```bash
+scripts/publish.sh https://github.com/zephyr-zdz/vlan-releases/releases/latest/download
+```
+
+```bash
+gh release create VERSION --repo zephyr-zdz/vlan-releases dist/*
+```
+
+The checksums detect damaged downloads. They do not help against someone who controls
+the GitHub account.
 
 ## Everyday commands
 

@@ -1,11 +1,15 @@
 #!/bin/sh
 # Builds vlan for macOS and Linux and puts it into dist/, together with the
-# installer, ready to be served inside a tailnet:
+# installer and the licences:
 #
 #   scripts/publish.sh [--allow-dirty] BASE-URL [SERVER-KEY@ADDRESS]
 #
-# BASE-URL is where dist/ will be served. With SERVER-KEY@ADDRESS new devices join
-# that server without an argument to the installer.
+# BASE-URL is where the files will be, for example the latest release on GitHub:
+#
+#   https://github.com/OWNER/REPOSITORY/releases/latest/download
+#
+# With SERVER-KEY@ADDRESS new devices join that server without an argument to the
+# installer. Everybody who can download the installer can read it there.
 
 set -eu
 
@@ -29,7 +33,7 @@ main() {
 
 	root=$(cd "$(dirname "$0")/.." && pwd -P)
 	dist=$root/dist
-	files='SHA256SUMS install.sh'
+	files='SHA256SUMS LICENSES.txt install.sh'
 	for platform in $platforms; do
 		files="$files vlan-$platform"
 	done
@@ -49,6 +53,7 @@ main() {
 	# Hides the directory from git. Otherwise Go would see a change in the tree.
 	echo '*' >"$new/.gitignore"
 	build
+	collect_licenses
 	fill_in
 	(cd "$new" && sha256 vlan-*) >"$new/SHA256SUMS"
 	rm "$new/.gitignore"
@@ -78,9 +83,9 @@ port='(:[0-9]{1,5})?'
 
 check_base() {
 	matches "$base" "https?://$name$port(/[A-Za-z0-9][A-Za-z0-9._-]*)*" ||
-		die "the base URL must look like https://host.tailnet.ts.net/vlan"
+		die "the base URL must look like https://github.com/OWNER/REPOSITORY/releases/latest/download"
 	case $base in
-	http:*) echo "Warning: http is only safe within the tailnet, which encrypts it. Prefer https." >&2 ;;
+	http:*) echo "Warning: with http, anyone on the way can change what gets installed. Prefer https." >&2 ;;
 	esac
 }
 
@@ -124,6 +129,34 @@ build() {
 		*) die "a file changed during the build" ;;
 		esac
 	done
+}
+
+# collect_licenses gathers the licences of everything in the programs, which have to
+# accompany them.
+collect_licenses() {
+	goroot=$(go env GOROOT)
+	license=$goroot/LICENSE
+	[ -e "$license" ] || license=$goroot/../LICENSE # in Homebrew
+	{
+		echo "The programs contain the following software of others."
+		add_license "Go standard library" "$license"
+		for platform in $platforms; do
+			GOOS=${platform%-*} GOARCH=${platform#*-} CGO_ENABLED=0 go list -deps \
+				-f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}	{{.Dir}}{{end}}{{end}}' ./cmd/vlan
+		done | sort -u | while IFS='	' read -r module dir; do
+			[ -z "$module" ] || add_license "$module" "$dir/LICENSE"
+		done
+	} >"$new/LICENSES.txt"
+	# Errors within a pipe do not stop the script.
+	for path in $(go version -m "$new"/vlan-* | awk '$1 == "dep" { print $2 }' | sort -u); do
+		grep -Fq "== $path " "$new/LICENSES.txt" || die "the licence of $path is missing"
+	done
+}
+
+add_license() {
+	[ -s "$2" ] || die "cannot find the licence of $1"
+	printf '\n== %s ==\n\n' "$1"
+	cat "$2"
 }
 
 fill_in() {
@@ -170,33 +203,21 @@ cleanup() {
 }
 
 report() {
-	address=${base#*://}
-	host=${address%%/*}
-	case $base in
-	https:*) option=--https=443 ;;
-	*) option=--http=80 ;;
-	esac
-	case $host in
-	*:*) option=${option%=*}=${host##*:} ;;
-	esac
-	case $address in
-	*/*) option="$option --set-path=/${address#*/}" ;;
-	esac
-	quoted=$(printf '%s\n' "$dist" | sed "s/'/'\\\\''/g")
-	cat <<EOF
+	echo "
+dist/ now holds commit $commit${changes:+ with uncommitted changes}."
+	repository=${base#https://github.com/}
+	repository=${repository%/releases/latest/download}
+	if [ "$base" = "https://github.com/$repository/releases/latest/download" ]; then
+		echo "To publish it:
 
-dist/ now holds commit $commit${changes:+ with uncommitted changes}.
-To serve it to your tailnet only, on the machine behind $host:
-
-  tailscale serve --bg $option '$quoted'
-
-Linux needs sudo for this. The Tailscale app for macOS cannot serve a directory, so
-copy dist/ to a Linux machine instead.
-
+  gh release create VERSION --repo $repository dist/*"
+	else
+		echo "Make its files available under $base"
+	fi
+	echo "
 To install or update vlan on a device:
 
-  curl -fsSL $base/install.sh | sh
-EOF
+  curl -fsSL $base/install.sh | sh"
 	if [ -z "$join" ]; then
 		echo "
 A new device also needs the server: add \"-s -- SERVER-KEY@ADDRESS\" to the end."
