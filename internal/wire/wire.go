@@ -125,6 +125,10 @@ type Pong struct {
 	Services []uint16 `json:"services,omitempty"`
 	// OS is the operating system, as Go calls it. It is only told with Services.
 	OS string `json:"os,omitempty"`
+	// Version is the version of the program, and Country the two letters of the country
+	// that the device seems to be in, if known. Both are only for people to read.
+	Version string `json:"version,omitempty"`
+	Country string `json:"country,omitempty"`
 }
 
 // Introduce asks a node to introduce the sender to another peer, while the server

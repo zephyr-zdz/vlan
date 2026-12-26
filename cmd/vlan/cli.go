@@ -40,6 +40,9 @@ func groups() []group {
 		{"See what is going on", []command{
 			{name: "status", summary: "show this device and its connections", setup: statusCommand,
 				details: "Works without administrator rights for the user who installed or started the node."},
+			{name: "netcheck", summary: "show the public address, NAT, UPnP and country of this device", setup: netcheckCommand,
+				details: "Asks servers of Cloudflare how they see this device, and the local network for a router\n" +
+					"with UPnP. It changes nothing and needs no running node."},
 			{name: "logs", args: "[node|server]", maxArgs: 1, summary: "show the log of the background service", setup: logsCommand},
 		}},
 		{"Set up", []command{
@@ -386,7 +389,7 @@ func versionCommand(*flag.FlagSet) runner {
 				}
 			}
 		}
-		_, err := fmt.Fprintf(out, "vlan, commit %s%s%s, %s, %s/%s\n", revision, date, changed, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		_, err := fmt.Fprintf(out, "vlan %s, commit %s%s%s, %s, %s/%s\n", version(), revision, date, changed, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return err
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -146,7 +147,10 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		return
 	}
 
-	fmt.Fprintf(out, "%s  %s\n\n", style.paint(bold, s.Name), s.IP)
+	fmt.Fprintf(out, "%s  %s  %s\n\n", style.paint(bold, s.Name), s.IP, versionText(s.Version))
+	if mine := version(); s.Version != mine {
+		fmt.Fprintf(out, "The node runs %s, but this command is %s. To update the node: %s\n\n", versionText(s.Version), mine, updateHint())
+	}
 	fmt.Fprintf(out, "Server:     %s\n", server)
 	if !s.Connected {
 		fmt.Fprint(out, "            Existing connections go on, new ones may fail until it is back.\n")
@@ -158,6 +162,13 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		fmt.Fprint(out, "Interface:  none, this device only relays for others\n")
 	} else {
 		fmt.Fprintf(out, "Interface:  %s, network %s\n", s.Interface, s.Network)
+	}
+	fmt.Fprintf(out, "Public IP:  %s\n", publicText(s))
+	if s.Mapped.IsValid() {
+		fmt.Fprintf(out, "UPnP:       the router opened port %d\n", s.Mapped.Port())
+	}
+	if s.Country != "" {
+		fmt.Fprintf(out, "Region:     %s\n", s.Country)
 	}
 	if style.verbose {
 		var observed []string
@@ -172,16 +183,16 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		return
 	}
 
-	header := []string{"DEVICE", "IP", "CONNECTION", "LATENCY", "LOSS"}
+	header := []string{"DEVICE", "IP", "CONNECTION", "LATENCY", "LOSS", "VERSION"}
 	if style.verbose {
-		header = append(header, "ADDRESS", "SERVICES")
+		header = append(header, "OS", "REGION", "PUBLIC IPV4", "ADDRESS", "SERVICES")
 	}
 	rows := [][]cell{{}}
 	for _, title := range header {
 		rows[0] = append(rows[0], cell{title, dim})
 	}
 	for _, p := range s.Peers {
-		connection, latency, loss, address := cell{"direct", green}, cell{latencyText(p.RTT), ""}, lossCell(p.Loss), "-"
+		connection, latency, loss, address := cell{directText(p), green}, cell{latencyText(p.RTT), ""}, lossCell(p.Loss), "-"
 		switch p.Path {
 		case node.PathRelay:
 			connection = cell{"via " + p.Via, yellow}
@@ -191,7 +202,11 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		if p.Endpoint.IsValid() {
 			address = p.Endpoint.String()
 		}
-		row := []cell{{p.Name, bold}, {p.IP.String(), ""}, connection, latency, loss}
+		version := p.Version
+		if version == "" && p.Path != node.PathNone {
+			version = versionText(version)
+		}
+		row := []cell{{p.Name, bold}, {p.IP.String(), ""}, connection, latency, loss, {orDash(version), ""}}
 		if style.verbose {
 			services := "-"
 			if p.Path != node.PathNone && len(p.Services) > 0 {
@@ -201,11 +216,79 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 				}
 				services = strings.Join(names, ", ")
 			}
-			row = append(row, cell{address, ""}, cell{services, ""})
+			public := ""
+			for _, a := range p.Public {
+				if a.Is4() && public == "" {
+					public = a.String()
+				}
+			}
+			row = append(row, cell{orDash(osName(p.OS)), ""}, cell{orDash(p.Country), ""}, cell{orDash(public), ""},
+				cell{address, ""}, cell{services, ""})
 		}
 		rows = append(rows, row)
 	}
 	writeTable(out, rows, style)
+}
+
+// versionText names a version. Those before v0.7.0 do not tell theirs.
+func versionText(version string) string {
+	if version == "" {
+		return "< v0.7.0"
+	}
+	return version
+}
+
+func updateHint() string {
+	if runtime.GOOS == "windows" {
+		return "vlan update, as administrator"
+	}
+	return "sudo vlan update"
+}
+
+func publicText(s node.Status) string {
+	var addrs []string
+	for _, e := range s.Observed {
+		text := e.Addr().String()
+		if e.Addr().Is4() && s.BehindNAT {
+			text += " (behind NAT)"
+		}
+		addrs = append(addrs, text)
+	}
+	if addrs == nil {
+		return "unknown until the server answers"
+	}
+	return strings.Join(addrs, ", ")
+}
+
+// directText says over what a direct path goes, for example "direct, IPv6 LAN".
+func directText(p node.PeerStatus) string {
+	family := "IPv4"
+	if p.Endpoint.Addr().Is6() {
+		family = "IPv6"
+	}
+	if p.Local {
+		return "direct, " + family + " LAN"
+	}
+	return "direct, " + family
+}
+
+func osName(goos string) string {
+	switch goos {
+	case "darwin":
+		return "macOS"
+	case "linux":
+		return "Linux"
+	case "windows":
+		return "Windows"
+	}
+	return goos
+}
+
+func orDash(text string) string {
+	if text == "" {
+		return "-"
+	}
+	return text
 }
 
 func latencyText(d time.Duration) string {

@@ -94,7 +94,7 @@ class Vlan < Formula
   end
 
   test do
-    assert_match "vlan, commit", shell_output("#{bin}/vlan version")
+    assert_match "vlan v#{version}, commit", shell_output("#{bin}/vlan version")
   end
 end
 END

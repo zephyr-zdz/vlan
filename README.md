@@ -145,8 +145,12 @@ ordinary user can change. `brew upgrade` therefore only updates the commands, an
 ### Publish a version
 
 The programs are in a public repository of their own, since downloads from this private
-one need a login. To publish a version, commit it, build the files, and create a
-release from them:
+one need a login. To publish a version, commit it and give the commit a tag, which
+becomes the version of the programs. Then build the files and create a release from them:
+
+```bash
+git tag VERSION
+```
 
 ```bash
 scripts/publish.sh https://github.com/zephyr-zdz/vlan-releases/releases/latest/download
@@ -170,7 +174,8 @@ the GitHub account.
 
 | Command | Purpose |
 | --- | --- |
-| `vlan status` | Show the connections. `-w` keeps updating, `-v` adds addresses and keys, `-json` is for scripts. |
+| `vlan status` | Show the connections, the public addresses and the versions of all devices. `-w` keeps updating, `-v` adds systems, regions, addresses, services and keys, `-json` is for scripts. |
+| `vlan netcheck` | Show how this device is connected to the internet: public addresses, kind of NAT, UPnP and country. It asks servers of Cloudflare. |
 | `vlan logs` | Show the log of the service. `-f` keeps following it. |
 | `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within seconds. |
 | `sudo vlan update` | Install the version that was published last. `-check` only looks for one. Not for programs that you have built yourself. |
@@ -179,6 +184,10 @@ the GitHub account.
 | `vlan-ui` | Show the connections in the browser, in English or Chinese. A click on a name or address copies it. |
 
 `vlan status` and `vlan-ui` work without `sudo` for the user who installed the node.
+
+A device tells its version and region from v0.7.0 on; older ones appear as `< v0.7.0`. It
+learns its region only if there is a mailbox (see "If the VPS is down"): the host of that,
+which is behind Cloudflare, says from which country the device seems to come.
 
 A removed device cannot join again, and the others drop it as soon as they hear from
 the server. That takes seconds, or until a device is online again. This needs the
@@ -230,7 +239,15 @@ Uninstalling has not been tested on Windows yet.
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
 | `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
 | `node.json` | `no_discovery` | Do not tell the other devices which services run on this one, and do not show theirs. Default `false`. |
+| `node.json` | `no_upnp` | Do not ask the router to open a port. Default `false`. |
 | `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else in the user's configuration directory. |
+
+A node asks the router of the local network, with UPnP, to open one UDP port that leads to
+it. That helps devices whose NAT is hard to get through. The port only leads to the node,
+which ignores everything that is not from a member or the server. The router closes it when
+the node stops, or at most an hour after a crash. `vlan status` shows whether it worked,
+and `no_upnp` turns it off. NAT-PMP and routers that open ports only for good are not
+supported.
 
 If two machines cannot connect directly, no third machine reaches both, and the
 VPS does not relay, they have no connection. `vlan status` then shows
@@ -317,6 +334,8 @@ the Worker needs a recent Node.js (tried with version 26) and is skipped without
 | `internal/node` | Node: punching, relaying and route selection |
 | `internal/mailbox`, `worker` | Mailbox for outages of the VPS: client, and Worker for Cloudflare |
 | `internal/stun` | Finding the public address without the VPS |
+| `internal/upnp` | Asking the router to open a port |
+| `internal/netcheck` | The checks of `vlan netcheck` |
 | `internal/tunnel` | WireGuard and broadcast forwarding |
 | `internal/netif` | Virtual network interface on each platform |
 | `internal/control` | Local control socket |

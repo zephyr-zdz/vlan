@@ -106,6 +106,7 @@ func TestUpdate(t *testing.T) {
 					}
 					return time.Unix(1e9, 0).Add(-test.age)
 				},
+				versionOf: func(string) string { return "v1.2.3" },
 				install: func(_ context.Context, program string, role service.Role) error {
 					calls = append(calls, string(role))
 					data, err := os.ReadFile(program)

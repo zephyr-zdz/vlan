@@ -41,7 +41,7 @@ if [ "$1 $2" = "$TEST_FAIL" ]; then
 	exit 1
 fi
 case "$1 $2" in
-"version ") echo "vlan, commit 123" ;;
+"version ") echo "vlan v1.2.3, commit 123" ;;
 "init node")
 	echo secret >node.key
 	echo config >node.json

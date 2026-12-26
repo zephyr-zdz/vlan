@@ -65,6 +65,12 @@ Without the mailbox they did not find each other within 40 s. With it, at Cloudf
 had a direct path between their public addresses about 9 s after the start. Each was tried
 once.
 
+A port of the home router (Asus, MiniUPnPd 2.2) was opened with UPnP, while the Linux
+machine in the other network sent it a packet every 0.4 s. None arrived before, and 20 in
+the 8 s that the port was open. Afterwards the router still let that flow through, which
+it already knew, but no packet of a new one, and had no entry for the port. A connection
+that is possible only with such a port has not been tried yet.
+
 Removing a member was tried once, with a node on the VPS that had direct paths to both
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
 not come back, and their own direct path was not affected.
@@ -339,12 +345,22 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
 
 ## 7. Path selection
 
-- Candidates: local interface addresses, server-observed addresses, and the
-  source addresses of authenticated pings (peer-reflexive).
+- Candidates: local interface addresses, server-observed addresses, the source
+  addresses of authenticated pings (peer-reflexive), and a port that the router opened.
+- That port comes from UPnP (`internal/upnp`). It is for UDP and leads to the socket of the
+  node, if possible under the same number. The lease is one hour and is renewed every 10
+  minutes. The node looks for a router again when its IPv4 addresses change, or after 15
+  minutes without success. It uses no port that already leads elsewhere, and none if the
+  router has no public address itself. Only the URL of the device that answered is asked.
 - Interfaces of other VPNs (ZeroTier, Tailscale, WireGuard and generic tunnels) are
   skipped, by name. A path through one would look direct but depend on it.
 - On new candidates a node pings all of them every 500 ms for 10 s, and repeats
   that burst every 60 s while no direct path exists.
+- A `Pong` also tells the version of the program, the services to be found, and the
+  country of the sender if it is known. People see these in `vlan status`; nothing else
+  depends on them. The country comes from the host of the mailbox, asked again only when
+  the public address changes. Without a mailbox nobody is asked. `vlan netcheck` asks
+  servers of Cloudflare, but only when somebody runs it.
 - A path counts as usable only after a `Pong` that echoes a random transaction
   ID, so spoofed or replayed packets cannot redirect traffic.
 - The direct path is pinged every 2 s, which also keeps the NAT mapping open. A node
@@ -468,7 +484,7 @@ It is tested but deliberately not connected, for these reasons:
 | M3 | Duplicate sending under loss, relay limits, perhaps several hops | Measured latency and loss between real nodes improve over direct paths alone |
 | M4 | systemd, launchd and Windows service (implemented; installed and running on all three), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
 | M5 | Signed membership, enrolment without a restart, ACLs, peer names (implemented through the hosts file) | A node can be added without touching the others; revoking works already |
-| Later | TCP/443 fallback, UPnP/NAT-PMP, flow splitting, mobile | |
+| Later | TCP/443 fallback, NAT-PMP, flow splitting, mobile | |
 
 Dependencies: `golang.zx2c4.com/wireguard` and what it needs (`wintun`,
 `golang.org/x/crypto`, `x/net`, `x/sys`). Windows also needs the signed

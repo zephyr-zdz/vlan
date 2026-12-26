@@ -132,6 +132,12 @@ type Config struct {
 	// Services returns the ports of the services to tell other nodes about, if set. It
 	// must not block.
 	Services func() []uint16
+	// Version is the version of this program, for people to read.
+	Version string
+	// Locate returns the two letters of the country that this device seems to be in, as
+	// seen by the host of the mailbox with the given URL. It is optional, and used only
+	// if the server named a mailbox.
+	Locate func(ctx context.Context, url string) (string, error)
 	// OnTunnel receives the WireGuard messages for this node, if set. It must not
 	// block or keep the message.
 	OnTunnel func(message []byte, from Source)
@@ -172,6 +178,10 @@ type Status struct {
 	Interface string           `json:"interface"` // empty if there is none
 	Observed  []netip.AddrPort `json:"observed"`  // as seen by the server
 	Connected bool             `json:"connected"`
+	BehindNAT bool             `json:"behind_nat"`        // for IPv4
+	Mapped    netip.AddrPort   `json:"mapped,omitzero"`   // the port that the router opened
+	Country   string           `json:"country,omitempty"` // two letters
+	Version   string           `json:"version,omitempty"`
 	// Remembered is when the server last confirmed the names and addresses, if that was
 	// before this node started.
 	Remembered time.Time    `json:"remembered,omitzero"`
@@ -185,11 +195,16 @@ type PeerStatus struct {
 	IP       netip.Addr     `json:"ip"`
 	Path     PathKind       `json:"path"`
 	Endpoint netip.AddrPort `json:"endpoint"` // valid only for PathDirect
+	Local    bool           `json:"local"`    // the endpoint is in the same local network
 	Via      string         `json:"via"`      // relay name, only for PathRelay
 	RTT      time.Duration  `json:"rtt_ns"`
 	Loss     float64        `json:"loss"`               // 0 to 1, measured over the round trip
 	Services []uint16       `json:"services,omitempty"` // ports, as told by the peer
 	OS       string         `json:"os,omitempty"`       // as told by a peer with services
+	Public   []netip.Addr   `json:"public,omitempty"`   // its addresses on the internet
+	Country  string         `json:"country,omitempty"`  // two letters, as told by the peer
+	// Version is as told by the peer. Those before v0.7.0 do not tell it.
+	Version string `json:"version,omitempty"`
 }
 
 // route is a way to reach a peer: an address or a relay. The zero route means
@@ -326,6 +341,8 @@ type peer struct {
 	mailTime   int64     // of the latest message, by its own clock
 	services   []uint16
 	os         string
+	version    string
+	country    string
 	probes     map[uint64]probe
 	directAddr netip.AddrPort
 	direct     path
@@ -374,9 +391,11 @@ type Node struct {
 	wake         chan struct{} // makes Run look after the paths at once
 
 	started   time.Time
-	confirmed time.Time // when the server last answered, by the wall clock
-	restored  bool      // from the saved state, and not confirmed by the server since
-	saved     State     // used only by Run
+	confirmed time.Time      // when the server last answered, by the wall clock
+	restored  bool           // from the saved state, and not confirmed by the server since
+	saved     State          // used only by Run
+	country   string         // see Config.Locate
+	mapped    netip.AddrPort // see SetMapped
 	mail      mail
 }
 
@@ -406,6 +425,7 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	var background sync.WaitGroup
 	background.Go(func() { n.resolveLoop(ctx) })
 	background.Go(func() { n.mailLoop(ctx) })
+	background.Go(func() { n.locateLoop(ctx) })
 
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -431,6 +451,18 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 		return err
 	}
 	return nil
+}
+
+// SetMapped tells the node the public endpoint that the router forwards to it. It is
+// invalid if there is none.
+func (n *Node) SetMapped(public netip.AddrPort) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.mapped = public
+	if n.connected(time.Now()) {
+		n.registerSoon(0) // so that the others learn about it
+		n.wakeUp()
+	}
 }
 
 // Changed receives a value after the result of Members may have changed.
@@ -555,7 +587,14 @@ func (n *Node) Status() Status {
 		Name: n.self.Name, Key: n.cfg.Identity.Public(), IP: n.self.IP, Network: n.self.Network,
 		Observed:  []netip.AddrPort{},
 		Connected: n.connected(now),
+		Mapped:    n.mapped,
+		Country:   n.country,
+		Version:   n.cfg.Version,
 		Peers:     []PeerStatus{},
+	}
+	local := n.cfg.LocalEndpoints(n.self.Network)
+	if public := n.observed[0].Addr(); public.IsValid() {
+		s.BehindNAT = !slices.ContainsFunc(local, func(a netip.AddrPort) bool { return a.Addr() == public })
 	}
 	if n.restored {
 		s.Remembered = n.confirmed
@@ -566,14 +605,19 @@ func (n *Node) Status() Status {
 		}
 	}
 	for _, p := range n.peers {
-		s.Peers = append(s.Peers, n.peerStatus(p))
+		peer := n.peerStatus(p)
+		peer.Local = sameNetwork(peer.Endpoint.Addr(), local)
+		s.Peers = append(s.Peers, peer)
 	}
 	slices.SortFunc(s.Peers, func(a, b PeerStatus) int { return cmp.Compare(a.Name, b.Name) })
 	return s
 }
 
 func (n *Node) peerStatus(p *peer) PeerStatus {
-	s := PeerStatus{Name: p.info.Name, Key: p.info.Key, IP: p.info.IP, Path: p.active.kind(), Services: p.services, OS: p.os}
+	s := PeerStatus{
+		Name: p.info.Name, Key: p.info.Key, IP: p.info.IP, Path: p.active.kind(), Services: p.services, OS: p.os,
+		Public: publicAddrs(p.info.Endpoints), Country: p.country, Version: p.version,
+	}
 	switch s.Path {
 	case PathDirect:
 		s.Endpoint, s.RTT, s.Loss = p.directAddr, p.direct.rtt, p.direct.loss
@@ -870,7 +914,7 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		if json.Unmarshal(body, &ping) != nil {
 			return
 		}
-		pong := wire.Pong{Tx: ping.Tx}
+		pong := wire.Pong{Tx: ping.Tx, Version: n.cfg.Version, Country: n.country}
 		if n.cfg.Services != nil {
 			if pong.Services = n.cfg.Services(); len(pong.Services) > 0 {
 				pong.OS = runtime.GOOS
@@ -891,7 +935,8 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 			return
 		}
 		delete(p.probes, pong.Tx)
-		p.services, p.os = pong.Services, pong.OS
+		p.services, p.os = pong.Services, harmless(pong.OS)
+		p.version, p.country = harmless(pong.Version), harmless(pong.Country)
 		p.confirm(sent, now)
 		n.choose(p, now)
 	case wire.TypeRelay:

@@ -48,7 +48,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Direct connections through NAT | [Yes](https://docs.zerotier.com/protocol/) | ✅ | Over IPv4 and IPv6, from a mobile hotspot to a home LAN. |
 | Direct connections within a LAN | [Yes, with discovery](https://docs.zerotier.com/protocol/) | 🟡 | Works, but the server has to introduce the devices once. |
 | Symmetric NAT on both sides | [Port prediction](https://docs.zerotier.com/protocol/) | ❌ | Falls back to a relay. |
-| UPnP and NAT-PMP | [On by default](https://docs.zerotier.com/config/) | ❌ | |
+| UPnP and NAT-PMP | [On by default](https://docs.zerotier.com/config/) | 🟡 | UPnP, on by default, off with `no_upnp`. Tried with one router. No NAT-PMP. |
 | Relay by the server | [By root servers](https://docs.zerotier.com/protocol/) | 🧪 | Off by default: the VPS only introduces devices. |
 | Relay by other devices | Not stated | ✅ | On by default, off with `no_relay`. |
 | Leave a bad direct path | [With bonding of links](https://docs.zerotier.com/multipath/) | ✅ | By latency and loss, through any device. Took 1.3 s after an outage and 4.8 s after 30% loss began, in one test. |
@@ -89,7 +89,7 @@ Chosen for a few devices of one person.
 | --- | --- | --- | --- | --- |
 | 1 | More discovery | Printers and AirPlay on macOS; services on Linux and Windows | `internal/discovery` | Medium |
 | 2 | Routes to a physical subnet | Reaches printers and NAS boxes that cannot run a node | Member entries with extra prefixes; allowed IPs in `internal/tunnel`, routes in `internal/netif` | Medium |
-| 3 | UPnP and NAT-PMP | More direct connections where punching fails | One more source of candidates in `internal/node/endpoints.go` | Medium |
+| 3 | NAT-PMP | More direct connections where punching fails and the router has no UPnP | Beside `internal/upnp` | Small |
 | 4 | Send twice under loss | Best protection for games and calls, for twice the traffic | `SendTunnel` in `internal/node` | Medium |
 | 5 | TCP when UDP is blocked | Works in strict networks. Goes against "the VPS does not relay", so it has to stay opt-in | A second transport between node and server | Large |
 | 6 | IPv6 inside, several networks, traffic rules | No present need | | Large |
