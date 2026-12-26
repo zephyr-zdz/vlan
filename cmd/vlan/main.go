@@ -20,6 +20,7 @@ import (
 
 	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/coord"
+	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/netif"
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/tunnel"
@@ -48,6 +49,7 @@ type nodeConfig struct {
 	NoInterface    bool   `json:"no_interface,omitempty"`   // only relay; needs no root rights
 	// CaptureBroadcast sends general broadcasts to the virtual network.
 	CaptureBroadcast bool `json:"capture_broadcast,omitempty"`
+	NoHosts          bool `json:"no_hosts,omitempty"` // do not add names to the hosts file
 	Server           struct {
 		Address   string   `json:"address"`
 		PublicKey wire.Key `json:"public_key"`
@@ -251,6 +253,9 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	}
 	if data != nil {
 		parts = append(parts, func() error { return data.Run(ctx, n) })
+		if !config.NoHosts {
+			parts = append(parts, func() error { hosts.System().Run(ctx, n.Names, log); return nil })
+		}
 	}
 	log.Info("node started", "listen", conn.LocalAddr(), "public_key", id.Public(), "interface", name, "control", socket)
 	// The parts depend on each other, so the first one to stop ends them all.

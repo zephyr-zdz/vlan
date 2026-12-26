@@ -45,8 +45,9 @@ Removing a member was tried once, with a node on the VPS that had direct paths t
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
 not come back, and their own direct path was not affected.
 
-The installer updated both machines from the public release and kept their keys. It has
-not set up a new device on a real machine yet.
+The installer updated both machines from the public release and kept their keys. It also
+set up a new one, an Ubuntu machine in another network. That got direct paths to the
+other two within a second of being let in, and 360 pings lost nothing.
 
 ## 1. Goal
 
@@ -195,6 +196,22 @@ program and its operating system:
 | Programs that send to 255.255.255.255 without choosing an interface, as many games do | The system picks one interface, normally the physical one. `capture_broadcast` redirects these to the virtual network on Linux and Windows, and away from the physical LAN. Not available on macOS, where it would mean changing existing routes; sending to 255.255.255.255 from the virtual IP fails there with "No route to host". |
 | Bonjour on macOS (`.local` names) | **No.** The system service skips point-to-point interfaces. Checked on macOS 27: it had joined 224.0.0.251 on Ethernet and ZeroTier's L2 interface, but not on a utun interface. |
 | Avahi on Linux | Only with `allow-point-to-point=yes` in `avahi-daemon.conf`; the default is `no`. |
+
+**Names.** The node writes the names of all known devices to the hosts file, as `NAME`
+and `NAME.vlan`. This needs no DNS server and no change to the DNS settings.
+
+- Only lines with the mark `# added by vlan` are changed. They are removed when the
+  node stops, and again when the service is uninstalled, in case it had crashed. The
+  file is checked once a minute, since others may change it too.
+- The names come from the server, so a rogue one could choose them. It can only use
+  single labels, and they can only point into the virtual network. A short name never
+  replaces one that is in the file, the name of the machine, `localhost`, `wpad` or
+  `isatap`. It can still hide a short name that only DNS knows; `no_hosts` avoids that.
+- The service on Linux may write to `/etc/hosts` but not to the rest of `/etc`. It
+  therefore changes the file in place. If another program replaces the file, this
+  permission is lost until the service restarts; the log says so. Both were checked on
+  two Ubuntu machines with the same mounts in bubblewrap, not yet with the service.
+- A device that has been offline since the node started has no name yet.
 
 A way to support Bonjour without an L2 device is a small mDNS responder in the node,
 which could also resolve the names of the nodes. It is not planned in detail yet.
@@ -347,7 +364,7 @@ It is tested but deliberately not connected, for these reasons:
 | M2 | TUN on three platforms, `wireguard-go`, address and virtual-prefix route setup, broadcast forwarding | `ping` and `iperf3` work between all platform pairs, direct and through another node |
 | M3 | Duplicate sending under loss, relay limits, perhaps several hops | Measured latency and loss between real nodes improve over direct paths alone |
 | M4 | systemd, launchd and Windows service (implemented; installed and running on macOS and Linux, Windows untested), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
-| M5 | Signed membership, enrolment without a restart, ACLs, peer names (through the hosts file or opt-in DNS) | A node can be added without touching the others; revoking works already |
+| M5 | Signed membership, enrolment without a restart, ACLs, peer names (implemented through the hosts file) | A node can be added without touching the others; revoking works already |
 | Later | TCP/443 fallback, UPnP/NAT-PMP, flow splitting, mobile | |
 
 Dependencies: `golang.zx2c4.com/wireguard` and what it needs (`wintun`,

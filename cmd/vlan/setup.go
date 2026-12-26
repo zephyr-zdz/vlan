@@ -11,12 +11,14 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/zephyr-zdz/vlan/internal/coord"
+	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/service"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
@@ -115,9 +117,20 @@ func parseServer(text string) (key wire.Key, address string, err error) {
 	return key, address, nil
 }
 
-// suggestName derives a member name from the name of the machine.
+// suggestName returns the name of this machine in a form that suits a member.
 func suggestName() string {
 	host, _ := os.Hostname()
+	if runtime.GOOS == "darwin" {
+		// Unless someone has set it, the host name of a Mac depends on the network. This
+		// one is in the system settings, for the local network.
+		if name, err := exec.Command("/usr/sbin/scutil", "--get", "LocalHostName").Output(); err == nil {
+			host = string(name)
+		}
+	}
+	return memberName(host)
+}
+
+func memberName(host string) string {
 	host, _, _ = strings.Cut(host, ".")
 	name := strings.Map(func(r rune) rune {
 		if r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-') {
@@ -125,10 +138,11 @@ func suggestName() string {
 		}
 		return -1
 	}, host)
-	if name = strings.Trim(name, "-"); name == "" {
+	name = strings.Trim(name[:min(len(name), 63)], "-")
+	if name == "" {
 		return "NAME"
 	}
-	return name[:min(len(name), 63)]
+	return name
 }
 
 // create writes a configuration file. It uses an existing key and creates a missing
@@ -262,7 +276,14 @@ func memberAddCommand(flags *flag.FlagSet) runner {
 			return fmt.Errorf("a network can have at most %d devices", wire.MaxMembers)
 		}
 		m.config.Nodes = append(m.config.Nodes, n)
-		return m.save(ctx, fmt.Sprintf("Added %s as %v", n.Name, n.IP), out)
+		if err := m.save(ctx, fmt.Sprintf("Added %s as %v", n.Name, n.IP), out); err != nil {
+			return err
+		}
+		if !hosts.Valid(n.Name) {
+			fmt.Fprintln(out, "\nThis name cannot be used in place of the IP, for example with ssh. For that it may\n"+
+				"only have the letters a to z, digits and hyphens.")
+		}
+		return nil
 	}
 }
 

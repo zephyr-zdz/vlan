@@ -39,7 +39,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Routes to a physical subnet | [Managed routes](https://docs.zerotier.com/route-between-phys-and-virt/) | ❌ | WireGuard accepts only the one address of each device so far. |
 | Default route, exit node | [Opt-in](https://docs.zerotier.com/exitnode/) | ➖ | This is a virtual LAN and not a tunnel for all traffic. |
 | DNS settings | [Opt-in, limited on Linux](https://docs.zerotier.com/dns-management/) | ➖ | DNS stays untouched. |
-| Names for devices | [Not by itself](https://docs.zerotier.com/dns-management/); a separate program | ❌ | Planned, through the hosts file or opt-in DNS (M5). |
+| Names for devices | [Not by itself](https://docs.zerotier.com/dns-management/); a separate program | 🧪 | `NAME` and `NAME.vlan`, through the hosts file. No DNS server. |
 
 ## Connections
 
@@ -86,10 +86,9 @@ Chosen for a few devices of one person.
 
 | | Feature | Why | Where to start | Effort |
 | --- | --- | --- | --- | --- |
-| 1 | Names for devices | `ssh desktop` instead of an address | Nodes know all names already; write a marked block in the hosts file: new package next to `internal/netif` | Small |
-| 2 | Bonjour and mDNS | Finds file shares and AirPlay by itself on macOS | An mDNS responder in the node; it also needs a decision on which interface answers | Medium |
-| 3 | Routes to a physical subnet | Reaches printers and NAS boxes that cannot run a node | Member entries with extra prefixes; allowed IPs in `internal/tunnel`, routes in `internal/netif` | Medium |
-| 4 | UPnP and NAT-PMP | More direct connections where punching fails | One more source of candidates in `internal/node/endpoints.go` | Medium |
-| 5 | Send twice under loss | Best protection for games and calls, for twice the traffic | `SendTunnel` in `internal/node` | Medium |
-| 6 | TCP when UDP is blocked | Works in strict networks. Goes against "the VPS does not relay", so it has to stay opt-in | A second transport between node and server | Large |
-| 7 | IPv6 inside, several networks, traffic rules | No present need | | Large |
+| 1 | Bonjour and mDNS | Finds file shares and AirPlay by itself on macOS | An mDNS responder in the node; it also needs a decision on which interface answers | Medium |
+| 2 | Routes to a physical subnet | Reaches printers and NAS boxes that cannot run a node | Member entries with extra prefixes; allowed IPs in `internal/tunnel`, routes in `internal/netif` | Medium |
+| 3 | UPnP and NAT-PMP | More direct connections where punching fails | One more source of candidates in `internal/node/endpoints.go` | Medium |
+| 4 | Send twice under loss | Best protection for games and calls, for twice the traffic | `SendTunnel` in `internal/node` | Medium |
+| 5 | TCP when UDP is blocked | Works in strict networks. Goes against "the VPS does not relay", so it has to stay opt-in | A second transport between node and server | Large |
+| 6 | IPv6 inside, several networks, traffic rules | No present need | | Large |

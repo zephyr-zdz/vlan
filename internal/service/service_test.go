@@ -65,7 +65,7 @@ func TestInstall(t *testing.T) {
 		lastCall   string
 	}{
 		{"linux", Node, "/usr/local/bin/vlan", "/etc/vlan", "/etc/systemd/system/vlan.service",
-			[]string{"node -config /etc/vlan/node.json -socket-user 501\n"}, "systemctl restart vlan.service"},
+			[]string{"node -config /etc/vlan/node.json -socket-user 501\n", "\nReadWritePaths=-/etc/hosts\n"}, "systemctl restart vlan.service"},
 		{"linux", Server, "/usr/local/bin/vlan", "/etc/vlan", "/etc/systemd/system/vlan-server.service",
 			[]string{"DynamicUser=yes", "LoadCredential=server.key:/etc/vlan/server.key"}, "systemctl restart vlan-server.service"},
 		{"darwin", Node, darwinDir + "/vlan", darwinDir, "/Library/LaunchDaemons/" + launchdLabel + ".plist",
@@ -137,6 +137,27 @@ func TestInstall(t *testing.T) {
 				t.Error("uninstalled twice")
 			}
 		})
+	}
+}
+
+func TestUninstallRemovesNames(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		f := newFixture(t, goos)
+		if err := f.install(source(t, Node, "secret")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(f.path("/etc"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.path("/etc/hosts"), []byte("127.0.0.1 localhost\n10.77.0.3\ta.vlan a\t# added by vlan\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.uninstall(Node); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.read("/etc/hosts"); got != "127.0.0.1 localhost\n" {
+			t.Errorf("%s: %q remains", goos, got)
+		}
 	}
 }
 

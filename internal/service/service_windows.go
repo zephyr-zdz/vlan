@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
+	"github.com/zephyr-zdz/vlan/internal/hosts"
 )
 
 const serviceName = "vlan"
@@ -167,7 +168,7 @@ func Uninstall(role Role) (string, error) {
 	if err := s.Delete(); err != nil {
 		return "", err
 	}
-	return configDir(), errors.Join(
+	return configDir(), errors.Join(hosts.System().Update(nil),
 		os.Remove(filepath.Join(programDir(), "vlan.exe")), os.Remove(filepath.Join(programDir(), "wintun.dll")))
 }
 

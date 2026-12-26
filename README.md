@@ -137,6 +137,23 @@ the server. That takes seconds, or until a device is online again. This needs th
 current version on the VPS and on the devices; an older one keeps accepting a removed
 device until its node restarts.
 
+### Names of the devices
+
+A device named `lab-pc` can be reached as `lab-pc` and `lab-pc.vlan` instead of its IP:
+
+```bash
+ssh USER@lab-pc
+```
+
+The node adds these names to the hosts file of the system while it runs, in lines that
+end with `# added by vlan`. It leaves all other lines alone. The short name is left out
+if the file already has it or if it is the name of the machine itself; the long one
+always works. Names may only have the letters a to z, digits and hyphens. The commands
+that `vlan` prints for adding a device suggest the name that the system has.
+
+With `no_hosts` in `node.json` the node does not touch the file. If an editor replaces
+the file on Linux, the service can only change it again after `sudo vlan service restart`.
+
 ### Files of the service
 
 Installing copies the program, the configuration and the key to places that only
@@ -161,6 +178,7 @@ configuration and the key. The Windows service has not been tested yet.
 | `node.json` | `no_relay` | Do not relay for other machines. Default `false`. |
 | `node.json` | `no_interface` | Create no network interface and only relay for others. Needs no root rights. Default `false`. |
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
+| `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
 | `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else in the user's configuration directory. |
 
 If two machines cannot connect directly, no third machine reaches both, and the
@@ -171,7 +189,7 @@ VPS does not relay, they have no connection. `vlan status` then shows
 
 UDP broadcasts and multicasts reach all machines in the virtual LAN. Bonjour on
 macOS ignores this kind of interface, so `.local` names do not work there; use the
-virtual IPs. Avahi on Linux needs `allow-point-to-point=yes`. Section 5 of the
+names above. Avahi on Linux needs `allow-point-to-point=yes`. Section 5 of the
 [design](docs/design.md) has the details.
 
 ### If something does not work
@@ -203,6 +221,7 @@ The tests simulate different NAT types, packet loss, slow routes and outages.
 | `internal/tunnel` | WireGuard and broadcast forwarding |
 | `internal/netif` | Virtual network interface on each platform |
 | `internal/control` | Local control socket |
+| `internal/hosts` | Names of the devices in the hosts file |
 | `internal/service` | Installation as a service of systemd, launchd or Windows |
 | `internal/flow` | Splitting traffic over several paths; not in use yet |
 | `internal/simnet` | Simulated network for the tests |

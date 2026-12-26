@@ -52,6 +52,18 @@ func TestHelp(t *testing.T) {
 	}
 }
 
+func TestMemberName(t *testing.T) {
+	for host, want := range map[string]string{
+		"lab-pc": "lab-pc", "Zephyrs-MacBook-Pro\n": "zephyrs-macbook-pro", "DESKTOP-1A2B": "desktop-1a2b",
+		"pc.example.com": "pc", "my_pc": "mypc", "-x-": "x", "书房": "NAME", "": "NAME",
+		strings.Repeat("a", 62) + "-b": strings.Repeat("a", 62),
+	} {
+		if got := memberName(host); got != want {
+			t.Errorf("%q becomes %q, want %q", host, got, want)
+		}
+	}
+}
+
 func TestMistakes(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for args, want := range map[string]string{
@@ -137,7 +149,7 @@ func TestSetup(t *testing.T) {
 	}
 
 	t.Chdir(vps)
-	if out, err := cli(t, "member", "add", "laptop", key, "-config", serverFile); err != "" || !strings.Contains(out, "Added laptop as 10.9.0.2") {
+	if out, err := cli(t, "member", "add", "laptop", key, "-config", serverFile); err != "" || !strings.Contains(out, "Added laptop as 10.9.0.2") || strings.Contains(out, "cannot be used") {
 		t.Error(out, err)
 	}
 	if err := checkConfig("server", serverFile); err != nil {
@@ -167,8 +179,8 @@ func TestSetup(t *testing.T) {
 	}
 
 	// 10.9.0.4 is taken by hand; only 3, 5 and 6 are left for the others.
-	if _, err := cli(t, "member", "add", "four", other(), "10.9.0.4", "-config", serverFile); err != "" {
-		t.Error(err)
+	if out, err := cli(t, "member", "add", "four_4", other(), "10.9.0.4", "-config", serverFile); err != "" || !strings.Contains(out, "cannot be used in place of the IP") {
+		t.Error(out, err)
 	}
 	for _, want := range []string{"10.9.0.3", "10.9.0.5", "10.9.0.6"} {
 		if out, err := cli(t, "member", "add", "n"+want, other(), "-config", serverFile); err != "" || !strings.Contains(out, want) {
@@ -252,7 +264,7 @@ nas      10.77.0.5  unreachable  -        -
 
 	out.Reset()
 	writeStatus(&out, node.Status{Key: wire.Key{1}}, statusStyle{})
-	if !strings.Contains(out.String(), "member add NAME "+wire.Key{1}.String()) {
+	if !strings.Contains(out.String(), "member add "+suggestName()+" "+wire.Key{1}.String()) {
 		t.Errorf("a new device gets no help:\n%s", &out)
 	}
 }

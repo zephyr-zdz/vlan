@@ -387,6 +387,24 @@ func (n *Node) Members() (netip.Addr, netip.Prefix, map[wire.Key]netip.Addr) {
 	return n.self.IP, n.self.Network, peers
 }
 
+// Names returns the names and virtual IPs of this node and all known peers, or nil
+// until the server has answered.
+func (n *Node) Names() map[string]netip.Addr {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.self.IP.IsValid() {
+		return nil
+	}
+	names := map[string]netip.Addr{}
+	for _, p := range n.peers {
+		if p.info.IP != n.self.IP && n.self.Network.Contains(p.info.IP) {
+			names[p.info.Name] = p.info.IP
+		}
+	}
+	names[n.self.Name] = n.self.IP
+	return names
+}
+
 // Reachable returns the virtual IPs of the peers that have a working path.
 func (n *Node) Reachable() []netip.Addr {
 	n.mu.Lock()

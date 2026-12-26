@@ -137,10 +137,10 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 	if s.Name == "" {
 		fmt.Fprintf(out, "Server:  %s\n\n", server)
 		fmt.Fprintf(out, "This device has not been let into the virtual LAN yet.\n"+
-			"If it is new, run this on the VPS, with a name of your choice:\n\n"+
-			"  sudo vlan member add NAME %s\n\n"+
+			"If it is new, run this on the VPS. You can choose another name:\n\n"+
+			"  sudo vlan member add %s %s\n\n"+
 			"Otherwise the server is down or its UDP port is blocked. Its log tells more:\n\n"+
-			"  sudo vlan logs server\n", s.Key)
+			"  sudo vlan logs server\n", suggestName(), s.Key)
 		return
 	}
 

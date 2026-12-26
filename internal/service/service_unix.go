@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/hosts"
 )
 
 const launchdLabel = "io.github.zephyr-zdz.vlan"
@@ -220,7 +222,7 @@ func (s *system) uninstall(role Role) error {
 				return err
 			}
 		}
-		return errors.Join(os.Remove(definition), os.Remove(s.path(s.program())))
+		return errors.Join(os.Remove(definition), os.Remove(s.path(s.program())), s.forgetNames())
 	}
 	if err := s.run("systemctl", "disable", "--now", unitName(role)); err != nil {
 		return err
@@ -228,12 +230,25 @@ func (s *system) uninstall(role Role) error {
 	if err := os.Remove(definition); err != nil {
 		return err
 	}
+	if role == Node {
+		if err := s.forgetNames(); err != nil {
+			return err
+		}
+	}
 	if !s.installed(Node) && !s.installed(Server) {
 		if err := os.Remove(s.path(s.program())); err != nil {
 			return err
 		}
 	}
 	return s.run("systemctl", "daemon-reload")
+}
+
+// forgetNames removes the names of the devices from the hosts file, in case the node
+// could not do that when it stopped.
+func (s *system) forgetNames() error {
+	file := hosts.System()
+	file.Path = s.path(file.Path)
+	return file.Update(nil)
 }
 
 func unit(o Options) string {
@@ -284,6 +299,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
+ReadWritePaths=-/etc/hosts
 
 [Install]
 WantedBy=multi-user.target

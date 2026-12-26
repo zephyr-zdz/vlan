@@ -117,13 +117,22 @@ type paths = map[string]node.PathKind
 func TestRemovedMember(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newClub(t, simnet.PortRestricted, simnet.PortRestricted, simnet.PortRestricted)
+		if c.nodes[0].Names() != nil {
+			t.Error("names without a server")
+		}
 		c.serve(0, 1, 2)
 		time.Sleep(20 * time.Second)
 		c.want(0, paths{"n1": node.PathDirect, "n2": node.PathDirect})
+		if got := fmt.Sprint(c.nodes[0].Names()); got != "map[n0:10.77.0.2 n1:10.77.0.3 n2:10.77.0.4]" {
+			t.Errorf("names: %s", got)
+		}
 
 		c.serve(0, 1)
 		time.Sleep(3 * time.Second)
 		c.want(0, paths{"n1": node.PathDirect})
+		if got := fmt.Sprint(c.nodes[0].Names()); got != "map[n0:10.77.0.2 n1:10.77.0.3]" {
+			t.Errorf("names after the removal: %s", got)
+		}
 		c.want(1, paths{"n0": node.PathDirect})
 		time.Sleep(10 * time.Minute) // n2 goes on trying
 		c.want(0, paths{"n1": node.PathDirect})
