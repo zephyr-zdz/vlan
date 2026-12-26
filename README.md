@@ -20,7 +20,7 @@ routed. The default route and DNS settings stay as they are.
 | --- | --- |
 | `vlan` | Headless and complete: server, node and command line. Contains no UI code. |
 | `vlan-ui` | Optional graphical front end, for macOS and Windows, where the installers and updates include it; it also builds on Linux. |
-| `VLAN.app` | The same front end in a window of its own, for macOS. [Homebrew](#with-homebrew) installs it from v0.9.0 on. You can also [build it](#the-app-for-macos). |
+| `VLAN.app` | The same front end in a window of its own, for macOS. [Homebrew](#with-homebrew) installs it from the version after v0.9.0 on. You can also [build it](#the-app-for-macos). |
 
 ## Build
 
@@ -161,7 +161,7 @@ brew upgrade vlan && sudo vlan update
 ```
 
 `vlan status`, `vlan-ui` and `VLAN.app` say so if the service is older than they are. Up to
-v0.8.0, `sudo vlan update` always downloads the version that was published last.
+v0.9.0, `sudo vlan update` always downloads the version that was published last.
 
 On macOS, a link brings `VLAN.app` among the applications. It stays valid after updates, but
 Spotlight may not find it:
