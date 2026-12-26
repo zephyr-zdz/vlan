@@ -348,7 +348,7 @@ func TestUninstallRemovesLeftoversOfAnUpdate(t *testing.T) {
 		if err := f.install(source(t, Node, "secret")); err != nil {
 			t.Fatal(err)
 		}
-		left := []string{filepath.Join(filepath.Dir(f.program()), "vlan-previous"), filepath.Join(f.configDir(), "update.json")}
+		left := []string{filepath.Join(filepath.Dir(f.program()), "vlan-previous"), filepath.Join(filepath.Dir(f.program()), "vlan-update.json")}
 		for _, file := range left {
 			if err := os.WriteFile(f.path(file), []byte("x"), 0o600); err != nil {
 				t.Fatal(err)

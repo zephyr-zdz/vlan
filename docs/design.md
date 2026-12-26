@@ -172,9 +172,9 @@ or keeps restarting. A unit from an older version cannot tell, so `vlan` then wa
 moment whether the process stays. `scripts/test-systemd.sh` tests this with the real systemd in
 GitHub Actions.
 
-`vlan update` writes down which services still have to be restarted (`update.json`, beside the
-configuration) before it replaces the program, and keeps the old program as `vlan-previous`
-until all of them run. If it is interrupted, the next run finishes the rest.
+`vlan update` writes down which services still have to be restarted (`vlan-update.json`, beside
+the program, where everyone may read it) before it replaces the program, and keeps the old
+program as `vlan-previous` until all of them run. If it is interrupted, the next run finishes the rest.
 
 `vlan member` edits the configuration of the server and restarts it. It holds a lock on
 `server.json.lock` from reading to writing, so that commands at the same time do not lose

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"testing"
 )
 
@@ -16,7 +17,10 @@ func TestLogFileRotates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { log.file.Close() }() // the one after the rotation
+	defer func() {
+		log.file.Close() // the one after the rotation
+		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
+	}()
 	for _, line := range []string{"one\n", "two\n", "three\n"} {
 		if _, err := log.Write([]byte(line)); err != nil {
 			t.Fatal(err)

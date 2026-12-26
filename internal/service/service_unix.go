@@ -320,7 +320,7 @@ func (s *system) removeUI() error { return s.removeFile(s.ui()) }
 
 // removePrevious removes what an update that failed has left.
 func (s *system) removePrevious() error {
-	return errors.Join(s.removeFile(beside(s.program(), "vlan-previous")), s.removeFile(filepath.Join(s.configDir(), updateState)))
+	return errors.Join(s.removeFile(beside(s.program(), "vlan-previous")), s.removeFile(filepath.Join(filepath.Dir(s.program()), updateState)))
 }
 
 func (s *system) removeFile(path string) error {

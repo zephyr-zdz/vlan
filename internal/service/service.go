@@ -140,10 +140,12 @@ func ReplaceConfig(path string, config []byte) error {
 // UI returns the installed graphical front end, which is optional.
 func UI() string { return beside(Program(), "vlan-ui") }
 
-const updateState = "update.json"
+const updateState = "vlan-update.json"
 
-// UpdateState is the file in which an update notes what it still has to do.
-func UpdateState() string { return filepath.Join(filepath.Dir(ConfigFile(Node)), updateState) }
+// UpdateState is the file in which an update notes what it still has to do. Everyone may
+// look for updates, but not into the directory of the configuration, so it is beside the
+// program.
+func UpdateState() string { return filepath.Join(filepath.Dir(Program()), updateState) }
 
 // PreviousProgram is where an update keeps the program that worked before, until the new
 // one does.
