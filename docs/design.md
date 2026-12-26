@@ -46,14 +46,16 @@ nothing: it replaced the program and kept the key. The installer for Windows set
 machine, which got direct paths to the three others, without loss in 10 pings from each.
 WSL on it reached the Mac by name without a node of its own. After a restart of that
 machine the service came back by itself, about 25 s after the others had noticed that it
-was gone. Updating and uninstalling have not been tried on Windows.
+was gone. Updating worked there too, as the user reported. Uninstalling has not been
+tried on Windows.
 
 That restart showed an error: the probes that were lost while the machine was off counted
 as loss of the direct path, about 50%. The Mac therefore used relays to it for three
 minutes. Now more than ten lost probes in a row count as an interruption and not as loss.
 In simulated restarts of 10 to 60 s the loss was 66 to 82% before, and at most 5% now.
-This has not been tried on real machines. A break of about 2 s can still look like some
-loss.
+When the same machine restarted with this version, it was gone for 23 s, and all three
+others then had a direct path at once, with 0% loss. A break of about 2 s can still look
+like some loss.
 
 Removing a member was tried once, with a node on the VPS that had direct paths to both
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
