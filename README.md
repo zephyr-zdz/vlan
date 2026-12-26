@@ -117,16 +117,13 @@ irm https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/install
 
 It also downloads the driver of the virtual interface from
 [wintun.net](https://www.wintun.net) and adds `vlan` to the search path. Windows may block
-incoming pings and connections on new networks. This allows them for all members of the
-virtual LAN:
-
-```powershell
-New-NetFirewallRule -DisplayName vlan -Direction Inbound -InterfaceAlias vlan-net -Action Allow
-```
+incoming pings and connections on new networks; see [Firewalls](#firewalls).
 
 WSL reaches the virtual LAN through Windows, names included, so it needs no node of its
-own. This was tried with one ping. Other devices reach a service in WSL only through a port that Windows
-forwards.
+own. This was tried with one ping.
+
+A download that stops or takes too long ends the installer with an error, after a few
+attempts and before anything is installed.
 
 ### With Homebrew
 
@@ -171,14 +168,24 @@ the GitHub account.
 | Command | Purpose |
 | --- | --- |
 | `vlan status` | Show the connections. `-w` keeps updating, `-v` adds addresses and keys, `-json` is for scripts. |
+| `vlan doctor DEVICE` | Find out why a device cannot be reached, and what to do next. `-tcp PORT` also tries one of its services, `-json` is for scripts. |
 | `vlan logs` | Show the log of the service. `-f` keeps following it. |
 | `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within seconds. |
 | `sudo vlan update` | Install the version that was published last. `-check` only looks for one. Not for programs that you have built yourself. |
 | `vlan service restart` | Read a configuration that you have edited. |
 | `vlan help COMMAND` | Explain a command. |
-| `vlan-ui` | Show the connections in the browser, in English or Chinese. A click on a name or address copies it. |
+| `vlan-ui` | Show the connections in the browser, in English or Chinese, with their changes in the last 10 minutes and the [services](#list-your-own-services) of the devices. A click on a name or address copies it. |
 
 `vlan status` and `vlan-ui` work without `sudo` for the user who installed the node.
+
+`vlan doctor` checks one thing after the other, from the node on this machine to the
+service on the other one: whether the list of devices is current, where the name leads,
+which interface the system uses, and the path. It only reads, and connects to the other
+device only with `-tcp`. It ends with status 1 if something failed.
+
+`sudo vlan update` can be repeated if it was interrupted. It then finishes the services that
+still run the old version, even if the program is new already. Until all of them run, it
+keeps the program from before as `vlan-previous`, beside the installed one.
 
 A removed device cannot join again, and the others drop it as soon as they hear from
 the server. That takes seconds, or until a device is online again. This needs the
@@ -195,8 +202,10 @@ ssh USER@lab-pc
 
 The node adds these names to the hosts file of the system while it runs, in lines that
 end with `# added by vlan`. It leaves all other lines alone. The short name is left out
-if the file already has it or if it is the name of the machine itself; the long one
-always works. Names may only have the letters a to z, digits and hyphens. The commands
+if the file already has it or if it is the name of the machine itself. The long one is only
+left out if the file has another entry for it. `vlan status` and `vlan-ui` then say which
+name or address to use instead. Two devices cannot have names that differ only in case.
+Names may only have the letters a to z, digits and hyphens. The commands
 that `vlan` prints for adding a device suggest the name that the system has.
 
 With `no_hosts` in `node.json` the node does not touch the file. If an editor replaces
@@ -230,6 +239,7 @@ Uninstalling has not been tested on Windows yet.
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
 | `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
 | `node.json` | `no_discovery` | Do not tell the other devices which services run on this one, and do not show theirs. Default `false`. |
+| `node.json` | `services` | Services that the other devices list; see [below](#list-your-own-services). Default: none. |
 | `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else in the user's configuration directory. |
 
 If two machines cannot connect directly, no third machine reaches both, and the
@@ -288,15 +298,107 @@ printers and AirPlay, does not appear, and their own `.local` names do not work;
 the names above. Avahi on Linux needs `allow-point-to-point=yes`. Section 5 of the
 [design](docs/design.md) has the details.
 
+### List your own services
+
+A device can tell the others about services that run on it, such as a photo gallery or a
+game server. Add them to `node.json` on that device, and restart the node with
+`sudo vlan service restart node`:
+
+```json
+"services": [
+  {"name": "Photos", "port": 8080, "protocol": "https"},
+  {"name": "Minecraft", "port": 25565, "protocol": "tcp"}
+],
+```
+
+`vlan-ui` lists them with their addresses, with a link for `http` and `https`, and so does
+`vlan status -v`. The protocol can also be `udp`. A device can have 8 of them, and a name can
+have 40 bytes. Every member sees the list, but the server does not. It is only
+what you wrote down: nobody checks whether a service runs, and it opens no firewall. The
+services of a device disappear while it cannot be reached.
+
+This needs a version after 0.6.0 on both devices. Versions up to 0.6.0 do not start with
+`services` in `node.json`, so remove it before you go back to one.
+
+### Firewalls
+
+If a device answers but one of its services does not, its firewall may block the virtual
+interface. Allow only what you need. These examples are for the network `10.77.0.0/24`;
+`vlan status` shows yours. Put the address of a single device there instead to allow only
+that one. They follow the documentation of the two firewalls and have not been tried on
+real machines yet.
+
+**Windows**, in a PowerShell that runs as administrator. The first command allows pings, the
+second one a TCP port, here SSH. For UDP, write `UDP`:
+
+```powershell
+New-NetFirewallRule -DisplayName 'vlan ping' -Direction Inbound -InterfaceAlias vlan-net -RemoteAddress 10.77.0.0/24 -Protocol ICMPv4 -IcmpType 8 -Action Allow
+```
+
+```powershell
+New-NetFirewallRule -DisplayName 'vlan ssh' -Direction Inbound -InterfaceAlias vlan-net -RemoteAddress 10.77.0.0/24 -Protocol TCP -LocalPort 22 -Action Allow
+```
+
+Show these rules, and remove one:
+
+```powershell
+Get-NetFirewallRule -DisplayName 'vlan *' | Select-Object DisplayName, Enabled, Action
+```
+
+```powershell
+Remove-NetFirewallRule -DisplayName 'vlan ssh'
+```
+
+A rule for Windows is not enough for a service in WSL. With the default network of WSL,
+Windows also has to forward the port, for example with `netsh interface portproxy`, and the
+rule then belongs to the port at which Windows listens. A port forwarded that way
+may be open on the other interfaces of Windows too, unless it listens only at the virtual IP.
+
+**Linux with ufw.** Its default rules allow pings already. This allows one TCP port; for
+UDP, write `udp`:
+
+```bash
+sudo ufw allow in on vlan-net from 10.77.0.0/24 to any port 22 proto tcp
+```
+
+Show the rules, and remove this one:
+
+```bash
+sudo ufw status numbered
+```
+
+```bash
+sudo ufw delete allow in on vlan-net from 10.77.0.0/24 to any port 22 proto tcp
+```
+
+**Everything**, if you trust all members with every service of the device, also those that you
+install later. Broadcasts, which many games use to find each other, may need it, or a rule
+for the UDP port of the game:
+
+```powershell
+New-NetFirewallRule -DisplayName 'vlan all' -Direction Inbound -InterfaceAlias vlan-net -Action Allow
+```
+
+```bash
+sudo ufw allow in on vlan-net
+```
+
 ### If something does not work
+
+Start with `vlan doctor DEVICE`, and add `-tcp PORT` if only one service is missing.
 
 - **The server is `not connected`**: on the VPS, run `sudo vlan logs server`. If it
   says that it ignored a device that is not a member, compare the key with the one that
   `vlan status` shows on your device and add it. If the device does not show up at all,
   its packets do not arrive: check both firewalls and the address in `node.json`.
-- **`ping` works but programs cannot connect**: the firewall of the other machine
-  blocks the virtual interface. With ufw, `sudo ufw allow in on vlan-net` opens it
-  for all members of the virtual LAN.
+- **The server does not start**: `vlan service install` and `restart` wait until the server
+  really runs, and say so if it does not. The reason is in `sudo vlan logs server`, for
+  example another program at the same port.
+- **`ping` works but programs cannot connect**: the service does not run, listens only on
+  127.0.0.1, or the firewall of the other machine blocks it; see [Firewalls](#firewalls).
+- **The connection was bad a moment ago**: `vlan-ui` shows when the path to each device changed
+  in the last 10 minutes and why. "Export without names" saves this as a file without names,
+  addresses and keys, to show to others.
 
 ## Test
 
@@ -322,6 +424,7 @@ the Worker needs a recent Node.js (tried with version 26) and is skipped without
 | `internal/control` | Local control socket |
 | `internal/hosts` | Names of the devices in the hosts file |
 | `internal/discovery` | Services of the other devices, as in Finder |
+| `internal/filelock` | Locks for files that several commands change |
 | `internal/service` | Installation as a service of systemd, launchd or Windows |
 | `internal/flow` | Splitting traffic over several paths; not in use yet |
 | `internal/simnet` | Simulated network for the tests |

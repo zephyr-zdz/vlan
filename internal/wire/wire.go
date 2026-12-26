@@ -116,6 +116,8 @@ type Peer struct {
 // Ping probes one path to a peer.
 type Ping struct {
 	Tx uint64 `json:"tx"`
+	// Offers asks for the services that the peer offers.
+	Offers bool `json:"offers,omitempty"`
 }
 
 // Pong answers the Ping with the same transaction ID.
@@ -125,6 +127,11 @@ type Pong struct {
 	Services []uint16 `json:"services,omitempty"`
 	// OS is the operating system, as Go calls it. It is only told with Services.
 	OS string `json:"os,omitempty"`
+	// OffersRev changes with the offers. It is 0 if there are none, and in versions that
+	// do not know them.
+	OffersRev uint32 `json:"offers_rev,omitempty"`
+	// Offers are only told to a node that asks, because they can be long.
+	Offers []Offer `json:"offers,omitempty"`
 }
 
 // Introduce asks a node to introduce the sender to another peer, while the server

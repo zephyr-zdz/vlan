@@ -43,3 +43,18 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 20px; margi
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 #commands p { margin: 14px 0 0; }
+a { color: var(--muted); }
+a:hover { color: var(--text); }
+a:focus-visible, summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 2px; }
+h2 { margin: 0; padding: 14px 16px 6px; font-size: 15px; font-weight: 600; }
+#offers tr:last-child td { border-bottom: 0; }
+.title { display: flex; justify-content: space-between; align-items: baseline; }
+.title a { padding-right: 16px; font-size: 13px; }
+.timeline { padding: 10px 16px 14px; border-top: 1px solid var(--line); }
+.timeline summary { display: grid; grid-template-columns: 140px 1fr; gap: 16px; align-items: center; cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.timeline svg { display: block; width: 100%; height: 18px; border-radius: 4px; background: var(--bg); }
+.timeline rect { fill: currentColor; }
+.timeline .loss { fill: var(--bg); }
+.timeline ol { margin: 10px 0 0; padding: 0; list-style: none; font-size: 13px; font-variant-numeric: tabular-nums; }
+.timeline time { display: inline-block; min-width: 84px; color: var(--muted); }
+.scale { display: flex; justify-content: space-between; margin: 0; padding: 0 16px 12px 172px; color: var(--muted); font-size: 12px; }

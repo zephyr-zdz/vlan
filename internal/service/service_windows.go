@@ -177,8 +177,9 @@ func Uninstall(role Role) (string, error) {
 	if err := s.Delete(); err != nil {
 		return "", err
 	}
-	return configDir(), errors.Join(hosts.System().Update(nil), changePath(withoutDir),
-		makeWay(Program()), makeWay(UI()), makeWay(filepath.Join(programDir(), "wintun.dll")))
+	_, err = hosts.System().Update(nil)
+	return configDir(), errors.Join(err, changePath(withoutDir),
+		makeWay(Program()), makeWay(UI()), makeWay(PreviousProgram()), makeWay(UpdateState()), makeWay(filepath.Join(programDir(), "wintun.dll")))
 }
 
 // makeWay removes a program. Windows does not allow that while it runs, and it may be

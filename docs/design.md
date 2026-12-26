@@ -131,7 +131,8 @@ There are two binaries:
 - `vlan-ui` is the optional graphical front end. It only talks to a running node
   and holds no keys or network logic.
 
-A node serves its state as HTTP on a local control socket (`GET /v1/status`). The
+A node serves its state as HTTP on a local control socket (`GET /v1/status`, and
+`GET /v1/history` for section 7). The
 socket is a Unix domain socket on all three platforms, since Windows 10 and later
 support them. Only the owner can access it. A node that runs as root uses
 `/var/run/vlan/control.sock` and gives access to the user who ran `sudo`, or who
@@ -144,7 +145,18 @@ because a service must not run a program that an ordinary user can replace. On L
 the node keeps only the capabilities it needs, and the server runs as a temporary
 user without privileges.
 
-`vlan member` edits the configuration of the server and restarts it. This interrupts
+The unit of the server has `Type=notify`: the server tells systemd that it is ready once it
+has its port. After a restart, `vlan` waits for that and reports an error if the server ends
+or keeps restarting. A unit from an older version cannot tell, so `vlan` then watches for a
+moment whether the process stays. This was only tested with a simulated systemd.
+
+`vlan update` writes down which services still have to be restarted (`update.json`, beside the
+configuration) before it replaces the program, and keeps the old program as `vlan-previous`
+until all of them run. If it is interrupted, the next run finishes the rest.
+
+`vlan member` edits the configuration of the server and restarts it. It holds a lock on
+`server.json.lock` from reading to writing, so that commands at the same time do not lose
+each other's changes. The restart interrupts
 no connection, since nodes keep their direct paths and register again. The server
 does not answer unknown nodes, but logs the key of one at most every 30 seconds, so
 that a forgotten device can be told from a blocked port. Such a key is not proven to
@@ -152,7 +164,9 @@ belong to anyone; compare it with the device before adding it.
 
 `vlan-ui` serves an embedded page on a random loopback port and opens it in the
 default browser. The URL contains a random token and the `Host` header is
-checked, so other local users and web pages cannot read the status. A native
+checked, so other local users and web pages cannot read the status. The page shows text from
+other devices only as text. It makes links only for `http` and `https`, and requests nothing
+from them by itself. A native
 window and a tray icon need a third-party toolkit and are planned for M4.
 
 ## 4. Identity and packet format
@@ -243,6 +257,10 @@ and `NAME.vlan`. This needs no DNS server and no change to the DNS settings.
   tried with the same mounts in bubblewrap, not with the service.
 - On one Mac and two Ubuntu machines all names worked in all directions. A short name
   takes precedence over the same name from DNS, such as that of Tailscale's MagicDNS.
+- The node locks the file, and reads it again right before it writes, since other programs
+  change it without a lock. A change in the moment of writing can still get lost.
+- A name that cannot be used, for example because the file has another entry for it, is part
+  of the status, so that `vlan status`, `vlan-ui` and `vlan doctor` can tell what to use.
 - A device that has been offline since the node started has no name yet.
 
 **Discovery.** File shares, screen sharing and SSH of the other devices appear by
@@ -273,10 +291,27 @@ device, as long as it can reach the device.
 - Not done: Avahi on Linux and WS-Discovery on Windows for showing services there, and
   passing on what devices announce themselves, such as printers and AirPlay.
 
+**Services that the owner lists.** `services` in `node.json` has names, ports and protocols of
+services that the other devices show, on every system.
+
+- Each answer to a probe (`Pong`) carries a number that changes with the list. A node that does
+  not know this list yet asks for it in its next probe (`Ping`). So the list costs nothing
+  while it stays the same, and a lost packet only delays it. An answer without the number, as
+  from an older version, empties the list.
+- With 8 services and names of 40 bytes, the longest answer has 985 bytes when it is relayed,
+  headers included.
+- The receiver checks the list like the sender: a name can only have printable
+  characters, and the protocol has to be `tcp`, `udp`, `http` or `https`. The address is always
+  the virtual IP of the device that sent it, so a member cannot point to another one.
+- The list is independent of `no_discovery`, since the owner wrote it down on purpose. It is
+  not registered with Bonjour.
+
 ## 6. Rendezvous
 
 1. Every 25 s a node sends `Register` with its local endpoints. If the server
-   name has both A and AAAA records, it registers over both families.
+   name has both A and AAAA records, it registers over both families. For relaying
+   it uses the address that answers. If another one has answered the last registration
+   for 1 s and this one has not, the node changes to the other one.
 2. The server records the source address it saw (the NAT mapping) and answers
    `Registered` with the observed endpoint and the node's virtual IP.
 3. The server sends one `Peer` message for each other online node. Using one
@@ -360,6 +395,13 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
 - After an outage the direct path has to last 5 s before it replaces a working relay.
   This time doubles, up to a minute, if it fails again within five minutes.
 - Punching is retried every minute while a peer is reachable only through a relay.
+
+**History.** A node remembers for 10 minutes when the path to each peer changed and why, with
+the loss and latency of the path before, and the quality of the path in use: every 5 s,
+and every second while something is wrong. This is at most 100 changes and 600 samples for
+each peer, only in memory, with names but without keys, addresses or traffic. A change between two
+addresses of the direct path does not count. `vlan-ui` draws it, and exports it with numbers
+instead of names.
 
 Expected result by NAT type, which the simulated-network tests check:
 

@@ -35,10 +35,14 @@ func installService(ctx context.Context, role service.Role, config string, out i
 			return errors.New("a node is running already, probably in a terminal; stop it there with Ctrl-C first")
 		}
 	}
-	if err := service.Install(service.Options{Role: role, Config: config, User: statusUser()}); err != nil {
+	err := service.Install(service.Options{Role: role, Config: config, User: statusUser()})
+	if err != nil && !errors.Is(err, service.ErrNotReady) {
 		return err
 	}
 	fmt.Fprintf(out, "Installed the %s service. It starts with the machine.\nIts configuration is now %s\n", role, service.ConfigFile(role))
+	if err != nil {
+		return explainNotReady(err)
+	}
 	return waitForService(ctx, role, out)
 }
 
@@ -48,11 +52,17 @@ func restartService(ctx context.Context, role service.Role, out io.Writer) error
 			return fmt.Errorf("not restarted, because the configuration has a mistake: %w", err)
 		}
 	}
-	if err := service.Restart(role); err != nil {
+	if err := service.Restart(role); errors.Is(err, service.ErrNotReady) {
+		return explainNotReady(err)
+	} else if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Restarted the %s service.\n", role)
 	return waitForService(ctx, role, out)
+}
+
+func explainNotReady(err error) error {
+	return fmt.Errorf("%w; see why with: sudo vlan logs server", err)
 }
 
 func uninstallService(role service.Role, out io.Writer) error {
@@ -159,9 +169,15 @@ func showLogs(ctx context.Context, role service.Role, follow bool, out io.Writer
 // checkConfig finds mistakes before a working service is replaced.
 func checkConfig(role service.Role, path string) error {
 	if role == service.Node {
-		var config nodeConfig
+		config := nodeConfig{Listen: ":0"}
 		if err := loadConfig(path, &config); err != nil {
 			return err
+		}
+		if _, err := listenAddress(config.Listen); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if err := config.checkServices(); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
 		}
 		if config.Server.Address == "" || config.Server.PublicKey == (wire.Key{}) {
 			return fmt.Errorf("%s: the server needs an address and a public_key", path)
@@ -169,9 +185,12 @@ func checkConfig(role service.Role, path string) error {
 		_, err := loadIdentity(beside(path, config.PrivateKeyFile))
 		return err
 	}
-	var config serverConfig
+	config := serverConfig{Listen: ":" + defaultPort}
 	if err := loadConfig(path, &config); err != nil {
 		return err
+	}
+	if _, err := listenAddress(config.Listen); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	id, err := loadIdentity(beside(path, config.PrivateKeyFile))
 	if err != nil {
@@ -194,7 +213,7 @@ func statusUser() string {
 
 func waitForService(ctx context.Context, role service.Role, out io.Writer) error {
 	if role == service.Server {
-		fmt.Fprintln(out, "Check that it runs with: vlan logs server")
+		fmt.Fprintln(out, "It is running.") // or there would have been an error
 		return nil
 	}
 	socket, err := control.SystemSocket()

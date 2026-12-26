@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -34,7 +35,11 @@ func TestStatusRoundTrip(t *testing.T) {
 	done := make(chan error, 1)
 	want := node.Status{Name: "a", IP: netip.MustParseAddr("10.77.0.2"), Connected: true,
 		Peers: []node.PeerStatus{{Name: "b", Path: node.PathRelay}}}
-	go func() { done <- Serve(ctx, listener, func() node.Status { return want }) }()
+	source := Source{
+		Status:  func() node.Status { return want },
+		History: func() node.History { return node.History{Peers: []node.PeerHistory{{Name: "b"}}} },
+	}
+	go func() { done <- Serve(ctx, listener, source) }()
 
 	got, err := Status(ctx, socket)
 	if err != nil {
@@ -43,6 +48,12 @@ func TestStatusRoundTrip(t *testing.T) {
 	if got.Name != want.Name || got.IP != want.IP || !got.Connected ||
 		len(got.Peers) != 1 || got.Peers[0].Path != node.PathRelay {
 		t.Fatalf("got %+v", got)
+	}
+	if h, err := History(ctx, socket); err != nil || len(h.Peers) != 1 || h.Peers[0].Name != "b" {
+		t.Fatalf("got %+v, %v", h, err)
+	}
+	if err := get(ctx, socket, "/v1/later", nil); !errors.Is(err, ErrTooOld) {
+		t.Fatalf("a request that the node does not know: %v", err)
 	}
 	cancel()
 	if err := <-done; err != nil {

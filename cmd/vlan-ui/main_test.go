@@ -10,14 +10,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/node"
 )
 
 func TestHandler(t *testing.T) {
 	const host = "127.0.0.1:1234"
 	var failure error
-	handler := newHandler(host, "secret", "my-laptop", func(context.Context) (node.Status, error) {
-		return node.Status{Name: "laptop"}, failure
+	handler := newHandler(host, "secret", "my-laptop", source{
+		status: func(context.Context) (node.Status, error) { return node.Status{Name: "laptop"}, failure },
+		history: func(context.Context) (node.History, error) {
+			return node.History{Peers: []node.PeerHistory{{Name: "nas"}}}, failure
+		},
 	})
 	get := func(host, path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
@@ -35,6 +39,10 @@ func TestHandler(t *testing.T) {
 		{host, "/secret/app.js", 200, "fetch"},
 		{host, "/secret/status", 200, `"name":"laptop"`},
 		{host, "/secret/status", 200, `"suggested_name":"my-laptop"`},
+		{host, "/secret/history", 200, `"name":"nas"`},
+		{host, "/secret/export", 200, `"name": "device-1"`},
+		{host, "/wrong/history", 404, ""},
+		{"evil.example:1234", "/secret/export", 403, ""},
 		{host, "/", 404, ""},
 		{host, "/status", 404, ""},
 		{host, "/wrong/status", 404, ""},
@@ -54,5 +62,9 @@ func TestHandler(t *testing.T) {
 		if w := get(host, "/secret/status"); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), want) {
 			t.Errorf("without a node: got %d %s, want %s", w.Code, w.Body, want)
 		}
+	}
+	failure = control.ErrTooOld
+	if w := get(host, "/secret/history"); w.Code != http.StatusNotFound {
+		t.Errorf("the history of an older node: got %d", w.Code)
 	}
 }

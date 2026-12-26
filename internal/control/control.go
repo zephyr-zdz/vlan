@@ -17,7 +17,10 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/node"
 )
 
-const statusPath = "/v1/status"
+const (
+	statusPath  = "/v1/status"
+	historyPath = "/v1/history"
+)
 
 // SystemSocket returns the socket of a node that runs as a service or as root.
 func SystemSocket() (string, error) {
@@ -110,13 +113,17 @@ func isSocket(path string) bool {
 	return err == nil && info.Mode()&(os.ModeSocket|os.ModeIrregular) != 0
 }
 
+// Source is what a node shows to local programs.
+type Source struct {
+	Status  func() node.Status
+	History func() node.History
+}
+
 // Serve answers requests until ctx is cancelled. It closes listener.
-func Serve(ctx context.Context, listener net.Listener, status func() node.Status) error {
+func Serve(ctx context.Context, listener net.Listener, source Source) error {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+statusPath, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(status()) // the client may have gone away
-	})
+	mux.HandleFunc("GET "+statusPath, func(w http.ResponseWriter, _ *http.Request) { answer(w, source.Status()) })
+	mux.HandleFunc("GET "+historyPath, func(w http.ResponseWriter, _ *http.Request) { answer(w, source.History()) })
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	defer context.AfterFunc(ctx, func() { server.Close() })()
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
@@ -125,26 +132,47 @@ func Serve(ctx context.Context, listener net.Listener, status func() node.Status
 	return nil
 }
 
+func answer(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value) // the client may have gone away
+}
+
+// ErrTooOld means that the running node does not know the request yet.
+var ErrTooOld = errors.New("the running node is an older version")
+
 // Status queries the node that listens on socket.
-func Status(ctx context.Context, socket string) (node.Status, error) {
-	var status node.Status
+func Status(ctx context.Context, socket string) (status node.Status, err error) {
+	err = get(ctx, socket, statusPath, &status)
+	return status, err
+}
+
+// History asks the node that listens on socket what happened to its connections.
+func History(ctx context.Context, socket string) (history node.History, err error) {
+	err = get(ctx, socket, historyPath, &history)
+	return history, err
+}
+
+func get(ctx context.Context, socket, path string, value any) error {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return new(net.Dialer).DialContext(ctx, "unix", socket)
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://vlan"+statusPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://vlan"+path, nil)
 	if err != nil {
-		return status, err
+		return err
 	}
 	resp, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Do(req)
 	if err != nil {
-		return status, fmt.Errorf("cannot reach a running node at %s: %w", socket, err)
+		return fmt.Errorf("cannot reach a running node at %s: %w", socket, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return status, fmt.Errorf("control socket returned %s", resp.Status)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return json.NewDecoder(resp.Body).Decode(value)
+	case http.StatusNotFound:
+		return ErrTooOld
 	}
-	return status, json.NewDecoder(resp.Body).Decode(&status)
+	return fmt.Errorf("control socket returned %s", resp.Status)
 }

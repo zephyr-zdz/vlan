@@ -39,7 +39,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Routes to a physical subnet | [Managed routes](https://docs.zerotier.com/route-between-phys-and-virt/) | ❌ | WireGuard accepts only the one address of each device so far. |
 | Default route, exit node | [Opt-in](https://docs.zerotier.com/exitnode/) | ➖ | This is a virtual LAN and not a tunnel for all traffic. |
 | DNS settings | [Opt-in, limited on Linux](https://docs.zerotier.com/dns-management/) | ➖ | DNS stays untouched. |
-| Names for devices | [Not by itself](https://docs.zerotier.com/dns-management/); a separate program | ✅ | `NAME` and `NAME.vlan`, through the hosts file. No DNS server. |
+| Names for devices | [Not by itself](https://docs.zerotier.com/dns-management/); a separate program | ✅ | `NAME` and `NAME.vlan`, through the hosts file. No DNS server. Names that clash are reported. |
 
 ## Connections
 
@@ -80,6 +80,8 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Background service | Yes | ✅ | Tried on Linux, macOS and Windows. |
 | Restart by itself after a reboot | Yes | ✅ | Tried on Linux. |
 | Mobile devices | [Yes, without broadcasts](https://docs.zerotier.com/bridging/) | ➖ | Out of scope for now. |
+| List of services | Not stated | 🧪 | `services` in `node.json`, shown by `vlan-ui` and `vlan status -v`. Nothing checks whether they run. |
+| Diagnosis | Not stated | 🧪 | `vlan doctor` finds the first thing that does not work; `vlan-ui` shows the changes of the last 10 minutes. |
 
 ## Suggested order for what is missing
 

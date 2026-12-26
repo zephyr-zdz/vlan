@@ -100,6 +100,7 @@ func TestUpdate(t *testing.T) {
 			var calls []string
 			u := updater{
 				url: server.URL + "/x", platform: test.platform, program: filepath.Join(dir, "vlan"), ui: uiFile, roles: both,
+				state: filepath.Join(dir, "update.json"), previous: filepath.Join(dir, "vlan-previous"),
 				builtAt: func(program string) time.Time {
 					if program == filepath.Join(dir, "vlan") {
 						return time.Unix(1e9, 0)
@@ -134,6 +135,9 @@ func TestUpdate(t *testing.T) {
 			if (err == nil) != test.ok || !strings.Contains(out.String(), test.want) || strings.Join(calls, " ") != test.calls {
 				t.Errorf("installed %q, error %v, output:\n%s", calls, err, &out)
 			}
+			if _, err := os.Stat(u.state); (err == nil) != (test.fail != "") {
+				t.Errorf("the update is noted as unfinished: %v", err == nil)
+			}
 			if left, _ := os.ReadDir(temp); len(left) != 0 {
 				t.Errorf("files remain: %v", left)
 			}
@@ -144,5 +148,104 @@ func TestUpdate(t *testing.T) {
 func TestUpdateOfOwnBuild(t *testing.T) {
 	if _, err := cli(t, "update"); !strings.Contains(err, "built from source") {
 		t.Errorf("got %q", err)
+	}
+}
+
+// The first role gets the new program, and then something goes wrong.
+func TestUpdateIsFinishedLater(t *testing.T) {
+	files := map[string]string{}
+	publish := func(program string) {
+		files["/SHA256SUMS"] = checksum([]byte(program)) + "  vlan-linux-amd64\n"
+		files["/vlan-linux-amd64"] = program
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(files[r.URL.Path]))
+	}))
+	defer server.Close()
+	for name, test := range map[string]struct {
+		interrupt bool   // instead of an error
+		newer     bool   // another version is published before the second attempt
+		calls     string // of the second attempt
+	}{
+		"error":         {calls: "node"},
+		"interruption":  {interrupt: true, calls: "node"},
+		"newer version": {newer: true, calls: "server node"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			publish("second")
+			dir := t.TempDir()
+			read := func(name string) string {
+				data, _ := os.ReadFile(filepath.Join(dir, name)) // empty if it does not exist
+				return string(data)
+			}
+			var calls []string
+			broken := true
+			u := updater{
+				url: server.URL, platform: "linux-amd64", program: filepath.Join(dir, "vlan"),
+				state: filepath.Join(dir, "update.json"), previous: filepath.Join(dir, "vlan-previous"),
+				roles:   []service.Role{service.Server, service.Node},
+				builtAt: func(string) time.Time { return time.Time{} },
+				install: func(_ context.Context, program string, role service.Role) error {
+					calls = append(calls, string(role))
+					if role == service.Node && broken {
+						if test.interrupt {
+							panic("interrupted")
+						}
+						return errors.New("on purpose")
+					}
+					data, err := os.ReadFile(program)
+					if err != nil {
+						return err
+					}
+					return os.WriteFile(filepath.Join(dir, "vlan"), data, 0o700)
+				},
+			}
+			if err := os.WriteFile(u.program, []byte("first"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			run := func(check bool) (out string, err error) {
+				calls = nil
+				defer func() {
+					if p := recover(); p != nil {
+						err = errors.New("interrupted")
+					}
+				}()
+				var buffer bytes.Buffer
+				err = u.run(t.Context(), check, &buffer)
+				return buffer.String(), err
+			}
+			_, err := run(false)
+			if err == nil || !test.interrupt && (!strings.Contains(err.Error(), "sudo vlan update") || !strings.Contains(err.Error(), u.previous+"' service install node -config")) {
+				t.Errorf("first attempt: %v", err)
+			}
+			if read("vlan") != "second" || read("vlan-previous") != "first" {
+				t.Errorf("program %q, previous %q", read("vlan"), read("vlan-previous"))
+			}
+			want := "second"
+			if test.newer {
+				want = "third"
+				publish(want)
+			} else if out, err := run(true); err != nil || !strings.Contains(out, "interrupted before the node") || calls != nil {
+				t.Errorf("check: %q, %v, installed %q", out, err, calls)
+			}
+			// It does not work at once either. The program that worked must survive.
+			if _, err := run(false); err == nil || read("vlan-previous") != "first" {
+				t.Errorf("second attempt: %v, previous %q", err, read("vlan-previous"))
+			}
+			broken = false
+			if test.newer {
+				publish("fourth")
+				want = "fourth"
+			}
+			if out, err := run(false); err != nil || strings.Join(calls, " ") != test.calls {
+				t.Errorf("third attempt: %q, %v, installed %q", out, err, calls)
+			}
+			if read("vlan") != want || exists(u.state) || exists(u.previous) {
+				t.Errorf("program %q, left state %v and previous program %v", read("vlan"), exists(u.state), exists(u.previous))
+			}
+			if out, err := run(false); err != nil || !strings.Contains(out, "newest version") || calls != nil {
+				t.Errorf("afterwards: %q, %v, installed %q", out, err, calls)
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -17,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/filelock"
 )
 
 // Domain follows the names of the devices. There is no such domain on the internet.
@@ -37,6 +40,8 @@ var reserved = []string{"localhost", "wpad", "isatap"}
 type File struct {
 	Path     string
 	Hostname string // of this machine; its short form keeps its meaning
+
+	beforeWrite func() // for tests
 }
 
 // System returns the hosts file of the system.
@@ -57,20 +62,116 @@ func Valid(name string) bool {
 		})
 }
 
-// Update replaces the names in the file. Names that are not valid are left out.
-func (f File) Update(names map[string]netip.Addr) error {
-	old, err := os.ReadFile(f.Path)
-	if errors.Is(err, fs.ErrNotExist) && len(names) == 0 {
-		return nil
-	} else if err != nil {
-		return err
+// Problem is the reason why the name of a device does not lead to it.
+type Problem string
+
+const (
+	Invalid   Problem = "invalid"    // it cannot be a host name
+	Duplicate Problem = "duplicate"  // another device has the same one, apart from case
+	InUse     Problem = "in-use"     // the file has another line for the long name
+	ShortUsed Problem = "short-used" // only the long name leads to the device
+)
+
+const (
+	attempts = 5 // while others keep changing the file
+	lockWait = 2 * time.Second
+)
+
+var errChanged = errors.New("the file kept changing")
+
+// Update replaces the names in the file. It returns those that do not lead to their
+// devices.
+func (f File) Update(names map[string]netip.Addr) (map[string]Problem, error) {
+	for range attempts {
+		problems, err := f.update(names)
+		if !errors.Is(err, errChanged) {
+			return problems, err
+		}
 	}
-	return write(f.Path, old, f.edit(old, names))
+	return nil, fmt.Errorf("%s: %w", f.Path, errChanged)
 }
 
-// edit returns the content of the file with other names. A short name that is in use
-// already is left out, so that it keeps its meaning.
-func (f File) edit(old []byte, names map[string]netip.Addr) []byte {
+// update makes one attempt. It returns errChanged if someone else changed the file in the
+// meantime. Between the last check and the end of the write, a few microseconds remain in
+// which a program that does not know about the lock can still lose a change.
+func (f File) update(names map[string]netip.Addr) (map[string]Problem, error) {
+	old, err := os.ReadFile(f.Path)
+	if errors.Is(err, fs.ErrNotExist) && len(names) == 0 {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if content, problems := f.edit(old, names); bytes.Equal(old, content) {
+		return problems, nil // this needs no right to write
+	}
+	file, err := os.OpenFile(f.Path, os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	release, err := filelock.Lock(file, lockWait)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", f.Path, err)
+	}
+	defer release()
+	if old, err = readAll(file); err != nil {
+		return nil, err
+	}
+	content, problems := f.edit(old, names)
+	if f.beforeWrite != nil {
+		f.beforeWrite()
+	}
+	if now, err := readAll(file); err != nil {
+		return nil, err
+	} else if !bytes.Equal(now, old) || !f.is(file) {
+		return nil, errChanged
+	}
+	if err := write(file, old, content); err != nil {
+		return nil, err
+	}
+	if !f.is(file) {
+		return nil, errChanged // the names went into a file that is gone
+	}
+	return problems, nil
+}
+
+// is reports whether the path still leads to the open file.
+func (f File) is(file *os.File) bool {
+	opened, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	current, err := os.Stat(f.Path)
+	return err == nil && os.SameFile(opened, current)
+}
+
+func readAll(file *os.File) ([]byte, error) {
+	return io.ReadAll(io.NewSectionReader(file, 0, 1<<62))
+}
+
+// Find returns the addresses that the file has for a name.
+func (f File) Find(name string) ([]netip.Addr, error) {
+	content, err := os.ReadFile(f.Path)
+	if err != nil {
+		return nil, err
+	}
+	var found []netip.Addr
+	for line := range bytes.Lines(content) {
+		entry, _, _ := strings.Cut(string(line), "#")
+		fields := strings.Fields(entry)
+		if len(fields) < 2 || !slices.ContainsFunc(fields[1:], func(n string) bool { return strings.EqualFold(n, name) }) {
+			continue
+		}
+		if ip, err := netip.ParseAddr(fields[0]); err == nil {
+			found = append(found, ip)
+		}
+	}
+	return found, nil
+}
+
+// edit returns the content of the file with other names, and the problems with them. A
+// short name that is in use already is left out, so that it keeps its meaning.
+func (f File) edit(old []byte, names map[string]netip.Addr) ([]byte, map[string]Problem) {
 	hostname, _, _ := strings.Cut(strings.ToLower(f.Hostname), ".")
 	used := map[string]bool{hostname: true}
 	for _, name := range reserved {
@@ -94,54 +195,65 @@ func (f File) edit(old []byte, names map[string]netip.Addr) []byte {
 	if len(names) > 0 && len(content) > 0 && content[len(content)-1] != '\n' {
 		content = append(content, newline...)
 	}
+	problems := map[string]Problem{}
+	added := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		short := strings.ToLower(name)
 		long := short + "." + Domain
-		if !Valid(name) || used[long] {
+		switch {
+		case !Valid(name):
+			problems[name] = Invalid
+			continue
+		case added[short]:
+			problems[name] = Duplicate
+			continue
+		case used[long]:
+			problems[name] = InUse
 			continue
 		}
 		all := long
 		if !used[short] {
 			all += " " + short
+		} else { // for this machine itself nobody needs to know
+			problems[name] = ShortUsed
 		}
-		used[long], used[short] = true, true
+		added[short] = true
 		content = fmt.Appendf(content, "%v\t%s\t%s%s", names[name], all, mark, newline)
 	}
-	return content
+	return content, problems
 }
 
 // write changes the file in place, starting with the first difference. Replacing the
 // file is not possible, because the service on Linux may write to this file only, but
 // not to its directory.
-func write(path string, old, new []byte) error {
-	if bytes.Equal(old, new) {
-		return nil
-	}
+func write(file *os.File, old, new []byte) error {
 	same := 0
 	for same < min(len(old), len(new)) && old[same] == new[same] {
 		same++
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
+	if _, err := file.WriteAt(new[same:], int64(same)); err != nil {
 		return err
 	}
-	_, err = file.WriteAt(new[same:], int64(same))
-	if err == nil {
-		err = file.Truncate(int64(len(new)))
+	if len(new) < len(old) {
+		return file.Truncate(int64(len(new)))
 	}
-	return errors.Join(err, file.Close())
+	return nil
 }
 
 // Run keeps the file up to date until ctx is cancelled, and then removes the names.
 // While the names are nil, they are not known yet. Everything but the names works
-// without the file, so errors only go to the log.
-func (f File) Run(ctx context.Context, names func() map[string]netip.Addr, log *slog.Logger) {
+// without the file, so errors only go to the log. After each successful update, report
+// gets the names that do not lead to their devices.
+func (f File) Run(ctx context.Context, names func() map[string]netip.Addr, report func(map[string]Problem), log *slog.Logger) {
 	var written map[string]netip.Addr
 	var checked time.Time
 	problem := ""
 	update := func(names map[string]netip.Addr) {
 		now := ""
-		if err := f.Update(names); err != nil {
+		problems, err := f.Update(names)
+		if err == nil {
+			report(problems)
+		} else {
 			now = err.Error()
 			if now != problem {
 				log.Warn("cannot change the names of the devices in the hosts file; if it has been replaced, run: vlan service restart", "err", err)

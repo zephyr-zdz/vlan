@@ -153,7 +153,7 @@ func TestSetup(t *testing.T) {
 		return id.Public().String()
 	}
 	for _, args := range [][]string{
-		{"again", key}, {"laptop", other()}, {"x", "nokey"}, {"a b", other()},
+		{"again", key}, {"laptop", other()}, {"LapTop", other()}, {"x", "nokey"}, {"a b", other()},
 		{"x", other(), "10.9.0.2"}, {"x", other(), "10.8.0.1"}, {"x", other(), "ip"},
 	} {
 		if out, err := cli(t, append([]string{"member", "add", "-config", serverFile}, args...)...); err == "" {
@@ -219,7 +219,8 @@ func TestWriteStatus(t *testing.T) {
 	s := node.Status{
 		Name: "mac", IP: netip.MustParseAddr("10.77.0.2"), Network: netip.MustParsePrefix("10.77.0.0/24"), Interface: "utun5", Connected: true,
 		Peers: []node.PeerStatus{
-			{Name: "客厅", IP: netip.MustParseAddr("10.77.0.3"), Path: node.PathDirect, Endpoint: netip.MustParseAddrPort("192.0.2.1:5"), RTT: 4567 * time.Microsecond, Services: []uint16{445, 22, 9}},
+			{Name: "客厅", IP: netip.MustParseAddr("10.77.0.3"), Path: node.PathDirect, Endpoint: netip.MustParseAddrPort("192.0.2.1:5"), RTT: 4567 * time.Microsecond, Services: []uint16{445, 22, 9},
+				Offers: []wire.Offer{{Name: "照片", Port: 8080, Protocol: "https"}}},
 			{Name: "desktop", IP: netip.MustParseAddr("10.77.0.4"), Path: node.PathRelay, Via: "客厅", RTT: 45 * time.Millisecond, Loss: 0.03},
 			{Name: "nas", IP: netip.MustParseAddr("10.77.0.5"), Path: node.PathNone},
 		},
@@ -240,6 +241,16 @@ nas      10.77.0.5  unreachable  -        -
 		t.Errorf("got\n%s\nwant\n%s", &out, want)
 	}
 
+	// Names that do not lead to their devices come with the IP to use instead.
+	s.Peers[2].NameProblem = "in-use"
+	s.Peers[1].NameProblem = "short-used"
+	out.Reset()
+	writeStatus(&out, s, statusStyle{})
+	if text, ok := strings.CutPrefix(out.String(), want); !ok || !strings.Contains(text, "use 10.77.0.5") || !strings.Contains(text, "Use desktop.vlan or 10.77.0.4") {
+		t.Errorf("got\n%s", &out)
+	}
+	s.Peers[1].NameProblem, s.Peers[2].NameProblem = "", ""
+
 	// Colors must not change the text.
 	var colored bytes.Buffer
 	writeStatus(&colored, s, statusStyle{color: true})
@@ -253,7 +264,7 @@ nas      10.77.0.5  unreachable  -        -
 
 	out.Reset()
 	writeStatus(&out, s, statusStyle{verbose: true})
-	if !strings.Contains(out.String(), " ADDRESS      SERVICES\n") || !strings.Contains(out.String(), " 192.0.2.1:5  ssh, files\n") {
+	if !strings.Contains(out.String(), " ADDRESS      SERVICES\n") || !strings.Contains(out.String(), " 192.0.2.1:5  ssh, files, 照片 (https 8080)\n") {
 		t.Errorf("verbose status:\n%s", &out)
 	}
 

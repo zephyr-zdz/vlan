@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +38,8 @@ type updater struct {
 	program  string // the installed one
 	ui       string // where the graphical front end belongs, if this machine should have it
 	roles    []service.Role
+	state    string // file that lists the roles which an update has not finished
+	previous string // where the program that worked before stays until then
 	builtAt  func(program string) time.Time
 	// install lets the new program install itself for a role.
 	install func(ctx context.Context, program string, role service.Role) error
@@ -50,6 +54,7 @@ func updateCommand(flags *flag.FlagSet) runner {
 		}
 		u := updater{
 			url: updateURL, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt,
+			state: service.UpdateState(), previous: service.PreviousProgram(),
 			install: func(ctx context.Context, program string, role service.Role) error {
 				cmd := exec.CommandContext(ctx, program, "service", "install", string(role), "-config", service.ConfigFile(role))
 				cmd.Stdout, cmd.Stderr = out, os.Stderr
@@ -104,6 +109,21 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		return err
 	}
 	newest := checksum(installed) == want[name]
+	// The roles share the program. So if the last update did not get to all of them, one
+	// may still run an old version although the program is new.
+	unfinished, err := u.unfinished()
+	if err != nil {
+		return err
+	}
+	roles := u.roles
+	if newest && len(unfinished) > 0 {
+		newest, roles = false, unfinished
+		if check {
+			fmt.Fprintf(out, "The last update was interrupted before the %s was done. Finish it with: vlan update\n", unfinished[0])
+			return nil
+		}
+		fmt.Fprintln(out, "Finishing the last update, which was interrupted.")
+	}
 	files := []string{name}
 	if u.ui != "" && want[ui] != "" { // not published for every platform
 		present, err := os.ReadFile(u.ui)
@@ -163,11 +183,63 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 			return err
 		}
 	}
-	for _, role := range u.roles {
+	if len(unfinished) == 0 { // otherwise it is there already, or never existed
+		if err := service.WriteFile(u.previous, installed, 0o755); err != nil {
+			return err
+		}
+	}
+	for i, role := range roles {
+		if err := u.note(roles[i:]); err != nil {
+			return err
+		}
 		fmt.Fprintf(out, "Updating the %s.\n", role)
 		if err := u.install(ctx, file, role); err != nil {
-			return fmt.Errorf("updating the %s failed: %w", role, err)
+			return fmt.Errorf("updating the %s failed: %w\n%s", role, err, u.recovery(role))
 		}
+	}
+	return errors.Join(remove(u.state), remove(u.previous))
+}
+
+// unfinished returns the installed roles that the last update did not complete.
+func (u updater) unfinished() ([]service.Role, error) {
+	data, err := os.ReadFile(u.state)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var noted []service.Role
+	if json.Unmarshal(data, &noted) != nil {
+		return u.roles, nil // doing too much is harmless
+	}
+	return slices.DeleteFunc(slices.Clone(u.roles), func(r service.Role) bool { return !slices.Contains(noted, r) }), nil
+}
+
+func (u updater) note(roles []service.Role) error {
+	data, err := json.Marshal(roles)
+	if err != nil {
+		return err
+	}
+	return service.WriteFile(u.state, data, 0o644)
+}
+
+// recovery says what to do after an update has failed.
+func (u updater) recovery(role service.Role) string {
+	prefix, back := "sudo ", "sudo "
+	if strings.HasPrefix(u.platform, "windows-") {
+		prefix, back = "", "& "
+	}
+	text := "To try again, run: " + prefix + "vlan update"
+	if exists(u.previous) {
+		text += fmt.Sprintf("\nTo go back to the version before, run:\n\n  %s'%s' service install %s -config '%s'\n",
+			back, u.previous, role, service.ConfigFile(role))
+	}
+	return text
+}
+
+func remove(file string) error {
+	if err := os.Remove(file); !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }
