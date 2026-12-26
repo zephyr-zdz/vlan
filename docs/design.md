@@ -81,8 +81,10 @@ that is possible only with such a port has not been tried yet.
 With such ports, devices in one LAN can also reach each other through the public address of
 their router, and in version 0.7.1 they often did. Seven alternating rounds between two
 devices on Wi-Fi, measured without the tunnel, showed no clear difference: a median
-round-trip time of 4.7 and 4.8 ms, and between 221 and 234 Mbit/s either way. Wired
-devices were not measured. The next version prefers the local network. When the same two
+round-trip time of 4.7 and 4.8 ms, and between 221 and 234 Mbit/s either way. Nor did
+seven rounds between a wired device and one on Wi-Fi: 3.6 and 3.7 ms, 299 and 293 Mbit/s
+to the one on Wi-Fi, 348 and 347 Mbit/s from it. Two wired devices were not measured. The
+next version prefers the local network. When the same two
 devices started four times with each version, 2 of 8 paths led through the public address
 with version 0.7.1, and none with the change.
 
