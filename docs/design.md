@@ -44,8 +44,16 @@ times and less than once in 20 minutes, instead of 11 and 10 times.
 `vlan update` was tried in an isolated environment on Ubuntu, with a systemd that did
 nothing: it replaced the program and kept the key. The installer for Windows set up one
 machine, which got direct paths to the three others, without loss in 10 pings from each.
-WSL on it reached the Mac by name without a node of its own. Updating, uninstalling and
-a restart of the machine have not been tried on Windows.
+WSL on it reached the Mac by name without a node of its own. After a restart of that
+machine the service came back by itself, about 25 s after the others had noticed that it
+was gone. Updating and uninstalling have not been tried on Windows.
+
+That restart showed an error: the probes that were lost while the machine was off counted
+as loss of the direct path, about 50%. The Mac therefore used relays to it for three
+minutes. Now more than ten lost probes in a row count as an interruption and not as loss.
+In simulated restarts of 10 to 60 s the loss was 66 to 82% before, and at most 5% now.
+This has not been tried on real machines. A break of about 2 s can still look like some
+loss.
 
 Removing a member was tried once, with a node on the VPS that had direct paths to both
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
@@ -371,7 +379,7 @@ It is tested but deliberately not connected, for these reasons:
 | M1 | Identity, rendezvous, punching, relay, relaying through any node, route choice by latency and loss, simulated-NAT tests, control socket, `vlan status`, browser-based `vlan-ui` | Tests pass; two real machines behind different NATs report a direct path |
 | M2 | TUN on three platforms, `wireguard-go`, address and virtual-prefix route setup, broadcast forwarding | `ping` and `iperf3` work between all platform pairs, direct and through another node |
 | M3 | Duplicate sending under loss, relay limits, perhaps several hops | Measured latency and loss between real nodes improve over direct paths alone |
-| M4 | systemd, launchd and Windows service (implemented; installed and running on all three; on Windows without a restart so far), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
+| M4 | systemd, launchd and Windows service (implemented; installed and running on all three), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
 | M5 | Signed membership, enrolment without a restart, ACLs, peer names (implemented through the hosts file) | A node can be added without touching the others; revoking works already |
 | Later | TCP/443 fallback, UPnP/NAT-PMP, flow splitting, mobile | |
 

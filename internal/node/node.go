@@ -84,6 +84,12 @@ const (
 	lossSmoothing = 1.0 / 32
 	forgetLoss    = time.Minute
 
+	// After so many probes in a row without an answer, the path was interrupted, for
+	// example because the device restarted. That says nothing about its loss: when
+	// packets are lost at random, it hardly ever happens. The time without an answer
+	// would be misleading, because some paths are seldom probed.
+	interruption = 10
+
 	peerExpiry    = 80 * time.Second // without news from the server
 	maxCandidates = 16
 	maxReflexive  = 4
@@ -190,8 +196,17 @@ type path struct {
 	lastLost time.Time // when the latest probe that was lost was sent
 	inRow    int       // answers since then
 	longLoss float64   // like loss, but varies less
+	before   losses    // what was known at the time of waiting
+	missing  int       // probes since then
+	resumed  time.Time // probes sent earlier do not count as lost
 	lastPong time.Time
 	lastPing time.Time
+}
+
+// losses is what is known about the loss of a path.
+type losses struct {
+	loss, longLoss float64
+	last           time.Time
 }
 
 func (p *path) alive(now time.Time) bool {
@@ -207,10 +222,23 @@ func (p *path) silent(now time.Time, limit time.Duration) bool {
 
 // probed records that a probe was sent.
 func (p *path) probed(now time.Time) {
+	if p.waiting.IsZero() {
+		p.before, p.missing = losses{p.loss, p.longLoss, p.lastLost}, 0
+	}
+	p.missing++
 	if p.waiting.IsZero() || !p.alive(now) {
 		p.waiting = now
 	}
 	p.lastPing = now
+}
+
+// resume forgets the probes that were lost while the path was interrupted. It has to be
+// called for an answer before anything else.
+func (p *path) resume(now time.Time) {
+	if !p.waiting.IsZero() && p.missing > interruption {
+		p.loss, p.longLoss, p.lastLost = p.before.loss, p.before.longLoss, p.before.last
+		p.resumed = now
+	}
 }
 
 func (p *path) answered(sent probe, now time.Time) {
@@ -227,7 +255,7 @@ func (p *path) answered(sent probe, now time.Time) {
 		}
 	} else {
 		p.rtt, p.loss, p.since = rtt, p.recentLoss(now), now
-		p.longLoss = p.loss
+		p.longLoss, p.resumed = p.loss, now
 	}
 	p.lastPong, p.waiting = now, time.Time{}
 }
@@ -241,10 +269,10 @@ func (p *path) recentLoss(now time.Time) float64 {
 	return 0
 }
 
-// lost records an unanswered probe. Probes sent before the path came to life do
-// not count: while punching, the first ones are expected to be dropped.
+// lost records an unanswered probe. Probes sent before the path came to life or was
+// resumed do not count: while punching, the first ones are expected to be dropped.
 func (p *path) lost(sent, now time.Time) {
-	if p.alive(now) && !sent.Before(p.since) {
+	if p.alive(now) && !sent.Before(p.resumed) {
 		p.loss += (1 - p.loss) * lossSmoothing
 		p.longLoss += (1 - p.longLoss) * longSmoothing
 		p.inRow = 0
@@ -837,21 +865,23 @@ func (p *peer) addReflexive(src netip.AddrPort) {
 // the one the answer came from.
 func (p *peer) confirm(sent probe, now time.Time) {
 	if sent.route.kind() == PathRelay {
+		p.relays[sent.route.via].resume(now)
 		p.relays[sent.route.via].answered(sent, now)
 		return
 	}
+	p.direct.resume(now)
 	rtt := now.Sub(sent.sent)
 	switch alive := p.direct.alive(now); {
 	case sent.route.addr == p.directAddr:
 		p.direct.answered(sent, now)
 	case !alive:
 		p.directAddr = sent.route.addr
-		p.direct = path{rtt: rtt, loss: p.direct.recentLoss(now), lastLost: p.direct.lastLost, since: now, lastPong: now, lastPing: now, steady: now}
+		p.direct = path{rtt: rtt, loss: p.direct.recentLoss(now), lastLost: p.direct.lastLost, since: now, resumed: now, lastPong: now, lastPing: now, steady: now}
 	case p.direct.down(now) || rtt < p.direct.rtt*4/5:
 		// Switch only for a clear gain, so that similar addresses do not flap. They
 		// often share a link, so the loss stays until measured otherwise.
 		p.directAddr = sent.route.addr
-		p.direct = path{rtt: rtt, loss: p.direct.loss, lastLost: p.direct.lastLost, since: p.direct.since, lastPong: now, lastPing: now, steady: now}
+		p.direct = path{rtt: rtt, loss: p.direct.loss, lastLost: p.direct.lastLost, since: p.direct.since, resumed: p.direct.resumed, lastPong: now, lastPing: now, steady: now}
 	}
 }
 

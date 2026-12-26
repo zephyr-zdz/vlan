@@ -216,6 +216,30 @@ func TestReturnsSoonAfterLoss(t *testing.T) {
 	}
 }
 
+// The silence of a device that restarts says nothing about the path to it. A shorter
+// one than here can look like loss, because it is hardly longer than an interruption.
+func TestRestartedPeerIsNotLossy(t *testing.T) {
+	for off := 4 * time.Second; off < 100*time.Second; off += 7300 * time.Millisecond {
+		t.Run(off.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newClub(t, simnet.PortRestricted, simnet.PortRestricted, simnet.PortRestricted)
+				c.serve(0, 1, 2)
+				time.Sleep(70 * time.Second)
+				c.want(0, paths{"n1": node.PathDirect, "n2": node.PathDirect})
+				c.halt[1]()
+				time.Sleep(off)
+				c.start(1, simnet.PortRestricted)
+				time.Sleep(5 * time.Second)
+				for _, i := range []int{0, 2} {
+					if p := path(t, c.nodes[i], "n1"); p.Path != node.PathDirect || p.Loss > 0.05 {
+						t.Errorf("n%d has path %q with %.0f%% loss", i, p.Path, 100*p.Loss)
+					}
+				}
+			})
+		})
+	}
+}
+
 // Moderate loss must not make the path change all the time.
 func TestModerateLossSeldomSwitches(t *testing.T) {
 	for _, percent := range []int{3, 5, 8, 12} {
