@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -69,9 +70,12 @@ type machine struct {
 	env      []string
 	files    map[string]string // on the web server
 	requests []string
-	template bool   // run the script as it is in the repository
-	join     string // the default
-	url      string
+	template bool // run the script as it is in the repository
+	fast     bool // with short time limits
+	// special answers a request in a way of its own if it returns true.
+	special func(name string, w http.ResponseWriter, r *http.Request) bool
+	join    string // the default
+	url     string
 }
 
 // newMachine creates a machine with an operating system and a processor as uname
@@ -90,7 +94,7 @@ func newMachine(t *testing.T, shell, system, processor string) *machine {
 	m.env = []string{"PATH=" + m.bin, "HOME=" + dir, "TMPDIR=" + m.tmp, "TEST_LOG=" + m.log}
 
 	// Only harmless tools are real. In particular there is no way to the real sudo.
-	for _, tool := range []string{"awk", "cat", "chmod", "curl", "mktemp", "mv", "rm", "sha256sum", "shasum", "sleep"} {
+	for _, tool := range []string{"awk", "cat", "chmod", "curl", "date", "mktemp", "mv", "rm", "sha256sum", "shasum", "sleep"} {
 		if path, err := exec.LookPath(tool); err == nil {
 			if err := os.Symlink(path, filepath.Join(m.bin, tool)); err != nil {
 				t.Fatal(err)
@@ -119,6 +123,9 @@ func newMachine(t *testing.T, shell, system, processor string) *machine {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/vlan/")
 		m.requests = append(m.requests, name) // the script makes one request at a time
+		if m.special != nil && m.special(name, w, r) {
+			return
+		}
 		if content, ok := m.files[name]; ok {
 			fmt.Fprint(w, content)
 		} else {
@@ -167,6 +174,15 @@ func (m *machine) script() string {
 			m.t.Fatalf("install.sh needs exactly one line %s=''", v[0])
 		}
 		text = strings.Replace(text, empty, "\n"+v[0]+"='"+v[1]+"'", 1)
+	}
+	if m.fast {
+		for _, v := range [][2]string{{"SUMS_TIME=120", "SUMS_TIME=8"}, {"PROGRAM_TIME=900", "PROGRAM_TIME=8"},
+			{"STALL_TIME=30", "STALL_TIME=1"}, {"RETRY_DELAY=2", "RETRY_DELAY=1"}} {
+			if strings.Count(text, "\n"+v[0]+"\n") != 1 {
+				m.t.Fatalf("install.sh needs exactly one line %s", v[0])
+			}
+			text = strings.Replace(text, "\n"+v[0]+"\n", "\n"+v[1]+"\n", 1)
+		}
 	}
 	return text
 }
@@ -510,6 +526,69 @@ func TestInterrupt(t *testing.T) {
 			m.checkClean()
 		}
 	})
+}
+
+// TestSlowDownloads covers servers that stop answering, for a while or for good.
+func TestSlowDownloads(t *testing.T) {
+	const program = "vlan-linux-amd64"
+	hang := func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}
+	for _, test := range []struct {
+		name     string
+		file     string
+		failures int // of the first requests for the file
+		fail     func(w http.ResponseWriter, r *http.Request)
+		want     string // in the output, or empty if it works in the end
+		requests int    // for the file
+	}{
+		{"no answer", "SHA256SUMS", 100, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, "took too long", 0},
+		{"stalled program", program, 100, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "1000000")
+			fmt.Fprint(w, "#!/bin/sh")
+			hang(w, r)
+		}, "took too long", 0},
+		{"stalled once", program, 1, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "1000000")
+			fmt.Fprint(w, "#!/bin/sh")
+			hang(w, r)
+		}, "", 2},
+		{"busy once", "SHA256SUMS", 1, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }, "", 2},
+		{"missing", program, 100, http.NotFound, "cannot download", 1},
+		{"partial", program, 100, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000000")
+			fmt.Fprint(w, "#!/bin/sh") // and then the connection ends
+		}, "cannot download", 4},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t, "/bin/sh", "Linux", "x86_64")
+			m.fast = true
+			var requests atomic.Int32
+			m.special = func(name string, w http.ResponseWriter, r *http.Request) bool {
+				if name != test.file || int(requests.Add(1)) > test.failures {
+					return false
+				}
+				test.fail(w, r)
+				return true
+			}
+			began := time.Now()
+			out, ok := m.run(join)
+			if took := time.Since(began); took > 20*time.Second {
+				t.Errorf("it took %v", took)
+			}
+			if ok != (test.want == "") || !strings.Contains(out, test.want) {
+				t.Errorf("ok %v, want %q in the output:\n%s", ok, test.want, out)
+			}
+			if n := int(requests.Load()); test.requests > 0 && n != test.requests {
+				t.Errorf("%d requests, want %d", n, test.requests)
+			}
+			if !ok {
+				m.wantCalls(out) // nothing may run after a failed download
+			}
+		})
+	}
 }
 
 // TestTruncated cuts the download off at many places, and at every place in the

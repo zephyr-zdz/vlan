@@ -1,0 +1,192 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/zephyr-zdz/vlan/internal/coord"
+	"github.com/zephyr-zdz/vlan/internal/service"
+	"github.com/zephyr-zdz/vlan/internal/wire"
+)
+
+// TestMain lets tests run this program as a process of its own.
+func TestMain(m *testing.M) {
+	switch os.Getenv("VLAN_TEST") {
+	case "cli":
+		main()
+		return
+	case "hold": // the lock, until someone ends the process
+		if _, err := service.LockConfig(serverFile); err != nil {
+			panic(err)
+		}
+		fmt.Println("ready")
+		select {}
+	}
+	os.Exit(m.Run())
+}
+
+func process(kind string, args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), "VLAN_TEST="+kind)
+	return cmd
+}
+
+func newKey(t *testing.T) string {
+	t.Helper()
+	id, err := wire.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id.Public().String()
+}
+
+func TestConcurrentMemberChanges(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, err := cli(t, "init", "server"); err != "" {
+		t.Fatal(err)
+	}
+	const count = 12
+	for i := range count {
+		if _, err := cli(t, "member", "add", fmt.Sprint("old", i), newKey(t), "-config", serverFile); err != "" {
+			t.Fatal(err)
+		}
+	}
+	// A process that ends in the middle of a change must not block the others.
+	holder := process("hold")
+	out, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Read(make([]byte, 5)); err != nil {
+		t.Fatal(err)
+	}
+	var running sync.WaitGroup
+	for i := range count {
+		for _, args := range [][]string{{"add", fmt.Sprint("new", i), newKey(t)}, {"remove", fmt.Sprint("old", i)}} {
+			running.Go(func() {
+				args := append([]string{"member"}, append(args, "-config", serverFile)...)
+				if out, err := process("cli", args...).CombinedOutput(); err != nil {
+					t.Errorf("%q: %v, %s", args, err, out)
+				}
+			})
+		}
+	}
+	if err := holder.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = holder.Wait() // it was killed
+	running.Wait()
+
+	for _, file := range []string{serverFile, serverFile + ".bak"} {
+		if err := checkConfig(service.Server, file); err != nil { // finds duplicate addresses too
+			t.Errorf("%s: %v", file, err)
+		}
+	}
+	var config serverConfig
+	if err := loadConfig(serverFile, &config); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range config.Nodes {
+		if !strings.HasPrefix(n.Name, "new") {
+			t.Errorf("%s was not removed", n.Name)
+		}
+	}
+	if len(config.Nodes) != count {
+		t.Errorf("%d devices are left of %d", len(config.Nodes), count)
+	}
+}
+
+func TestListenAddressIsChecked(t *testing.T) {
+	t.Chdir(t.TempDir())
+	out, message := cli(t, "init", "server")
+	if message != "" {
+		t.Fatal(message)
+	}
+	_, join, _ := strings.Cut(out, "vlan init node ")
+	if _, err := cli(t, "init", "node", strings.Replace(strings.TrimSpace(join), "ADDRESS", "192.0.2.1", 1)); err != "" {
+		t.Fatal(err)
+	}
+	for role, file := range map[service.Role]string{service.Server: serverFile, service.Node: nodeFile} {
+		original, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		usual := map[service.Role]string{service.Server: `"listen": ":47700"`, service.Node: `"listen": ":0"`}[role]
+		for listen, ok := range map[string]bool{
+			`"listen": ":0"`: true, `"listen": ":47700"`: true, `"listen": "127.0.0.1:1"`: true, `"listen": "[::1]:47700"`: true,
+			`"listen": "127.0.0.1:99999"`: false, `"listen": ":-1"`: false, `"listen": "nonsense"`: false,
+			`"listen": "::1:47700"`: false, `"listen": "[::1]"`: false,
+		} {
+			changed := strings.Replace(string(original), usual, listen, 1)
+			path := filepath.Join(".", "changed.json")
+			if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := checkConfig(role, path)
+			if ok != (err == nil) || !ok && (!strings.Contains(err.Error(), "listen") || !strings.Contains(err.Error(), path)) {
+				t.Errorf("%s with %s: %v", role, listen, err)
+			}
+		}
+		// Without the field there is a default.
+		without := strings.Replace(string(original), usual+",", "", 1)
+		if err := os.WriteFile("changed.json", []byte(without), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkConfig(role, "changed.json"); err != nil || without == string(original) {
+			t.Errorf("%s without a listen address: %v", role, err)
+		}
+	}
+}
+
+// A server that has names like these already has to go on working.
+func TestOldNamesThatDifferInCase(t *testing.T) {
+	id, err := wire.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	_, err = coord.New(id, coord.Config{Network: netip.MustParsePrefix("10.77.0.0/24"), Nodes: []coord.NodeConfig{
+		{Name: "NAS", PublicKey: wire.Key{9}, IP: netip.MustParseAddr("10.77.0.2")},
+		{Name: "nas", PublicKey: wire.Key{8}, IP: netip.MustParseAddr("10.77.0.3")},
+	}}, slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil || !strings.Contains(log.String(), "differ only in case") {
+		t.Errorf("%v, log: %s", err, &log)
+	}
+}
+
+func TestServicesAreChecked(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := run(t.Context(), []string{"init", "node", newKey(t) + "@192.0.2.1"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(nodeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for services, want := range map[string]string{
+		`"services": [{"name": "Photos", "port": 8080, "protocol": "https"}]`: "",
+		`"services": []`: "",
+		`"services": [{"name": "Photos", "port": 8080, "protocol": "ftp"}]`:                      "needs one of the protocols",
+		`"services": [{"name": "Photos", "port": 80800, "protocol": "http"}]`:                    "changed.json",
+		`"services": [{"name": "Photos", "port": 80, "protocol": "http"}], "no_interface": true`: "nobody can reach them",
+	} {
+		if err := os.WriteFile("changed.json", []byte(strings.Replace(string(original), "{", "{"+services+",", 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := checkConfig(service.Node, "changed.json")
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v", services, err)
+		}
+	}
+}

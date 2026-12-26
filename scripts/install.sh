@@ -12,6 +12,13 @@ BASE_URL=''
 JOIN=''
 ROOT='' # only the tests change this
 
+# Limits for downloads, in seconds: for all attempts together, and for a connection over
+# which almost nothing arrives.
+SUMS_TIME=120
+PROGRAM_TIME=900
+STALL_TIME=30
+RETRY_DELAY=2
+
 set -eu
 
 main() {
@@ -160,7 +167,7 @@ check_tools() {
 # front end is not published for every system.
 download() {
 	say "Downloading $program from $BASE_URL"
-	fetch SHA256SUMS
+	fetch SHA256SUMS "$SUMS_TIME"
 	get "$program" vlan
 	if [ -n "$(checksum "$ui")" ]; then
 		say "Downloading $ui"
@@ -178,7 +185,7 @@ checksum() {
 get() {
 	want=$(checksum "$1")
 	[ -n "$want" ] || die "SHA256SUMS has no entry for $1; nothing was installed"
-	fetch "$1"
+	fetch "$1" "$PROGRAM_TIME"
 	got=$(sha256 <"$tmp/$1")
 	[ "${got%% *}" = "$want" ] || die "the checksum of $1 is wrong; nothing was installed.
 If a new version is being published right now, try again in a moment."
@@ -186,10 +193,31 @@ If a new version is being published right now, try again in a moment."
 	chmod 700 "$tmp/$2"
 }
 
+# fetch downloads a file within a time limit. It tries again after problems that may pass.
+# The option --retry of curl is no help: with it, version 8.14.1, which is part of macOS
+# 26, reports success for a file that does not exist.
 fetch() {
-	# The limit on the protocol also holds for redirects.
-	curl -fsSL --proto "=${BASE_URL%%:*}" --connect-timeout 20 -o "$tmp/$1" "$BASE_URL/$1" ||
-		die "cannot download $BASE_URL/$1; nothing was installed"
+	end=$(($(date +%s) + $2))
+	attempt=1
+	while :; do
+		left=$((end - $(date +%s)))
+		[ "$left" -gt 0 ] || break
+		status=0
+		# The limit on the protocol also holds for redirects.
+		code=$(curl -fsSL --proto "=${BASE_URL%%:*}" --connect-timeout 20 \
+			--max-time "$left" --speed-limit 1000 --speed-time "$STALL_TIME" \
+			-w '%{http_code}' -o "$tmp/$1" "$BASE_URL/$1") || status=$?
+		case $status:$code in
+		0:*) return 0 ;;
+		22:408 | 22:429 | 22:5??) ;;
+		22:*) break ;;
+		esac
+		[ "$attempt" -lt 4 ] || break
+		attempt=$((attempt + 1))
+		sleep "$RETRY_DELAY"
+	done
+	[ "$status" != 28 ] || die "the download of $BASE_URL/$1 took too long; nothing was installed. Try again later"
+	die "cannot download $BASE_URL/$1; nothing was installed"
 }
 
 sha256() {

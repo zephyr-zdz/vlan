@@ -62,9 +62,12 @@ func run(ctx context.Context, socket string, noBrowser bool) error {
 
 	var lastRequest atomic.Int64
 	lastRequest.Store(time.Now().UnixNano())
-	handler := newHandler(host, token, hosts.SuggestName(), func(ctx context.Context) (node.Status, error) {
-		lastRequest.Store(time.Now().UnixNano())
-		return control.Status(ctx, socket)
+	handler := newHandler(host, token, hosts.SuggestName(), source{
+		status: func(ctx context.Context) (node.Status, error) {
+			lastRequest.Store(time.Now().UnixNano())
+			return control.Status(ctx, socket)
+		},
+		history: func(ctx context.Context) (node.History, error) { return control.History(ctx, socket) },
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 
@@ -101,9 +104,15 @@ type answer struct {
 	Error         string          `json:"error,omitempty"`
 }
 
+// source is the node, as seen from here.
+type source struct {
+	status  func(context.Context) (node.Status, error)
+	history func(context.Context) (node.History, error)
+}
+
 // newHandler serves the page under /token/. The token keeps out other local
 // users, and the Host check keeps out web pages that rebind their DNS name.
-func newHandler(host, token, name string, status func(context.Context) (node.Status, error)) http.Handler {
+func newHandler(host, token, name string, from source) http.Handler {
 	files, err := fs.Sub(page, "page")
 	if err != nil {
 		panic(err) // the directory is embedded at build time
@@ -111,7 +120,7 @@ func newHandler(host, token, name string, status func(context.Context) (node.Sta
 	mux := http.NewServeMux()
 	mux.Handle("GET /"+token+"/", http.StripPrefix("/"+token, http.FileServerFS(files)))
 	mux.HandleFunc("GET /"+token+"/status", func(w http.ResponseWriter, r *http.Request) {
-		s, err := status(r.Context())
+		s, err := from.status(r.Context())
 		a := answer{Status: s, SuggestedName: name}
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
@@ -120,6 +129,27 @@ func newHandler(host, token, name string, status func(context.Context) (node.Sta
 		}
 		_ = json.NewEncoder(w).Encode(a) // the page may have been closed
 	})
+	history := func(w http.ResponseWriter, r *http.Request, file string) {
+		h, err := from.history(r.Context())
+		if err != nil {
+			code := http.StatusBadGateway
+			if errors.Is(err, control.ErrTooOld) {
+				code = http.StatusNotFound
+			}
+			http.Error(w, err.Error(), code)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		encoder := json.NewEncoder(w)
+		if file != "" {
+			h = h.Redacted()
+			w.Header().Set("Content-Disposition", `attachment; filename="`+file+`"`)
+			encoder.SetIndent("", "  ")
+		}
+		_ = encoder.Encode(h)
+	}
+	mux.HandleFunc("GET /"+token+"/history", func(w http.ResponseWriter, r *http.Request) { history(w, r, "") })
+	mux.HandleFunc("GET /"+token+"/export", func(w http.ResponseWriter, r *http.Request) { history(w, r, "vlan-history.json") })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host {
 			http.Error(w, "forbidden", http.StatusForbidden)

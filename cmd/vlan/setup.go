@@ -146,11 +146,22 @@ type members struct {
 	path      string
 	installed bool
 	config    serverConfig
+	unlock    func() // nil if the list is not locked
 }
 
-func memberFlags(flags *flag.FlagSet) func() (*members, error) {
+// release lets other commands change the list.
+func (m *members) release() {
+	if m.unlock != nil {
+		m.unlock()
+		m.unlock = nil
+	}
+}
+
+// memberFlags returns a function that reads the list. To change the list, the caller has
+// to read it with edit. It must then call release when it is done, which save does too.
+func memberFlags(flags *flag.FlagSet) func(edit bool) (*members, error) {
 	path := flags.String("config", "", "change this `FILE` instead")
-	return func() (*members, error) {
+	return func(edit bool) (*members, error) {
 		m := &members{path: *path, config: serverConfig{Listen: ":" + defaultPort}}
 		if m.path == "" {
 			m.path = serverFile
@@ -158,7 +169,17 @@ func memberFlags(flags *flag.FlagSet) func() (*members, error) {
 				m.path = service.ConfigFile(service.Server)
 			}
 		}
-		err := loadConfig(m.path, &m.config)
+		// Without the file there is nothing to lock.
+		_, err := os.Stat(m.path)
+		if err == nil && edit {
+			m.unlock, err = service.LockConfig(m.path)
+		}
+		if err == nil {
+			err = loadConfig(m.path, &m.config)
+		}
+		if err != nil {
+			m.release()
+		}
 		switch {
 		case errors.Is(err, os.ErrPermission):
 			return nil, fmt.Errorf("only administrators can read %s; use sudo", m.path)
@@ -169,8 +190,13 @@ func memberFlags(flags *flag.FlagSet) func() (*members, error) {
 	}
 }
 
-// save checks and writes the list, and makes an installed server use it.
+// save checks and writes the list, and makes an installed server use it. If only the last
+// part fails, the error says that the change is saved.
 func (m *members) save(ctx context.Context, done string, out io.Writer) error {
+	defer m.release()
+	if _, err := listenAddress(m.config.Listen); err != nil {
+		return fmt.Errorf("%s: %w", m.path, err)
+	}
 	id, err := loadIdentity(beside(m.path, m.config.PrivateKeyFile))
 	if err != nil {
 		return err
@@ -185,18 +211,23 @@ func (m *members) save(ctx context.Context, done string, out io.Writer) error {
 	if err := service.ReplaceConfig(m.path, append(data, '\n')); err != nil {
 		return err
 	}
+	// Others may go on: whoever restarts the server last does so after the last change.
+	m.release()
 	fmt.Fprintf(out, "%s in %s\n", done, m.path)
 	if !m.installed {
 		fmt.Fprintln(out, "Restart the server if it is running, so that it reads the change.")
 		return nil
 	}
-	return restartService(ctx, service.Server, out)
+	if err := restartService(ctx, service.Server, out); err != nil {
+		return fmt.Errorf("the change is saved, but the server does not use it yet: %w", err)
+	}
+	return nil
 }
 
 func memberListCommand(flags *flag.FlagSet) runner {
 	load := memberFlags(flags)
 	return func(_ context.Context, _ []string, out io.Writer) error {
-		m, err := load()
+		m, err := load(false)
 		if err != nil {
 			return err
 		}
@@ -227,13 +258,18 @@ func memberAddCommand(flags *flag.FlagSet) runner {
 		if err := n.PublicKey.UnmarshalText([]byte(args[1])); err != nil {
 			return err
 		}
-		m, err := load()
+		m, err := load(true)
 		if err != nil {
 			return err
 		}
+		defer m.release()
 		for _, other := range m.config.Nodes {
 			if other.PublicKey == n.PublicKey {
 				return fmt.Errorf("this key already belongs to %s, %v", other.Name, other.IP)
+			}
+			// Host names ignore case, so one of the two could not be reached by name.
+			if strings.EqualFold(other.Name, n.Name) {
+				return fmt.Errorf("the name %s is taken by %s, %v; choose another one", n.Name, other.Name, other.IP)
 			}
 		}
 		if len(args) == 3 {
@@ -264,10 +300,11 @@ func memberRemoveCommand(flags *flag.FlagSet) runner {
 		if len(args) == 0 {
 			return errors.New("add the name of the device: vlan member remove NAME\nSee the names with: vlan member list")
 		}
-		m, err := load()
+		m, err := load(true)
 		if err != nil {
 			return err
 		}
+		defer m.release()
 		i := slices.IndexFunc(m.config.Nodes, func(n coord.NodeConfig) bool { return n.Name == args[0] })
 		if i < 0 {
 			return fmt.Errorf("there is no device %q\nSee the names with: vlan member list", args[0])

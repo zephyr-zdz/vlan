@@ -36,6 +36,8 @@ type options struct {
 	noRelay      int // index of a node that does not relay, if not 0
 	onTunnel     func(node int, message []byte, from node.Source)
 	services     func(node int) []uint16
+	resolve      func() []netip.AddrPort // instead of the one address
+	offers       [][]wire.Offer          // of each node
 }
 
 // start runs a server and one node per conn, and stops them with the test. The
@@ -76,9 +78,19 @@ func startWith(t *testing.T, o options, server coord.Conn, addr netip.AddrPort, 
 		if o.services != nil {
 			services = func() []uint16 { return o.services(i) }
 		}
+		var offers []wire.Offer
+		if i < len(o.offers) {
+			offers = o.offers[i]
+		}
 		n, err := node.New(node.Config{
+			Offers:   offers,
 			Identity: ids[i], ServerKey: serverID.Public(), Log: log, OnTunnel: onTunnel, Services: services,
-			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{addr}, nil },
+			Resolve: func(context.Context) ([]netip.AddrPort, error) {
+				if o.resolve != nil {
+					return o.resolve(), nil
+				}
+				return []netip.AddrPort{addr}, nil
+			},
 			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
 			NoRelay:        i > 0 && i == o.noRelay,
 		})

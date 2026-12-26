@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
@@ -63,6 +64,8 @@ type nodeConfig struct {
 	// NoDiscovery neither tells other devices about the services of this one nor shows
 	// theirs here.
 	NoDiscovery bool `json:"no_discovery,omitempty"`
+	// Services are listed on the other devices, whether they run or not.
+	Services []wire.Offer `json:"services,omitempty"`
 	// NoUPnP does not ask the router to open a port.
 	NoUPnP bool `json:"no_upnp,omitempty"`
 	Server struct {
@@ -71,13 +74,29 @@ type nodeConfig struct {
 	} `json:"server"`
 }
 
+// checkServices checks the field services.
+func (c nodeConfig) checkServices() error {
+	if err := wire.CheckOffers(c.Services); err != nil {
+		return fmt.Errorf("services: %w", err)
+	}
+	if len(c.Services) > 0 && c.NoInterface {
+		return errors.New("services: with no_interface nobody can reach them")
+	}
+	return nil
+}
+
 func main() {
 	err := supervise(func(ctx context.Context) error { return run(ctx, os.Args[1:], os.Stdout) })
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "vlan:", err)
+		if !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, "vlan:", err)
+		}
 		os.Exit(1)
 	}
 }
+
+// errReported ends the program with an error that the output explains already.
+var errReported = errors.New("see the output")
 
 func interactive(program func(context.Context) error) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -154,10 +173,19 @@ func beside(config, path string) string {
 	return filepath.Join(filepath.Dir(config), path)
 }
 
-func listen(address string) (*net.UDPConn, error) {
+// listenAddress checks the field listen of both kinds of configuration.
+func listenAddress(address string) (*net.UDPAddr, error) {
 	addr, err := net.ResolveUDPAddr("udp", address)
 	if err != nil {
-		return nil, fmt.Errorf("listen address: %w", err)
+		return nil, fmt.Errorf("listen: %w", err)
+	}
+	return addr, nil
+}
+
+func listen(address string) (*net.UDPConn, error) {
+	addr, err := listenAddress(address)
+	if err != nil {
+		return nil, err
 	}
 	conn, err := net.ListenUDP("udp", addr)
 	if err != nil {
@@ -170,7 +198,7 @@ func listen(address string) (*net.UDPConn, error) {
 }
 
 func runServer(ctx context.Context, path string, log *slog.Logger) error {
-	config := serverConfig{Listen: ":47700"}
+	config := serverConfig{Listen: ":" + defaultPort}
 	if err := loadConfig(path, &config); err != nil {
 		return err
 	}
@@ -187,6 +215,9 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 		return err
 	}
 	log.Info("server started", "listen", conn.LocalAddr(), "public_key", id.Public(), "nodes", len(config.Nodes), "relay", config.Relay)
+	if err := notifyReady(); err != nil {
+		log.Warn("cannot tell systemd that the server is ready", "err", err)
+	}
 	return server.Serve(ctx, conn)
 }
 
@@ -198,6 +229,9 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	id, err := loadIdentity(beside(path, config.PrivateKeyFile))
 	if err != nil {
 		return err
+	}
+	if err := config.checkServices(); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	socket := config.ControlSocket
 	if socket != "" {
@@ -222,6 +256,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 			return node.InterfaceEndpoints(port, overlay)
 		},
 		NoRelay:  config.NoRelay,
+		Offers:   config.Services,
 		Version:  version(),
 		Locate:   netcheck.TraceURL,
 		Exchange: mailbox.Exchange,
@@ -270,13 +305,19 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var nameProblems atomic.Pointer[map[string]hosts.Problem]
 	status := func() node.Status {
 		s := n.Status()
 		s.Interface = name
+		if problems := nameProblems.Load(); problems != nil {
+			for i, p := range s.Peers {
+				s.Peers[i].NameProblem = string((*problems)[p.Name])
+			}
+		}
 		return s
 	}
 	parts = []func() error{
-		func() error { return control.Serve(ctx, listener, status) },
+		func() error { return control.Serve(ctx, listener, control.Source{Status: status, History: n.History}) },
 		func() error { return n.Run(ctx, conn) },
 	}
 	if !config.NoUPnP {
@@ -289,7 +330,10 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	if data != nil {
 		parts = append(parts, func() error { return data.Run(ctx, n) })
 		if !config.NoHosts {
-			parts = append(parts, func() error { hosts.System().Run(ctx, n.Names, log); return nil })
+			parts = append(parts, func() error {
+				hosts.System().Run(ctx, n.Names, func(p map[string]hosts.Problem) { nameProblems.Store(&p) }, log)
+				return nil
+			})
 		}
 		if !config.NoDiscovery {
 			ip := func() netip.Addr { return n.Status().IP }

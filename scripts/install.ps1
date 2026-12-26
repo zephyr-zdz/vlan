@@ -19,7 +19,7 @@ param([string]$Join = '')
 
     Set-StrictMode -Version 2
     $ErrorActionPreference = 'Stop'
-    $ProgressPreference = 'SilentlyContinue' # the progress bar slows downloads down
+    $ProgressPreference = 'SilentlyContinue' # Expand-Archive would show a progress bar
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     # The driver of the virtual interface, signed by the authors of WireGuard. The
@@ -27,8 +27,68 @@ param([string]$Join = '')
     $WintunUrl = 'https://www.wintun.net/builds/wintun-0.14.1.zip'
     $WintunHash = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
 
+    # Limits for downloads, in seconds: for all attempts together, and for a connection
+    # over which nothing arrives. Invoke-WebRequest has no limits that hold in all versions.
+    $SumsTime = 120
+    $ProgramTime = 900
+    $StallTime = 30
+    $RetryDelay = 2
+
+    Add-Type -AssemblyName System.Net.Http
+
+    # Wait-Task waits for a part of a download and returns its result.
+    function Wait-Task($Task, [Diagnostics.Stopwatch]$Clock, [int]$Limit) {
+        $left = [Math]::Min($StallTime, $Limit - $Clock.Elapsed.TotalSeconds)
+        if ($left -le 0 -or -not $Task.Wait([TimeSpan]::FromSeconds($left))) {
+            throw (New-Object TimeoutException 'it took too long')
+        }
+        $Task.Result
+    }
+
+    # Get-File downloads a file. It tries again after problems that may pass.
+    function Get-File([string]$Url, [string]$File, [int]$Limit) {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        for ($attempt = 1; ; $attempt++) {
+            $client = $null
+            $response = $null
+            $target = $null
+            $final = $false
+            try {
+                $client = New-Object Net.Http.HttpClient
+                $client.Timeout = [TimeSpan]::FromSeconds($Limit)
+                $response = Wait-Task $client.GetAsync($Url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead) $clock $Limit
+                if (-not $response.IsSuccessStatusCode) {
+                    $code = [int]$response.StatusCode
+                    $final = $code -lt 500 -and $code -ne 408 -and $code -ne 429
+                    throw "the server answered with status $code"
+                }
+                $source = Wait-Task $response.Content.ReadAsStreamAsync() $clock $Limit
+                $target = [IO.File]::Create($File)
+                $buffer = New-Object byte[] 131072
+                $length = 0
+                while (($count = Wait-Task $source.ReadAsync($buffer, 0, $buffer.Length) $clock $Limit) -gt 0) {
+                    $target.Write($buffer, 0, $count)
+                    $length += $count
+                }
+                $expected = $response.Content.Headers.ContentLength
+                if ($null -ne $expected -and $length -ne $expected) { throw 'the connection broke off' }
+                return
+            } catch {
+                $reason = $_.Exception.GetBaseException().Message
+                if ($final -or $attempt -ge 4 -or $clock.Elapsed.TotalSeconds + $RetryDelay -ge $Limit) {
+                    throw "Cannot download ${Url}: $reason. Nothing was installed."
+                }
+            } finally {
+                if ($null -ne $target) { $target.Dispose() }
+                if ($null -ne $response) { $response.Dispose() }
+                if ($null -ne $client) { $client.Dispose() }
+            }
+            Start-Sleep -Seconds $RetryDelay
+        }
+    }
+
     function Get-Checked([string]$Url, [string]$File, [string]$Hash) {
-        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $File
+        Get-File $Url $File $ProgramTime
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash -ne $Hash) {
             throw "The checksum of $Url is wrong. Nothing was installed. If a new version is being published right now, try again in a moment."
         }
@@ -73,7 +133,7 @@ param([string]$Join = '')
 
         Write-Host "Downloading vlan from $BaseUrl"
         $sums = Join-Path $temp 'SHA256SUMS'
-        Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/SHA256SUMS" -OutFile $sums
+        Get-File "$BaseUrl/SHA256SUMS" $sums $SumsTime
         $hashes = @{}
         foreach ($line in Get-Content -LiteralPath $sums) {
             $fields = $line -split '\s+'

@@ -5,6 +5,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,8 @@ type fixture struct {
 	t     *testing.T
 	calls []string
 	fail  map[string]int // failures left per command
+	// states is what systemd says about the server, one after the other. The last one stays.
+	states []string
 }
 
 func newFixture(t *testing.T, goos string) *fixture {
@@ -29,8 +32,26 @@ func newFixture(t *testing.T, goos string) *fixture {
 			return errors.New("failed")
 		}
 		return nil
+	}, query: func(string, ...string) (string, error) {
+		if len(f.states) == 0 {
+			return "", errors.New("no systemd")
+		}
+		state := f.states[0]
+		if len(f.states) > 1 {
+			f.states = f.states[1:]
+		}
+		return state, nil
 	}}
+	// Each start of the server works.
+	for i := range 20 {
+		f.states = append(f.states, state("notify", "active", "running", i/2))
+	}
 	return f
+}
+
+// state is the output of systemctl for a certain process of the server.
+func state(kind, active, sub string, process int) string {
+	return fmt.Sprintf("Type=%s\nActiveState=%s\nSubState=%s\nResult=exit-code\nInvocationID=%d\n", kind, active, sub, process)
 }
 
 func (f *fixture) read(path string) string {
@@ -67,7 +88,7 @@ func TestInstall(t *testing.T) {
 		{"linux", Node, "/usr/local/bin/vlan", "/etc/vlan", "/etc/systemd/system/vlan.service",
 			[]string{"node -config /etc/vlan/node.json -socket-user 501\n", "\nReadWritePaths=-/etc/hosts\n"}, "systemctl restart vlan.service"},
 		{"linux", Server, "/usr/local/bin/vlan", "/etc/vlan", "/etc/systemd/system/vlan-server.service",
-			[]string{"DynamicUser=yes", "LoadCredential=server.key:/etc/vlan/server.key"}, "systemctl restart vlan-server.service"},
+			[]string{"DynamicUser=yes", "LoadCredential=server.key:/etc/vlan/server.key", "Type=notify"}, "systemctl restart --no-block vlan-server.service"},
 		{"darwin", Node, darwinDir + "/vlan", darwinDir, "/Library/LaunchDaemons/" + launchdLabel + ".plist",
 			[]string{"<string>" + darwinDir + "/node.json</string>", "<string>501</string>"},
 			"/bin/launchctl bootstrap system /Library/LaunchDaemons/" + launchdLabel + ".plist"},
@@ -284,6 +305,62 @@ func TestWriteDefinitions(t *testing.T) {
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestServerReadiness(t *testing.T) {
+	old := state("notify", "active", "running", 1)
+	for name, test := range map[string]struct {
+		states []string
+		want   string // in the error
+	}{
+		"healthy":            {[]string{old, old, state("notify", "deactivating", "stop", 1), state("notify", "activating", "start", 2), state("notify", "active", "running", 2)}, ""},
+		"first start":        {[]string{state("notify", "inactive", "dead", 0), state("notify", "active", "running", 1)}, ""},
+		"port in use":        {[]string{old, state("notify", "activating", "start", 2), state("notify", "activating", "auto-restart", 2)}, "ended at once (exit-code)"},
+		"was in a loop":      {[]string{state("notify", "activating", "auto-restart", 1), state("notify", "activating", "auto-restart", 1), state("notify", "active", "running", 2)}, ""},
+		"failed":             {[]string{old, state("notify", "failed", "failed", 2)}, "ended at once"},
+		"hangs":              {[]string{old, state("notify", "activating", "start", 2)}, "in time (activating, start)"},
+		"does not restart":   {[]string{old}, "in time"},
+		"old kind":           {[]string{state("simple", "active", "running", 1), state("simple", "active", "running", 2)}, ""},
+		"old kind that ends": {[]string{state("simple", "active", "running", 1), state("simple", "active", "running", 2), state("simple", "activating", "auto-restart", 2)}, "ended at once"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "linux")
+			f.states = test.states
+			err := f.restart(Server)
+			if test.want == "" && err != nil || test.want != "" && (!errors.Is(err, ErrNotReady) || !strings.Contains(err.Error(), test.want)) {
+				t.Errorf("got %v, want %q", err, test.want)
+			}
+		})
+	}
+	// The files stay, so that the next attempt has something to start.
+	f := newFixture(t, "linux")
+	f.states = []string{old, state("notify", "failed", "failed", 2)}
+	if err := f.install(source(t, Server, "secret")); !errors.Is(err, ErrNotReady) || !f.installed(Server) {
+		t.Errorf("installed %v, %v", f.installed(Server), err)
+	}
+}
+
+func TestUninstallRemovesLeftoversOfAnUpdate(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		f := newFixture(t, goos)
+		if err := f.install(source(t, Node, "secret")); err != nil {
+			t.Fatal(err)
+		}
+		left := []string{filepath.Join(filepath.Dir(f.program()), "vlan-previous"), filepath.Join(filepath.Dir(f.program()), "vlan-update.json")}
+		for _, file := range left {
+			if err := os.WriteFile(f.path(file), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.uninstall(Node); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range left {
+			if exists(f.path(file)) {
+				t.Errorf("%s: %s remains", goos, file)
+			}
 		}
 	}
 }

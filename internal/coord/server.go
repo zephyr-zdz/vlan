@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/mailbox"
@@ -95,6 +96,7 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		log.Warn("too many devices: some networks will drop the long packets", "devices", len(config.Nodes), "limit", wire.MaxMembers)
 	}
 	names, ips := map[string]bool{}, map[netip.Addr]bool{}
+	folded := map[string]string{}
 	for _, n := range config.Nodes {
 		switch {
 		case n.Name == "" || len(n.Name) > 63:
@@ -114,6 +116,12 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("node %q: %w", n.Name, err)
 		}
+		// Refusing these would keep a server from starting that worked until now.
+		lower := strings.ToLower(n.Name)
+		if other, ok := folded[lower]; ok {
+			log.Warn("two names differ only in case, so just one of the devices can be reached by name", "name", n.Name, "other", other)
+		}
+		folded[lower] = n.Name
 		names[n.Name], ips[n.IP] = true, true
 		s.members[n.PublicKey] = &member{NodeConfig: n, channel: channel}
 		s.keys = s.keys.With(n.PublicKey)

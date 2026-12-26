@@ -209,11 +209,16 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		row := []cell{{p.Name, bold}, {p.IP.String(), ""}, connection, latency, loss, {orDash(version), ""}}
 		if style.verbose {
 			services := "-"
-			if p.Path != node.PathNone && len(p.Services) > 0 {
-				var names []string
+			var names []string
+			if p.Path != node.PathNone {
 				for _, s := range discovery.Known(p.Services) {
 					names = append(names, s.Name)
 				}
+			}
+			for _, o := range p.Offers {
+				names = append(names, fmt.Sprintf("%s (%s %d)", o.Name, o.Protocol, o.Port))
+			}
+			if len(names) > 0 {
 				services = strings.Join(names, ", ")
 			}
 			public := ""
@@ -228,6 +233,30 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		rows = append(rows, row)
 	}
 	writeTable(out, rows, style)
+	separator := "\n"
+	for _, p := range s.Peers {
+		if text := nameProblem(p); text != "" {
+			fmt.Fprint(out, separator, text, "\n")
+			separator = ""
+		}
+	}
+}
+
+// nameProblem says what to use instead of a name that does not lead to its device.
+func nameProblem(p node.PeerStatus) string {
+	short := strings.ToLower(p.Name)
+	long := short + "." + hosts.Domain
+	switch hosts.Problem(p.NameProblem) {
+	case hosts.Invalid:
+		return fmt.Sprintf("The name %s cannot be used in place of the IP. Use %v.", p.Name, p.IP)
+	case hosts.Duplicate:
+		return fmt.Sprintf("%s leads to another device, whose name differs from %s only in case. Use %v.", long, p.Name, p.IP)
+	case hosts.InUse:
+		return fmt.Sprintf("The hosts file has an entry of its own for %s. To reach the device %s, use %v.", long, p.Name, p.IP)
+	case hosts.ShortUsed:
+		return fmt.Sprintf("The short name %s has another meaning on this machine. Use %s or %v.", short, long, p.IP)
+	}
+	return ""
 }
 
 // versionText names a version. Those before v0.7.0 do not tell theirs.

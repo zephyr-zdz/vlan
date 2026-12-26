@@ -22,7 +22,9 @@ type system struct {
 	goos string
 	root string // prefix of all files
 	run  func(command string, args ...string) error
-	wait time.Duration // between attempts to start
+	// query is like run and returns the output.
+	query func(command string, args ...string) (string, error)
+	wait  time.Duration // between attempts to start
 }
 
 func current() (*system, error) {
@@ -32,7 +34,7 @@ func current() (*system, error) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		return nil, fmt.Errorf("services are not supported on %s", runtime.GOOS)
 	}
-	return &system{goos: runtime.GOOS, run: runCommand, wait: 500 * time.Millisecond}, nil
+	return &system{goos: runtime.GOOS, run: runCommand, query: queryCommand, wait: 500 * time.Millisecond}, nil
 }
 
 func runCommand(command string, args ...string) error {
@@ -42,7 +44,16 @@ func runCommand(command string, args ...string) error {
 	return nil
 }
 
-// Install installs or updates a service and starts it.
+func queryCommand(command string, args ...string) (string, error) {
+	out, err := exec.Command(command, args...).Output()
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", command, strings.Join(args, " "), err)
+	}
+	return string(out), nil
+}
+
+// Install installs or updates a service and starts it. The error is ErrNotReady if only
+// the last part failed.
 func Install(o Options) error {
 	s, err := current()
 	if err != nil {
@@ -73,7 +84,68 @@ func Restart(role Role) error {
 	if s.goos == "darwin" {
 		return s.run("/bin/launchctl", "kickstart", "-k", "system/"+launchdLabel)
 	}
-	return s.run("systemctl", "restart", unitName(role))
+	return s.restart(role)
+}
+
+const (
+	readyChecks  = 30 // with s.wait in between, 15 seconds
+	steadyChecks = 4
+)
+
+// restart restarts a service of systemd. For the server it waits until the new process
+// has its port and its configuration, which the process reports itself. A node is
+// looked after through its control socket instead.
+func (s *system) restart(role Role) error {
+	name := unitName(role)
+	if role == Node {
+		return s.run("systemctl", "restart", name)
+	}
+	before, err := s.state(name)
+	if err != nil {
+		return err
+	}
+	// systemd would wait as well, but for how long depends on the reason of a failure.
+	if err := s.run("systemctl", "restart", "--no-block", name); err != nil {
+		return err
+	}
+	steady := 0
+	var now map[string]string
+	for range readyChecks {
+		time.Sleep(s.wait)
+		if now, err = s.state(name); err != nil {
+			return err
+		}
+		if id := now["InvocationID"]; id == "" || id == before["InvocationID"] {
+			continue // still the old process
+		}
+		switch {
+		case now["ActiveState"] == "failed", strings.HasPrefix(now["SubState"], "auto-restart"):
+			return fmt.Errorf("%w: it ended at once (%s)", ErrNotReady, now["Result"])
+		case now["ActiveState"] != "active":
+			steady = 0
+		case now["Type"] == "notify":
+			return nil
+		default: // installed by a version that does not report anything
+			if steady++; steady == steadyChecks {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%w: it did not get ready in time (%s, %s)", ErrNotReady, now["ActiveState"], now["SubState"])
+}
+
+// state returns what systemd knows about a unit.
+func (s *system) state(unit string) (map[string]string, error) {
+	out, err := s.query("systemctl", "show", "--property=Type,ActiveState,SubState,Result,InvocationID", unit)
+	if err != nil {
+		return nil, err
+	}
+	state := map[string]string{}
+	for line := range strings.Lines(out) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		state[key] = value
+	}
+	return state, nil
 }
 
 // Installed reports whether the service is installed.
@@ -187,12 +259,12 @@ func (s *system) install(o Options) error {
 		text = plist(o)
 	}
 	installed := s.installed(o.Role)
-	if err := writeFile(s.path(s.definition(o.Role)), []byte(text), 0o644); err != nil {
+	if err := WriteFile(s.path(s.definition(o.Role)), []byte(text), 0o644); err != nil {
 		return err
 	}
 	if s.goos == "linux" {
 		name := unitName(o.Role)
-		return errors.Join(s.run("systemctl", "daemon-reload"), s.run("systemctl", "enable", name), s.run("systemctl", "restart", name))
+		return errors.Join(s.run("systemctl", "daemon-reload"), s.run("systemctl", "enable", name), s.restart(o.Role))
 	}
 
 	if err := os.MkdirAll(s.path(filepath.Dir(darwinLog)), 0o755); err != nil {
@@ -244,8 +316,15 @@ func (s *system) unlink() error {
 	return nil
 }
 
-func (s *system) removeUI() error {
-	if err := os.Remove(s.path(s.ui())); !errors.Is(err, os.ErrNotExist) {
+func (s *system) removeUI() error { return s.removeFile(s.ui()) }
+
+// removePrevious removes what an update that failed has left.
+func (s *system) removePrevious() error {
+	return errors.Join(s.removeFile(beside(s.program(), "vlan-previous")), s.removeFile(filepath.Join(filepath.Dir(s.program()), updateState)))
+}
+
+func (s *system) removeFile(path string) error {
+	if err := os.Remove(s.path(path)); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -261,7 +340,7 @@ func (s *system) uninstall(role Role) error {
 		if err := s.unlink(); err != nil {
 			return err
 		}
-		return errors.Join(os.Remove(definition), os.Remove(s.path(s.program())), s.removeUI(), s.forgetNames())
+		return errors.Join(os.Remove(definition), os.Remove(s.path(s.program())), s.removeUI(), s.removePrevious(), s.forgetNames())
 	}
 	if err := s.run("systemctl", "disable", "--now", unitName(role)); err != nil {
 		return err
@@ -275,7 +354,7 @@ func (s *system) uninstall(role Role) error {
 		}
 	}
 	if !s.installed(Node) && !s.installed(Server) {
-		if err := os.Remove(s.path(s.program())); err != nil {
+		if err := errors.Join(os.Remove(s.path(s.program())), s.removePrevious()); err != nil {
 			return err
 		}
 	}
@@ -287,7 +366,8 @@ func (s *system) uninstall(role Role) error {
 func (s *system) forgetNames() error {
 	file := hosts.System()
 	file.Path = s.path(file.Path)
-	return file.Update(nil)
+	_, err := file.Update(nil)
+	return err
 }
 
 func unit(o Options) string {
@@ -301,6 +381,8 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
+Type=notify
+TimeoutStartSec=30
 ExecStart=/usr/local/bin/vlan server -config ${CREDENTIALS_DIRECTORY}/server.json
 LoadCredential=server.json:/etc/vlan/server.json
 LoadCredential=server.key:/etc/vlan/server.key

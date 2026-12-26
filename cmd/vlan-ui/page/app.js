@@ -20,6 +20,19 @@ const text = navigator.language.startsWith("zh") ? {
     "unknown": "读不到节点的状态：",
   },
   closed: "界面程序已退出，请重新运行 vlan-ui。",
+  services: "服务", serviceColumns: ["名称", "设备", "地址", "协议"], self: (name) => `${name}（本机）`,
+  history: "最近 10 分钟的连接变化", exportHistory: "导出（隐去设备名）", ago: (m) => `${m} 分钟前`, now: "现在",
+  names: {
+    "invalid": (p) => `“${p.name}”不能当作主机名使用，请用 ${p.ip}。`,
+    "duplicate": (p) => `有另一台设备的名字和“${p.name}”只差大小写，请用 ${p.ip} 访问这台。`,
+    "in-use": (p) => `hosts 文件里已经有 ${p.name.toLowerCase()}.vlan 的其他记录，请用 ${p.ip} 访问“${p.name}”。`,
+    "short-used": (p) => `短名 ${p.name.toLowerCase()} 在本机另有含义，请用 ${p.name.toLowerCase()}.vlan 或 ${p.ip}。`,
+  },
+  reasons: {
+    "new": () => "发现设备", "found": () => "已连上", "silent": () => "原来的路径没有响应",
+    "loss": (c) => `直连丢包 ${percent(c.loss_before)}`, "latency": (c) => `直连延迟 ${milliseconds(c.rtt_before_ns)}`,
+    "direct": () => "直连已恢复", "better": () => "换到更好的中继", "relay-gone": () => "中继已离开网络",
+  },
 } : {
   lang: "en",
   columns: ["Device", "Virtual IP", "Connection", "Latency", "Loss", "Address", "Version"],
@@ -40,6 +53,19 @@ const text = navigator.language.startsWith("zh") ? {
     "unknown": "Cannot read the state of the node:",
   },
   closed: "The front end has exited. Run vlan-ui again.",
+  services: "Services", serviceColumns: ["Name", "Device", "Address", "Protocol"], self: (name) => `${name} (this device)`,
+  history: "Connections in the last 10 minutes", exportHistory: "Export without names", ago: (m) => `${m} min ago`, now: "now",
+  names: {
+    "invalid": (p) => `The name ${p.name} cannot be used in place of the IP. Use ${p.ip}.`,
+    "duplicate": (p) => `The name of another device differs from ${p.name} only in case. To reach this one, use ${p.ip}.`,
+    "in-use": (p) => `The hosts file has an entry of its own for ${p.name.toLowerCase()}.vlan. To reach the device ${p.name}, use ${p.ip}.`,
+    "short-used": (p) => `The short name ${p.name.toLowerCase()} has another meaning on this machine. Use ${p.name.toLowerCase()}.vlan or ${p.ip}.`,
+  },
+  reasons: {
+    "new": () => "device appeared", "found": () => "connected", "silent": () => "the path before stopped answering",
+    "loss": (c) => `direct path lost ${percent(c.loss_before)}`, "latency": (c) => `direct path took ${milliseconds(c.rtt_before_ns)}`,
+    "direct": () => "direct path is good again", "better": () => "another relay is better", "relay-gone": () => "the relay left the network",
+  },
 };
 
 const sudo = navigator.userAgent.includes("Windows") ? "" : "sudo ";
@@ -80,6 +106,24 @@ function commandLine(command) {
   return line;
 }
 
+function milliseconds(ns) {
+  const ms = ns / 1e6;
+  return `${ms.toFixed(ms < 10 ? 1 : 0)} ms`;
+}
+
+function percent(share) {
+  return `${(100 * share).toFixed(0)}%`;
+}
+
+// connection returns the label and the color of a path.
+function connection(path, via) {
+  return {
+    direct: [text.direct, "good"],
+    relay: [via === "server" ? text.viaServer : text.via(via), "warn"],
+    none: [text.none, "bad"],
+  }[path];
+}
+
 function cell(content, className) {
   return element("td", content, className);
 }
@@ -98,24 +142,125 @@ function directText(p) {
 function peerRow(p) {
   const row = document.createElement("tr");
   const reachable = p.path !== "none";
-  const ms = p.rtt_ns / 1e6;
-  const connection = {
-    direct: [p.path === "direct" ? directText(p) : "", "good"],
-    relay: [p.via === "server" ? text.viaServer : text.via(p.via), "warn"],
-    none: [text.none, "bad"],
-  }[p.path];
   const lossClass = p.loss >= 0.1 ? " bad" : p.loss >= 0.02 ? " warn" : "";
   row.append(
-    cell(makeCopyable(element("button", p.name), p.name + ".vlan")),
+    // The name does not always lead to the device.
+    cell(makeCopyable(element("button", p.name), !p.name_problem || p.name_problem === "short-used" ? p.name + ".vlan" : p.ip)),
     cell(makeCopyable(element("button", p.ip), p.ip)),
-    cell(...connection),
-    cell(reachable ? `${ms.toFixed(ms < 10 ? 1 : 0)} ms` : "–", "number"),
-    cell(reachable ? `${(100 * p.loss).toFixed(0)}%` : "–", "number" + (reachable ? lossClass : "")),
+    cell(...(p.path === "direct" ? [directText(p), "good"] : connection(p.path, p.via))),
+    cell(reachable ? milliseconds(p.rtt_ns) : "–", "number"),
+    cell(reachable ? percent(p.loss) : "–", "number" + (reachable ? lossClass : "")),
     cell(p.path === "direct" ? p.endpoint : "–", "address"),
     cell(p.version || (reachable ? text.old : "–")),
   );
   row.title = [...(p.public || []), regionName(p.country)].filter(Boolean).join(", ");
   return row;
+}
+
+// offerRow shows a service that the owner of a device lists. Only these two protocols
+// become links, whatever the other device says.
+function offerRow({ offer, device, ip }) {
+  const row = document.createElement("tr");
+  const address = `${ip}:${offer.port}`;
+  let name = offer.name;
+  let value = address;
+  if (offer.protocol === "http" || offer.protocol === "https") {
+    value = `${offer.protocol}://${address}/`;
+    name = element("a", offer.name);
+    name.href = value;
+    name.target = "_blank";
+    name.rel = "noopener noreferrer";
+  }
+  row.append(cell(name), cell(device), cell(makeCopyable(element("button", value), value)), cell(offer.protocol, "address"));
+  return row;
+}
+
+function showOffers(status) {
+  const all = [
+    ...(status.offers || []).map((offer) => ({ offer, device: text.self(status.name), ip: status.ip })),
+    ...status.peers.flatMap((p) => (p.offers || []).map((offer) => ({ offer, device: p.name, ip: p.ip }))),
+  ];
+  all.sort((a, b) => a.offer.name.localeCompare(b.offer.name) || a.device.localeCompare(b.device));
+  $("services").hidden = all.length === 0;
+  $("offers").replaceChildren(...all.map(offerRow));
+}
+
+function svg(tag, attributes) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) e.setAttribute(name, value);
+  return e;
+}
+
+const clock = new Intl.DateTimeFormat(text.lang, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const opened = new Set(); // devices whose changes are unfolded
+
+// timeline draws the paths to a device over time and lists the changes below. The scale
+// always covers the same time, so that the bars of all devices can be compared.
+function timeline(peer, from, to) {
+  const x = (time) => Math.max(0, (1000 * (Date.parse(time) - from)) / (to - from));
+  const bar = svg("svg", { viewBox: "0 0 1000 18", preserveAspectRatio: "none", role: "img" });
+  const labels = [];
+  peer.changes.forEach((c, i) => {
+    const start = x(c.time);
+    const end = i + 1 < peer.changes.length ? x(peer.changes[i + 1].time) : 1000;
+    const [label, color] = connection(c.path, c.via);
+    // A short interruption is what people look for, so it is never thinner than this.
+    const part = svg("rect", { x: start, y: 0, width: Math.max(end - start, 3), height: 18, class: color });
+    const title = svg("title", {});
+    title.textContent = `${clock.format(new Date(c.time))} ${label}`;
+    part.append(title);
+    bar.append(part);
+    labels.push(label);
+  });
+  // Loss shows as a mark at the bottom of the bar, in the color of the background.
+  for (const s of peer.samples) {
+    if (s.loss < 0.02) continue;
+    const height = Math.min(14, 3 + 40 * s.loss);
+    bar.append(svg("rect", { x: x(s.time), y: 18 - height, width: 1.5, height, class: "loss" }));
+  }
+  bar.setAttribute("aria-label", labels.join(", "));
+
+  const details = element("details", "", "timeline");
+  const summary = element("summary", element("span", peer.name));
+  summary.append(bar);
+  const list = document.createElement("ol");
+  for (const c of peer.changes.toReversed()) {
+    const [label, color] = connection(c.path, c.via);
+    const item = element("li", element("time", clock.format(new Date(c.time))));
+    item.append(element("span", label, color), ` · ${(text.reasons[c.reason] || (() => c.reason))(c)}`);
+    list.append(item);
+  }
+  details.append(summary, list);
+  details.open = opened.has(peer.name);
+  details.addEventListener("toggle", () => {
+    if (details.open) opened.add(peer.name); else opened.delete(peer.name);
+  });
+  return details;
+}
+
+const historyMinutes = 10;
+
+function showHistory(history) {
+  const to = Date.parse(history.to);
+  const from = to - historyMinutes * 60000;
+  $("history").hidden = history.peers.length === 0;
+  const scale = element("p", element("span", text.ago(historyMinutes)), "scale");
+  scale.append(element("span", text.ago(historyMinutes / 2)), element("span", text.now));
+  $("timelines").replaceChildren(...history.peers.map((p) => timeline(p, from, to)), scale);
+}
+
+// refreshHistory leaves the section alone while someone uses it.
+async function refreshHistory() {
+  const section = $("history");
+  if (!$("content").hidden && !section.matches(":hover") && !section.querySelector(":focus-visible")) {
+    try {
+      const response = await fetch("history");
+      if (response.ok) showHistory(await response.json()); else section.hidden = true; // an older node
+    } catch {
+      section.hidden = true;
+    }
+  }
+  setTimeout(refreshHistory, 5000);
 }
 
 function setServer(label, className) {
@@ -150,11 +295,13 @@ function show(status) {
     setNotice(text.join, [`sudo vlan member add ${status.suggested_name} ${status.key}`]);
     $("commands").append(element("p", text.joinElse));
   } else {
-    setNotice(status.connected ? "" : text.offline);
+    const names = status.peers.filter((p) => text.names[p.name_problem]).map((p) => text.names[p.name_problem](p));
+    setNotice([...(status.connected ? [] : [text.offline]), ...names].join("\n"));
   }
   $("content").hidden = !member;
   $("peers").replaceChildren(...status.peers.map(peerRow));
   $("empty").hidden = status.peers.length > 0;
+  if (member) showOffers(status); else $("services").hidden = true;
   $("details").replaceChildren(...[
     [text.network, status.network],
     [text.interface, status.interface || text.noInterface],
@@ -170,7 +317,7 @@ function showProblem(message, commands) {
   if (!changed([message, commands])) return;
   $("name").textContent = "VLAN";
   $("ip").hidden = true;
-  $("content").hidden = true;
+  for (const id of ["content", "services", "history"]) $(id).hidden = true;
   setNotice(message, commands);
   setServer(text.stopped, "bad");
 }
@@ -194,5 +341,9 @@ async function refresh() {
 document.documentElement.lang = text.lang;
 $("empty").textContent = text.empty;
 $("head").append(...text.columns.map((c, i) => element("th", c, i === 3 || i === 4 ? "number" : "")));
+$("services-title").textContent = text.services;
+$("services-head").append(...text.serviceColumns.map((c) => element("th", c)));
+$("history-title").textContent = text.history;
+$("export").textContent = text.exportHistory;
 makeCopyable($("ip"));
-refresh();
+refresh().then(refreshHistory);

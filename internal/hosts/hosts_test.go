@@ -3,11 +3,14 @@ package hosts
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -47,11 +50,12 @@ func TestEdit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := File{Hostname: "my-mac.local"}
-			got := string(f.edit([]byte(test.old), test.names))
+			content, _ := f.edit([]byte(test.old), test.names)
+			got := string(content)
 			if got != test.want {
 				t.Errorf("got\n%q, want\n%q", got, test.want)
 			}
-			if again := string(f.edit([]byte(got), test.names)); again != got {
+			if again, _ := f.edit([]byte(got), test.names); string(again) != got {
 				t.Errorf("the second time gives\n%q, the first\n%q", again, got)
 			}
 		})
@@ -83,10 +87,11 @@ func TestUpdateKeepsTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, step := range []map[string]netip.Addr{names("a", "b", "c"), names("a"), names("b", "a"), nil} {
-		if err := f.Update(step); err != nil {
+		if _, err := f.Update(step); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := f.read(t), string(f.edit([]byte(content), step)); got != want {
+		want, _ := f.edit([]byte(content), step)
+		if got := f.read(t); got != string(want) {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	}
@@ -99,8 +104,11 @@ func TestUpdateKeepsTheFile(t *testing.T) {
 		t.Error("the file was replaced")
 	}
 	missing := File{Path: filepath.Join(t.TempDir(), "hosts")}
-	if missing.Update(nil) != nil || missing.Update(names("a")) == nil {
-		t.Error("a missing file only matters if there are names")
+	if _, err := missing.Update(nil); err != nil {
+		t.Errorf("a missing file matters only if there are names: %v", err)
+	}
+	if _, err := missing.Update(names("a")); err == nil {
+		t.Error("nobody notices that the file is missing")
 	}
 }
 
@@ -117,6 +125,7 @@ func TestRun(t *testing.T) {
 			current = m
 		}
 		var log bytes.Buffer
+		var problems map[string]Problem // written only while this goroutine sleeps
 		ctx, cancel := context.WithCancel(t.Context())
 		var running sync.WaitGroup
 		running.Go(func() {
@@ -124,7 +133,7 @@ func TestRun(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				return maps.Clone(current)
-			}, slog.New(slog.NewTextHandler(&log, nil)))
+			}, func(p map[string]Problem) { problems = p }, slog.New(slog.NewTextHandler(&log, nil)))
 		})
 		want := func(content string) {
 			t.Helper()
@@ -137,6 +146,10 @@ func TestRun(t *testing.T) {
 		set(names("a", "not valid"))
 		time.Sleep(3 * time.Second)
 		want(content + line)
+		synctest.Wait()
+		if !maps.Equal(problems, map[string]Problem{"not valid": Invalid}) {
+			t.Errorf("problems: %v", problems)
+		}
 
 		// Someone replaces the file, and later makes it unusable for a while.
 		if err := os.WriteFile(f.Path, []byte("1.1.1.1 x\n"), 0o644); err != nil {
@@ -161,4 +174,118 @@ func TestRun(t *testing.T) {
 			t.Errorf("log:\n%s", got)
 		}
 	})
+}
+
+func TestProblems(t *testing.T) {
+	f := file(t, "192.0.2.10 nas.vlan\n192.0.2.11 PC # mine\n")
+	f.Hostname = "laptop"
+	all := map[string]netip.Addr{}
+	for i, name := range []string{"nas", "pc", "TV", "tv", "a b", "laptop", "good"} {
+		all[name] = netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 2)})
+	}
+	problems, err := f.Update(all)
+	want := map[string]Problem{"nas": InUse, "pc": ShortUsed, "tv": Duplicate, "a b": Invalid, "laptop": ShortUsed}
+	if err != nil || !maps.Equal(problems, want) {
+		t.Errorf("got %v, %v, want %v", problems, err, want)
+	}
+	if again, err := f.Update(all); err != nil || !maps.Equal(again, want) {
+		t.Errorf("without a change: got %v, %v", again, err)
+	}
+	for name, want := range map[string]string{"NAS.vlan": "[192.0.2.10]", "pc": "[192.0.2.11]", "good": "[10.77.0.8]", "mine": "[]", "192.0.2.10": "[]"} {
+		if got, err := f.Find(name); err != nil || fmt.Sprint(got) != want {
+			t.Errorf("Find(%q) = %v, %v, want %s", name, got, err, want)
+		}
+	}
+}
+
+// Someone else changes the file between reading and writing.
+func TestOthersChangeTheFile(t *testing.T) {
+	const content = "127.0.0.1 localhost\r\n"
+	const line = "10.77.0.2\ta.vlan a\t# added by vlan\r\n"
+	const theirs = "192.0.2.1 theirs\r\n"
+	for name, change := range map[string]func(path string) error{
+		"append": func(path string) error {
+			file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				return err
+			}
+			_, err = file.WriteString(theirs)
+			return errors.Join(err, file.Close())
+		},
+		"replace": func(path string) error {
+			old, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(path+".new", append(old, theirs...), 0o644); err != nil {
+				return err
+			}
+			return os.Rename(path+".new", path)
+		},
+	} {
+		for _, test := range []struct {
+			before string
+			names  map[string]netip.Addr
+			after  string
+		}{
+			{content, names("a"), content + theirs + line},
+			{content + line, nil, content + theirs}, // when the node stops
+		} {
+			t.Run(name, func(t *testing.T) {
+				// Windows does not let others replace a file that is open. They get an
+				// error, so nothing of theirs is lost.
+				refused := name == "replace" && runtime.GOOS == "windows"
+				if refused {
+					test.after = strings.Replace(test.after, theirs, "", 1)
+				}
+				f := file(t, test.before)
+				changed := false
+				f.beforeWrite = func() {
+					if !changed {
+						changed = true
+						if err := change(f.Path); (err != nil) != refused {
+							t.Fatal(err)
+						}
+					}
+				}
+				if _, err := f.Update(test.names); err != nil {
+					t.Fatal(err)
+				}
+				if got := f.read(t); got != test.after {
+					t.Errorf("got %q, want %q", got, test.after)
+				}
+			})
+		}
+	}
+
+	f := file(t, content)
+	n := 0
+	f.beforeWrite = func() {
+		n++
+		if err := os.WriteFile(f.Path, fmt.Appendf(nil, "%d\n", n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.Update(names("a")); err == nil || n != attempts || f.read(t) != fmt.Sprintln(n) {
+		t.Errorf("%d attempts, %v, left %q", n, err, f.read(t))
+	}
+}
+
+func TestVlanProcessesTakeTurns(t *testing.T) {
+	f := file(t, "127.0.0.1 localhost\n")
+	var running sync.WaitGroup
+	for range 20 {
+		running.Go(func() {
+			if _, err := f.Update(names("a", "b")); err != nil {
+				t.Error(err)
+			}
+			if _, err := f.Update(nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	running.Wait()
+	if got := f.read(t); got != "127.0.0.1 localhost\n" {
+		t.Errorf("got %q", got)
+	}
 }

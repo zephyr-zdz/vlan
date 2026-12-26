@@ -40,6 +40,9 @@ func groups() []group {
 		{"See what is going on", []command{
 			{name: "status", summary: "show this device and its connections", setup: statusCommand,
 				details: "Works without administrator rights for the user who installed or started the node."},
+			{name: "doctor", args: "DEVICE", maxArgs: 1, summary: "find out why a device or one of its services cannot be reached", setup: doctorCommand,
+				details: "DEVICE is the name or the virtual IP of another device. This changes nothing, and\n" +
+					"connects to the device only if -tcp names a port."},
 			{name: "netcheck", summary: "show the public address, NAT, UPnP and country of this device", setup: netcheckCommand,
 				details: "Asks servers of Cloudflare how they see this device, and the local network for a router\n" +
 					"with UPnP. It changes nothing and needs no running node."},

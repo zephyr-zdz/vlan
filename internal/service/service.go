@@ -11,8 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/filelock"
 )
 
 // Role is what the service runs.
@@ -22,6 +26,9 @@ const (
 	Node   Role = "node"
 	Server Role = "server"
 )
+
+// ErrNotReady means that the server is installed but did not start to work.
+var ErrNotReady = errors.New("the server does not run")
 
 // Options describes an installation.
 type Options struct {
@@ -65,6 +72,13 @@ func convert(path, key, socket string) (config []byte, keyPath string, err error
 // configuration as a backup and never replaces a different key.
 func copyConfig(o Options, dir, socket string) error {
 	key := string(o.Role) + ".key"
+	installed := filepath.Join(dir, string(o.Role)+".json")
+	// An update reads and writes the same file, which someone may be editing with vlan.
+	release, err := LockConfig(installed)
+	if err != nil {
+		return err
+	}
+	defer release()
 	config, keyPath, err := convert(o.Config, key, socket)
 	if err != nil {
 		return err
@@ -76,7 +90,7 @@ func copyConfig(o Options, dir, socket string) error {
 	target := filepath.Join(dir, key)
 	switch old, err := os.ReadFile(target); {
 	case errors.Is(err, os.ErrNotExist):
-		if err := writeFile(target, secret, 0o600); err != nil {
+		if err := WriteFile(target, secret, 0o600); err != nil {
 			return err
 		}
 	case err != nil:
@@ -84,7 +98,29 @@ func copyConfig(o Options, dir, socket string) error {
 	case !bytes.Equal(bytes.TrimSpace(old), bytes.TrimSpace(secret)):
 		return fmt.Errorf("%s holds a different key; move it away first if it is no longer needed", target)
 	}
-	return ReplaceConfig(filepath.Join(dir, string(o.Role)+".json"), config)
+	return ReplaceConfig(installed, config)
+}
+
+// lockWait is much longer than any change takes.
+const lockWait = 10 * time.Second
+
+// LockConfig keeps other vlan processes from changing a configuration file until the
+// returned function is called. Take it before reading what the change is based on. The
+// lock is a file of its own, because a change replaces the configuration file.
+func LockConfig(path string) (release func(), err error) {
+	file, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := filelock.Lock(file, lockWait)
+	if err != nil {
+		file.Close()
+		if errors.Is(err, filelock.ErrBusy) {
+			return nil, fmt.Errorf("another vlan command has been changing %s for %v; nothing was changed, try again", path, lockWait)
+		}
+		return nil, &fs.PathError{Op: "lock", Path: path, Err: err}
+	}
+	return func() { unlock(); file.Close() }, nil
 }
 
 // ReplaceConfig writes a configuration file and keeps the previous one as a backup.
@@ -94,15 +130,26 @@ func ReplaceConfig(path string, config []byte) error {
 		mode = info.Mode().Perm()
 	}
 	if old, err := os.ReadFile(path); err == nil && !bytes.Equal(old, config) {
-		if err := writeFile(path+".bak", old, mode); err != nil {
+		if err := WriteFile(path+".bak", old, mode); err != nil {
 			return err
 		}
 	}
-	return writeFile(path, config, mode)
+	return WriteFile(path, config, mode)
 }
 
 // UI returns the installed graphical front end, which is optional.
 func UI() string { return beside(Program(), "vlan-ui") }
+
+const updateState = "vlan-update.json"
+
+// UpdateState is the file in which an update notes what it still has to do. Everyone may
+// look for updates, but not into the directory of the configuration, so it is beside the
+// program.
+func UpdateState() string { return filepath.Join(filepath.Dir(Program()), updateState) }
+
+// PreviousProgram is where an update keeps the program that worked before, until the new
+// one does.
+func PreviousProgram() string { return beside(Program(), "vlan-previous") }
 
 // beside returns the path of another program in the same directory.
 func beside(program, name string) string {
@@ -150,7 +197,7 @@ func copyProgram(name, target string) error {
 	if err := makeWay(target); err != nil {
 		return err
 	}
-	return writeFile(target, data, 0o755)
+	return WriteFile(target, data, 0o755)
 }
 
 func sameFile(a, b string) (bool, error) {
@@ -165,9 +212,9 @@ func sameFile(a, b string) (bool, error) {
 	return err == nil && os.SameFile(infoA, infoB), err
 }
 
-// writeFile replaces a file in one step, so that a running program or a reader
+// WriteFile replaces a file in one step, so that a running program or a reader
 // never sees half of it.
-func writeFile(path string, data []byte, mode os.FileMode) error {
+func WriteFile(path string, data []byte, mode os.FileMode) error {
 	temporary, err := os.CreateTemp(filepath.Dir(path), ".new-*") // mode 0600
 	if err != nil {
 		return err

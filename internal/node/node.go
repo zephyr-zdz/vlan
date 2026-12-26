@@ -32,6 +32,7 @@ const (
 	serverTimeout    = 40 * time.Second // one missed registration and its retries
 	resolveAfter     = time.Minute      // without an answer from the server
 	serverRestart    = 500 * time.Millisecond
+	serverAnswer     = time.Second // to wait for one address when another has answered
 	maxUnanswered    = 64
 
 	punchFor      = 10 * time.Second
@@ -137,6 +138,9 @@ type Config struct {
 	// Services returns the ports of the services to tell other nodes about, if set. It
 	// must not block.
 	Services func() []uint16
+	// Offers are services that the owner of this node wants the other nodes to list. New
+	// checks them.
+	Offers []wire.Offer
 	// Version is the version of this program, for people to read.
 	Version string
 	// Locate returns the two letters of the country that this device seems to be in, as
@@ -180,8 +184,9 @@ type Status struct {
 	Key       wire.Key         `json:"key"`
 	IP        netip.Addr       `json:"ip"`
 	Network   netip.Prefix     `json:"network"`
-	Interface string           `json:"interface"` // empty if there is none
-	Observed  []netip.AddrPort `json:"observed"`  // as seen by the server
+	Interface string           `json:"interface"`        // empty if there is none
+	Offers    []wire.Offer     `json:"offers,omitempty"` // of this node
+	Observed  []netip.AddrPort `json:"observed"`         // as seen by the server
 	Connected bool             `json:"connected"`
 	BehindNAT bool             `json:"behind_nat"`        // for IPv4
 	Mapped    netip.AddrPort   `json:"mapped,omitzero"`   // the port that the router opened
@@ -205,11 +210,15 @@ type PeerStatus struct {
 	RTT      time.Duration  `json:"rtt_ns"`
 	Loss     float64        `json:"loss"`               // 0 to 1, measured over the round trip
 	Services []uint16       `json:"services,omitempty"` // ports, as told by the peer
+	Offers   []wire.Offer   `json:"offers,omitempty"`   // as told by a peer that is reachable
 	OS       string         `json:"os,omitempty"`       // as told by a peer with services
 	Public   []netip.Addr   `json:"public,omitempty"`   // its addresses on the internet
 	Country  string         `json:"country,omitempty"`  // two letters, as told by the peer
 	// Version is as told by the peer. Those before v0.7.0 do not tell it.
 	Version string `json:"version,omitempty"`
+	// NameProblem says why the name does not lead to the peer, as in package hosts. The
+	// node itself leaves it empty.
+	NameProblem string `json:"name_problem,omitempty"`
 }
 
 // route is a way to reach a peer: an address or a relay. The zero route means
@@ -362,6 +371,14 @@ type peer struct {
 	lastDirectFail time.Time
 	recoverWait    time.Duration // see recoverAfter
 	recoveredAt    time.Time
+
+	changes   []Change // see History
+	samples   []Sample
+	sampledAt time.Time
+
+	offers    []wire.Offer // see Config.Offers
+	offersRev uint32       // which ones these are
+	askOffers bool         // there are newer ones
 }
 
 // path returns the path of a route in use, or nil.
@@ -375,6 +392,13 @@ func (p *peer) path(r route) *path {
 	return nil
 }
 
+// registration is a Register that was sent.
+type registration struct {
+	time int64
+	to   netip.AddrPort
+	at   time.Time // the same for all addresses
+}
+
 // Node is one member of the network.
 type Node struct {
 	cfg    Config
@@ -383,12 +407,14 @@ type Node struct {
 	mu           sync.Mutex
 	conn         Conn
 	serverAddrs  []netip.AddrPort
-	unresolved   bool // the latest attempt failed
+	answeredBy   map[netip.AddrPort]time.Time // when an address last answered
+	serverUsed   netip.AddrPort               // the one for relaying, once one has answered
+	unresolved   bool                         // the latest attempt failed
 	lastRegister time.Time
 	lastAck      time.Time
 	lastTime     int64
-	unanswered   []int64   // times of the latest registrations
-	registerAt   time.Time // earlier than usual, unless zero
+	unanswered   []registration // the latest ones
+	registerAt   time.Time      // earlier than usual, unless zero
 	self         wire.Registered
 	observed     [2]netip.AddrPort // IPv4, IPv6
 	peers        map[wire.Key]*peer
@@ -406,11 +432,14 @@ type Node struct {
 
 // New returns a node that is not running yet.
 func New(cfg Config) (*Node, error) {
+	if err := wire.CheckOffers(cfg.Offers); err != nil {
+		return nil, err
+	}
 	server, err := cfg.Identity.Channel(cfg.ServerKey)
 	if err != nil {
 		return nil, fmt.Errorf("server public key: %w", err)
 	}
-	return &Node{cfg: cfg, server: server, peers: map[wire.Key]*peer{}, changed: make(chan struct{}, 1), wake: make(chan struct{}, 1)}, nil
+	return &Node{cfg: cfg, server: server, peers: map[wire.Key]*peer{}, answeredBy: map[netip.AddrPort]time.Time{}, changed: make(chan struct{}, 1), wake: make(chan struct{}, 1)}, nil
 }
 
 // Run operates the node on conn until ctx is cancelled. It closes conn.
@@ -537,8 +566,8 @@ func (n *Node) SendTunnel(to wire.Key, messages [][]byte) {
 		switch {
 		case p.active.addr.IsValid():
 			addr = p.active.addr
-		case p.active.via == n.cfg.ServerKey && len(n.serverAddrs) > 0:
-			addr, relay = n.serverAddrs[0], n.server
+		case p.active.via == n.cfg.ServerKey:
+			addr, relay = n.serverAddr(), n.server
 		case n.peers[p.active.via] != nil:
 			via := n.peers[p.active.via]
 			addr, relay = via.directAddr, via.channel
@@ -588,6 +617,7 @@ func (n *Node) Status() Status {
 	}
 	s := Status{
 		Name: n.self.Name, Key: n.cfg.Identity.Public(), IP: n.self.IP, Network: n.self.Network,
+		Offers:    n.cfg.Offers,
 		Observed:  []netip.AddrPort{},
 		Connected: n.connected(now),
 		Mapped:    n.mapped,
@@ -620,6 +650,9 @@ func (n *Node) peerStatus(p *peer) PeerStatus {
 	s := PeerStatus{
 		Name: p.info.Name, Key: p.info.Key, IP: p.info.IP, Path: p.active.kind(), Services: p.services, OS: p.os,
 		Public: publicAddrs(p.info.Endpoints), Country: p.country, Version: p.version,
+	}
+	if s.Path != PathNone {
+		s.Offers = p.offers // otherwise they may be out of date
 	}
 	switch s.Path {
 	case PathDirect:
@@ -662,6 +695,34 @@ func (n *Node) resolve(ctx context.Context) {
 		return
 	}
 	n.serverAddrs, n.unresolved = addrs, false
+	maps.DeleteFunc(n.answeredBy, func(a netip.AddrPort, _ time.Time) bool { return !slices.Contains(addrs, a) })
+	if !slices.Contains(addrs, n.serverUsed) {
+		n.serverUsed = netip.AddrPort{}
+	}
+}
+
+// serverAddr returns the address of the server for relaying. The server can have one
+// for IPv4 and one for IPv6, and one of the two may not work from here.
+func (n *Node) serverAddr() netip.AddrPort {
+	if n.serverUsed.IsValid() || len(n.serverAddrs) == 0 {
+		return n.serverUsed
+	}
+	return n.serverAddrs[0]
+}
+
+// chooseServerAddr moves to another address of the server when that has answered the
+// latest registration and the one in use has not.
+func (n *Node) chooseServerAddr(now time.Time) {
+	if now.Sub(n.lastRegister) < serverAnswer || !n.answeredBy[n.serverUsed].Before(n.lastRegister) {
+		return
+	}
+	for _, addr := range n.serverAddrs {
+		if !n.answeredBy[addr].Before(n.lastRegister) {
+			n.cfg.Log.Info("using another address of the server", "address", addr)
+			n.serverUsed = addr
+			return
+		}
+	}
 }
 
 func (n *Node) readLoop(ctx context.Context, conn Conn) error {
@@ -814,9 +875,11 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 }
 
 func (n *Node) handleRegistered(r wire.Registered) {
-	if !slices.Contains(n.unanswered, r.Time) {
+	i := slices.IndexFunc(n.unanswered, func(u registration) bool { return u.time == r.Time })
+	if i < 0 {
 		return // for example a replayed answer to an earlier run of this node
 	}
+	answered := n.unanswered[i]
 	if err := wire.CheckNetwork(r.Network); err != nil || !r.Network.Contains(r.IP) {
 		n.cfg.Log.Error("the server assigned an unusable address", "ip", r.IP, "network", r.Network, "err", err)
 		return
@@ -832,10 +895,22 @@ func (n *Node) handleRegistered(r wire.Registered) {
 		n.cfg.Log.Info("registered", "name", r.Name, "ip", r.IP, "observed", r.Observed)
 	}
 	n.observed[family] = r.Observed
-	n.self = r
 	n.lastAck = time.Now()
+	if slices.Contains(n.serverAddrs, answered.to) {
+		n.answeredBy[answered.to] = n.lastAck
+		if !n.serverUsed.IsValid() {
+			n.serverUsed = answered.to
+		}
+	}
+	// The answer over the other address family may still come.
+	n.unanswered = slices.DeleteFunc(n.unanswered, func(u registration) bool {
+		return u.time <= r.Time && (u.to == answered.to || u.at != answered.at)
+	})
+	if !n.restored && r.Time < n.self.Time {
+		return // the list of members in a newer answer counts
+	}
+	n.self = r
 	n.confirmed, n.restored = n.lastAck.Round(0), false
-	n.unanswered = slices.DeleteFunc(n.unanswered, func(t int64) bool { return t <= r.Time })
 	for key := range n.peers {
 		if !n.belongs(key) {
 			n.remove(key)
@@ -858,7 +933,6 @@ func (n *Node) remove(key wire.Key) {
 		delete(other.relays, key)
 		maps.DeleteFunc(other.probes, func(_ uint64, sent probe) bool { return sent.route.via == key })
 		if other.active.via == key {
-			other.active = route{}
 			n.choose(other, time.Now())
 		}
 	}
@@ -881,7 +955,8 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 			n.cfg.Log.Warn("ignored peer", "name", info.Name, "err", err)
 			return
 		}
-		p = &peer{channel: channel, probes: map[uint64]probe{}, relays: map[wire.Key]*path{}}
+		p = &peer{channel: channel, probes: map[uint64]probe{}, relays: map[wire.Key]*path{},
+			changes: []Change{{Time: now, Path: PathNone, Reason: ReasonNew}}}
 		n.peers[info.Key] = p
 	} else if info.Time <= p.info.Time {
 		return
@@ -917,7 +992,10 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		if json.Unmarshal(body, &ping) != nil {
 			return
 		}
-		pong := wire.Pong{Tx: ping.Tx, Version: n.cfg.Version, Country: n.country}
+		pong := wire.Pong{Tx: ping.Tx, Version: n.cfg.Version, Country: n.country, OffersRev: wire.OffersRev(n.cfg.Offers)}
+		if ping.Offers {
+			pong.Offers = n.cfg.Offers
+		}
 		if n.cfg.Services != nil {
 			if pong.Services = n.cfg.Services(); len(pong.Services) > 0 {
 				pong.OS = runtime.GOOS
@@ -940,6 +1018,7 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		delete(p.probes, pong.Tx)
 		p.services, p.os = pong.Services, harmless(pong.OS)
 		p.version, p.country = harmless(pong.Version), harmless(pong.Country)
+		p.handleOffers(pong)
 		n.confirm(p, sent, now)
 		n.choose(p, now)
 	case wire.TypeRelay:
@@ -959,6 +1038,24 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		var r wire.Introduced
 		if json.Unmarshal(body, &r) == nil {
 			n.handleIntroduced(r, now)
+		}
+	}
+}
+
+// handleOffers keeps the services that a peer offers up to date. Most answers only say
+// which ones they are, and the next probe asks for them if they are not known yet.
+func (p *peer) handleOffers(pong wire.Pong) {
+	switch {
+	case pong.OffersRev == p.offersRev:
+		p.askOffers = false
+	case pong.OffersRev == 0:
+		p.offers, p.offersRev, p.askOffers = nil, 0, false
+	case len(pong.Offers) == 0:
+		p.askOffers = true
+	default:
+		p.offers, p.offersRev, p.askOffers = nil, pong.OffersRev, false
+		if wire.CheckOffers(pong.Offers) == nil {
+			p.offers = pong.Offers
 		}
 	}
 }
@@ -1068,6 +1165,11 @@ func (n *Node) choose(p *peer, now time.Time) {
 	default:
 		next.addr = p.directAddr
 	}
+	reason := n.changeReason(p, next, now)
+	before := Change{Time: now, Reason: reason}
+	if used != nil {
+		before.RTT, before.Loss = used.rtt, used.loss
+	}
 	if failing && p.active.kind() == PathDirect && next.kind() == PathRelay {
 		p.hold = min(2*p.hold, maxHold)
 		if p.hold == 0 || now.Sub(p.lastDirectFail) > forgetHold {
@@ -1088,13 +1190,19 @@ func (n *Node) choose(p *peer, now time.Time) {
 		}
 	}
 	// Moving between addresses of a direct path is common and changes little.
+	moved := next.kind() == PathDirect && p.active.kind() == PathDirect
 	level := slog.LevelInfo
-	if next.kind() == PathDirect && p.active.kind() == PathDirect {
+	if moved {
 		level = slog.LevelDebug
 	}
 	p.active = next
 	s := n.peerStatus(p)
-	attrs := []slog.Attr{slog.String("peer", s.Name), slog.Any("ip", s.IP)}
+	if !moved {
+		before.Path, before.Via = s.Path, s.Via
+		p.changes = append(p.changes, before)
+		p.forget(now)
+	}
+	attrs := []slog.Attr{slog.String("peer", s.Name), slog.Any("ip", s.IP), slog.String("reason", string(reason))}
 	message := "peer unreachable"
 	switch s.Path {
 	case PathDirect:
@@ -1127,11 +1235,13 @@ func (n *Node) tick(now time.Time) time.Duration {
 	if n.restored && now.Sub(n.confirmed) > keepFor {
 		n.expire()
 	}
+	n.chooseServerAddr(now)
 	n.askSTUN(now)
 	next := tickInterval
 	for _, p := range n.peers {
 		n.maintain(p, now)
 		n.choose(p, now)
+		p.sample(now)
 		if used := p.path(p.active); used != nil && (!used.waiting.IsZero() || p.examined(now) || p.recovering(now)) {
 			next = fastTick
 		}
@@ -1165,7 +1275,7 @@ func (n *Node) register(now time.Time) {
 	for _, addr := range n.serverAddrs {
 		// Strictly increasing even if the clock is coarse or steps back.
 		n.lastTime = max(n.lastTime+1, now.UnixNano())
-		n.unanswered = append(n.unanswered, n.lastTime)
+		n.unanswered = append(n.unanswered, registration{n.lastTime, addr, now})
 		n.unanswered = n.unanswered[max(0, len(n.unanswered)-maxUnanswered):]
 		packet, err := n.server.SealJSON(wire.TypeRegister, wire.Register{Time: n.lastTime, Endpoints: endpoints})
 		if err != nil {
@@ -1196,6 +1306,9 @@ func (n *Node) maintain(p *peer, now time.Time) {
 		}
 	}
 	suspect := used.alive(now) && used.suspect(now)
+	if suspect && p.active.via == n.cfg.ServerKey && now.Sub(n.lastRegister) >= registerRetry {
+		n.registerSoon(0) // tells whether another address of the server works
+	}
 	if suspect && now.Sub(p.examineStart) >= examineEvery {
 		p.examineStart = now
 	}
@@ -1278,7 +1391,7 @@ func (n *Node) ping(p *peer, over route, now time.Time) {
 	if over.kind() == PathRelay || over.addr == p.directAddr {
 		p.path(over).probed(now)
 	}
-	n.sendPeer(p, over, wire.TypePing, wire.Ping{Tx: tx})
+	n.sendPeer(p, over, wire.TypePing, wire.Ping{Tx: tx, Offers: p.askOffers})
 }
 
 func (n *Node) sendPeer(p *peer, over route, t wire.Type, message any) {
@@ -1293,8 +1406,8 @@ func (n *Node) sendPeer(p *peer, over route, t wire.Type, message any) {
 	}
 	body := wire.RelayBody(p.info.Key, packet)
 	if over.via == n.cfg.ServerKey {
-		if len(n.serverAddrs) > 0 {
-			n.write(n.serverAddrs[0], n.server.Seal(wire.TypeRelay, body))
+		if addr := n.serverAddr(); addr.IsValid() {
+			n.write(addr, n.server.Seal(wire.TypeRelay, body))
 		}
 	} else if relay := n.peers[over.via]; relay != nil && relay.directAddr.IsValid() {
 		n.write(relay.directAddr, relay.channel.Seal(wire.TypeRelay, body))
