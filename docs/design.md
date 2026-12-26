@@ -6,7 +6,7 @@ are implemented too. Everything else marked M3 or later is a plan. Tested on rea
 work in both directions, at about the speed of the Wi-Fi underneath (230 to 300
 Mbit/s). Broadcast and multicast work from Linux to macOS. In the other direction
 the packets reached the Linux interface, but its firewall dropped them. Not tested
-on real networks: Windows and `capture_broadcast`.
+on real networks: `capture_broadcast`, and broadcasts on Windows.
 
 NAT traversal worked between an iPhone hotspot and the home LAN. One side used IPv6
 and the other IPv4 through a NAT that rewrote the port. 40 pings had no loss and the
@@ -42,8 +42,10 @@ of about 2 minutes. With a steady loss of 5% or 8% the path also changes less of
 times and less than once in 20 minutes, instead of 11 and 10 times.
 
 `vlan update` was tried in an isolated environment on Ubuntu, with a systemd that did
-nothing: it replaced the program and kept the key. The installer for Windows and the
-whole Windows version have never run.
+nothing: it replaced the program and kept the key. The installer for Windows set up one
+machine, which got direct paths to the three others, without loss in 10 pings from each.
+WSL on it reached the Mac by name without a node of its own. Updating, uninstalling and
+a restart of the machine have not been tried on Windows.
 
 Removing a member was tried once, with a node on the VPS that had direct paths to both
 machines. They dropped it 0.6 s and 1.0 s after the start of `vlan member remove`. It did
@@ -369,7 +371,7 @@ It is tested but deliberately not connected, for these reasons:
 | M1 | Identity, rendezvous, punching, relay, relaying through any node, route choice by latency and loss, simulated-NAT tests, control socket, `vlan status`, browser-based `vlan-ui` | Tests pass; two real machines behind different NATs report a direct path |
 | M2 | TUN on three platforms, `wireguard-go`, address and virtual-prefix route setup, broadcast forwarding | `ping` and `iperf3` work between all platform pairs, direct and through another node |
 | M3 | Duplicate sending under loss, relay limits, perhaps several hops | Measured latency and loss between real nodes improve over direct paths alone |
-| M4 | systemd, launchd and Windows service (implemented; installed and running on macOS and Linux, Windows untested), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
+| M4 | systemd, launchd and Windows service (implemented; installed and running on all three; on Windows without a restart so far), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
 | M5 | Signed membership, enrolment without a restart, ACLs, peer names (implemented through the hosts file) | A node can be added without touching the others; revoking works already |
 | Later | TCP/443 fallback, UPnP/NAT-PMP, flow splitting, mobile | |
 

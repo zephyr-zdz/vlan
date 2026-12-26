@@ -6,7 +6,7 @@ goes directly between them, or through another of your machines if the direct pa
 is missing, lossy or much slower.
 
 > **Status: early.** It works between macOS and Linux, on one LAN, from a
-> mobile hotspot through NAT, and through a relay. Windows has not been tested. See
+> mobile hotspot through NAT, and through a relay. Windows has run on one machine. See
 > [docs/design.md](docs/design.md), and
 > [docs/zerotier-comparison.md](docs/zerotier-comparison.md) for what is missing
 > compared with ZeroTier.
@@ -105,7 +105,7 @@ It asks for `sudo` for the installation alone. On the VPS it updates the server,
 cannot set up a new one.
 
 On Windows, use a PowerShell that runs as administrator. The first command updates, the
-second one sets up a new device. **This has not been tested on a real machine yet.**
+second one sets up a new device. This has been tried on one machine so far.
 
 ```powershell
 irm https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/install.ps1 | iex
@@ -116,7 +116,7 @@ irm https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/install
 ```
 
 It also downloads the driver of the virtual interface from
-[wintun.net](https://www.wintun.net) and adds `vlan` to the search path. Windows blocks
+[wintun.net](https://www.wintun.net) and adds `vlan` to the search path. Windows may block
 incoming pings and connections on new networks. This allows them for all members of the
 virtual LAN:
 
@@ -124,8 +124,8 @@ virtual LAN:
 New-NetFirewallRule -DisplayName vlan -Direction Inbound -InterfaceAlias vlan-net -Action Allow
 ```
 
-Programs in WSL are expected to reach the virtual LAN through Windows, so WSL needs no
-node of its own. Other devices reach a service in WSL only through a port that Windows
+WSL reaches the virtual LAN through Windows, names included, so it needs no node of its
+own. This was tried with one ping. Other devices reach a service in WSL only through a port that Windows
 forwards.
 
 The programs are in a public repository of their own, since downloads from this private
@@ -192,7 +192,7 @@ installed configuration with the given one and keeps the old one as `.bak`.
 | Windows | `C:\Program Files\vlan\config` | `C:\Program Files\vlan\logs\vlan.log` |
 
 `vlan service uninstall` removes the service and the program and keeps the
-configuration and the key. The Windows service has not been tested yet.
+configuration and the key. Uninstalling has not been tested on Windows yet.
 
 ### Options
 
