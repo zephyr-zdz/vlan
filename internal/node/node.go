@@ -1045,7 +1045,18 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 	})
 	info.Endpoints = info.Endpoints[:min(len(info.Endpoints), maxCandidates)]
 	if p.infoAt.IsZero() || !slices.Equal(info.Endpoints, p.info.Endpoints) {
-		p.punchStart, p.lastPunch = now, time.Time{}
+		if !p.direct.alive(now) || p.direct.suspect(now) {
+			p.punchStart, p.lastPunch = now, time.Time{}
+		} else {
+			// A healthy path needs no new punching round. Try each new
+			// alternative once, even if the old and new lists overlap.
+			p.punchStart = time.Time{}
+			for i, addr := range info.Endpoints {
+				if addr != p.directAddr && !slices.Contains(p.info.Endpoints, addr) && !slices.Contains(info.Endpoints[:i], addr) {
+					n.ping(p, route{addr: addr}, now)
+				}
+			}
+		}
 	}
 	if p.infoAt.IsZero() || info.IP != p.info.IP {
 		n.notify()
@@ -1493,7 +1504,7 @@ func (n *Node) maintain(p *peer, now time.Time) {
 			punchWait = steadyPunch
 		}
 	}
-	if now.Sub(p.lastPunch) >= punchWait {
+	if punchWait != never && now.Sub(p.lastPunch) >= punchWait {
 		p.lastPunch = now
 		for _, addr := range p.candidates() {
 			n.ping(p, route{addr: addr}, now)

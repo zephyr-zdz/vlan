@@ -537,9 +537,12 @@ reboot with lingering. Then SOCKS5, and `vlan ping` if it is missed. The install
    the server keeps using the source of the latest registration.
 3. The server sends one `Peer` message for each other online node. Using one
    message per peer keeps datagrams below the MTU.
-4. When a node comes online or its endpoints change, the server pushes its
-   `Peer` record to all others at once. Both sides then start punching at
-   roughly the same time.
+4. The server remembers two observed public IPs per family for up to 80 s
+   apiece. A port change replaces the old port for that IP. Alternating between
+   known addresses keeps their order stable. When a node comes online or its
+   endpoint list changes, the server pushes its `Peer` record to all others.
+   A peer with a healthy direct path probes only new alternatives once.
+   Peers with missing or suspect paths still start a full round of punching.
 5. A server that stops says so to all online nodes. They register again after 0.5 s
    and then every 2 s, so that they soon learn about a changed list of members. If
    that message is lost, it takes until the next regular registration.
