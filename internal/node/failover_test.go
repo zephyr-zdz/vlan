@@ -153,6 +153,29 @@ func TestIdleFailover(t *testing.T) {
 	})
 }
 
+// A burst of loss can look like a complete outage. The first reply afterwards
+// does not mean that the direct path has stopped losing packets.
+func TestLossAfterOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newTrio(t)
+		n.network.SetDrop(between)
+		time.Sleep(3500 * time.Millisecond)
+		n.want(node.PathRelay)
+
+		n.network.SetDrop(nil)
+		time.Sleep(3 * time.Second)
+		n.network.SetDrop(func(from, to netip.AddrPort) bool {
+			return from.Addr() == hostA && to.Addr() == hostB
+		})
+		time.Sleep(350 * time.Millisecond)
+		n.network.SetDrop(nil)
+		time.Sleep(3 * time.Second)
+		n.want(node.PathRelay)
+		time.Sleep(15 * time.Second)
+		n.want(node.PathDirect)
+	})
+}
+
 func TestLossIsNoticedSoon(t *testing.T) {
 	var times []time.Duration
 	for seed := range uint64(100) { // the times vary a lot
@@ -188,6 +211,38 @@ func (n *trio) drop(percent int, seed uint64) {
 	n.network.SetDrop(func(from, to netip.AddrPort) bool {
 		return between(from, to) && to.Addr() == hostB && random.IntN(100) < percent
 	})
+}
+
+// The 200 ms direct path and the 210 ms relay cross the same distance.
+// Only the direct path starts losing packets.
+func TestLossAcrossRegionsAndBack(t *testing.T) {
+	for seed := range uint64(6) {
+		synctest.Test(t, func(t *testing.T) {
+			n := newTrio(t)
+			n.network.SetLatency(func(from, to netip.Addr) time.Duration {
+				if from == hostA && to == hostB || from == hostB && to == hostA {
+					return 100 * time.Millisecond
+				}
+				return 52500 * time.Microsecond
+			})
+			time.Sleep(2 * time.Minute)
+			n.want(node.PathDirect)
+			began := time.Now()
+			n.drop(10, seed)
+			time.Sleep(3 * time.Minute)
+			n.want(node.PathRelay)
+			if _, loss := n.echo(10 * time.Second); loss > 0 {
+				t.Errorf("lost %.1f%% through the relay", 100*loss)
+			}
+			n.network.SetDrop(nil)
+			time.Sleep(time.Minute)
+			n.want(node.PathDirect)
+			changes := after(history(t, n.nodes[0], "n1"), began)
+			if len(changes) != 2 || changes[0].Reason != node.ReasonLoss || changes[1].Reason != node.ReasonDirect {
+				t.Errorf("seed %d: unexpected switches: %+v", seed, changes)
+			}
+		})
+	}
 }
 
 func TestReturnsSoonAfterLoss(t *testing.T) {

@@ -98,9 +98,11 @@ const (
 	maxCandidates = 16
 	maxReflexive  = 4
 
-	// A relay replaces a working direct path only if it at least halves the cost
-	// and saves this much.
+	// For latency alone a relay must halve the cost and save this much.
 	relayGain = 50 * time.Millisecond
+	// A loss advantage is useful even if both routes have a high baseline RTT.
+	relayLossGain = 0.05
+	relaySaving   = 30 * time.Millisecond
 
 	// An address in the local network is used unless another one takes less than half the
 	// time, and this much less. Through a public address of the own router, packets would
@@ -1151,6 +1153,38 @@ func (n *Node) better(p *peer, addr netip.AddrPort, rtt time.Duration) bool {
 	return rtt < p.direct.rtt*4/5 // a clear gain, so that similar addresses do not flap
 }
 
+// preferRelay compares one usable relay with a working direct path, before
+// comparing the eligible relays to one another.
+func (p *peer) preferRelay(r *path, direct, relayed time.Duration, now time.Time) bool {
+	// An idle relay did not take part in earlier trouble, such as a Wi-Fi
+	// stall. Only count loss that continued while this relay worked.
+	present := direct
+	if !p.direct.lastLost.After(r.steady) {
+		present = p.direct.rtt
+	} else if r.lastPong.After(p.direct.lastLost) && !r.suspect(now) &&
+		r.rtt <= p.direct.rtt*5/4 && r.loss <= lossy && direct-relayed >= relaySaving &&
+		p.direct.loss-r.loss >= relayLossGain && p.direct.longLoss-r.loss >= relayLossGain/2 {
+		// With comparable RTTs a clear loss advantage is enough, provided
+		// the slower average also shows it. Five missed probes from a clean
+		// start are still below that second threshold.
+		return true
+	}
+	if relayed < present/2 && present-relayed > relayGain {
+		return true
+	}
+	if p.active.kind() != PathRelay {
+		return false
+	}
+	// Use a smaller loss margin to stay on a working relay. Discounting
+	// the entire RTT here would undo a long-distance switch.
+	rtt := p.direct.rtt * 3 / 4
+	if p.direct.longLoss-r.loss >= lossy {
+		rtt = p.direct.rtt
+	}
+	lasting := rtt + time.Duration(p.direct.longLoss*float64(lossPenalty))
+	return relayed < max(direct*3/4, lasting) || p.provingDirect(now)
+}
+
 // choose selects the active route to a peer. The direct path wins unless it is
 // dead or clearly worse than the best relay. The cost of a path combines
 // round-trip time, loss and a penalty for relays.
@@ -1176,6 +1210,9 @@ func (n *Node) choose(p *peer, now time.Time) {
 			continue
 		}
 		cost := r.cost() + relayPenalty
+		if direct != never && !p.preferRelay(r, direct, cost, now) {
+			continue
+		}
 		if via == p.active.via {
 			cost = cost * 4 / 5 // stay with the current relay
 		}
@@ -1183,32 +1220,14 @@ func (n *Node) choose(p *peer, now time.Time) {
 			relay, relayed = via, cost
 		}
 	}
-	if relay != (wire.Key{}) {
-		relayed = p.relays[relay].cost() + relayPenalty
-	}
-	// Idle relays did not take part in earlier trouble, such as a Wi-Fi that stalled.
-	// So the loss counts against the direct path only if it goes on while the relay
-	// works.
-	present := direct
-	if relay != (wire.Key{}) && direct != never && !p.direct.lastLost.After(p.relays[relay].steady) {
-		present = p.direct.rtt
-	}
-	// After loss, the direct path has to be better than the relay without any discount.
-	lasting := p.direct.rtt*3/4 + time.Duration(p.direct.longLoss*float64(lossPenalty))
 	next := route{}
 	switch {
-	case direct == never && relayed == never:
-		if failing {
-			return // nothing better is known, so hope for the best until it times out
-		}
-	case direct == never:
+	case relayed != never:
 		next.via = relay
-	case relayed < present/2 && present-relayed > relayGain,
-		p.active.kind() == PathRelay && relayed < max(direct*3/4, lasting), // do not flap
-		p.active.kind() == PathRelay && relayed != never && now.Sub(p.direct.since) < p.hold:
-		next.via = relay
-	default:
+	case direct != never:
 		next.addr = p.directAddr
+	case failing:
+		return // nothing better is known, so hope for the best until it times out
 	}
 	reason := n.changeReason(p, next, now)
 	before := Change{Time: now, Reason: reason}
@@ -1226,6 +1245,11 @@ func (n *Node) choose(p *peer, now time.Time) {
 	}
 	if next == p.active {
 		return
+	}
+	if reason == ReasonLoss {
+		// A switch can happen between regular samples, hiding the entire
+		// loss episode from the history graph.
+		p.recordSample(used, now)
 	}
 	if !failing && p.active.kind() == PathDirect && next.kind() == PathRelay {
 		p.direct.longLoss = p.direct.loss
@@ -1287,7 +1311,7 @@ func (n *Node) tick(now time.Time) time.Duration {
 		n.maintain(p, now)
 		n.choose(p, now)
 		p.sample(now)
-		if used := p.path(p.active); used != nil && (!used.waiting.IsZero() || p.examined(now) || p.recovering(now)) {
+		if used := p.path(p.active); used != nil && (!used.waiting.IsZero() || p.examined(now) || p.recovering(now) || p.provingDirect(now)) {
 			next = fastTick
 		}
 	}
@@ -1309,6 +1333,18 @@ func (n *Node) registerSoon(wait time.Duration) {
 func (p *peer) recovering(now time.Time) bool {
 	return p.active.kind() == PathRelay && p.direct.alive(now) && p.direct.longLoss > recoverLoss &&
 		now.Sub(p.direct.lastLost) >= max(p.recoverWait, recoverAfter)
+}
+
+// After an outage, measure the direct path before trusting it again. A burst of
+// loss can end with a single lucky reply. Allow one more interval if replies
+// are still missing, then let the ordinary costs decide.
+func (p *peer) provingDirect(now time.Time) bool {
+	if p.active.kind() != PathRelay || p.hold == 0 || !p.direct.alive(now) {
+		return false
+	}
+	age := now.Sub(p.direct.since)
+	return age < 2*p.hold && (p.direct.suspect(now) ||
+		now.Sub(p.direct.steady) < p.hold || now.Sub(p.direct.lastLost) < p.hold)
 }
 
 func (n *Node) register(now time.Time) {
@@ -1369,7 +1405,7 @@ func (n *Node) maintain(p *peer, now time.Time) {
 	// Paths in use are kept up even if the server is gone.
 	directAlive := p.direct.alive(now)
 	directWait := pingWait
-	if p.recovering(now) {
+	if p.recovering(now) || p.provingDirect(now) {
 		directWait = urgentPing
 	}
 	if directAlive && now.Sub(p.direct.lastPing) >= directWait {

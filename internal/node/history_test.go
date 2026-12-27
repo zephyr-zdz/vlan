@@ -70,6 +70,10 @@ func TestHistoryOfLoss(t *testing.T) {
 		if changes[0].Loss < 0.02 {
 			t.Errorf("the loss before the change was %v", changes[0].Loss)
 		}
+		want := node.Sample{Time: changes[0].Time, RTT: changes[0].RTT, Loss: changes[0].Loss}
+		if !slices.Contains(h.Samples, want) {
+			t.Errorf("missing the final direct sample %+v", want)
+		}
 		if !slices.ContainsFunc(h.Samples, func(s node.Sample) bool { return s.Loss > 0 && s.Time.After(began) && s.Time.Before(returned) }) {
 			t.Errorf("no sample shows loss: %+v", h.Samples)
 		}

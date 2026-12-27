@@ -478,6 +478,19 @@ func TestRefusal(t *testing.T) {
 	})
 }
 
+func TestJoinIPv6(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		m := newMachine(t, shell, "Linux", "x86_64")
+		address := serverKey + "@[2001:db8::1]:47700"
+		out, ok := m.run(address)
+		if !ok {
+			t.Fatal(out)
+		}
+		init := strings.Replace(callInit, join, address, 1)
+		m.wantCalls(out, append([]string{callVersion, init}, callInstall("node", "TMP/node.json")...)...)
+	})
+}
+
 func TestArgumentIsNotEvaluated(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell string) {
 		for _, args := range [][]string{
@@ -487,6 +500,11 @@ func TestArgumentIsNotEvaluated(t *testing.T) {
 			{serverKey + "@vps;touch pwned"},
 			{serverKey + "@vps\ntouch pwned"},
 			{serverKey + "@vps -config x"},
+			{serverKey + "@a b"},
+			{serverKey + "@a\tb"},
+			{serverKey + "@a\"b"},
+			{serverKey + "@a'b"},
+			{serverKey + "@a\rb"},
 			{serverKey + "@*"},
 			{"-config=x@vps"},
 			{serverKey},
@@ -496,7 +514,7 @@ func TestArgumentIsNotEvaluated(t *testing.T) {
 		} {
 			m := newMachine(t, shell, "Linux", "x86_64")
 			out, ok := m.run(args...)
-			if ok {
+			if ok || len(m.requests) != 0 {
 				t.Errorf("accepted %q:\n%s", args, out)
 			}
 			m.wantCalls(out)

@@ -194,8 +194,12 @@ incoming pings and connections on new networks; see [Firewalls](#firewalls).
 WSL reaches the virtual LAN through Windows, names included, so it needs no node of its
 own. This was tried with one ping.
 
-A download that stops or takes too long ends the installer with an error, after a few
-attempts and before anything is installed.
+Both installers allow up to 2 minutes for the checksum list and 15 minutes for
+each program or driver archive. Each limit includes up to four attempts, with
+2 seconds between retries. Windows retries the download if a read stalls for
+30 seconds. On macOS and Linux, the installer retries if the transfer stays
+below 1,000 bytes per second for 30 seconds. If a download fails or its checksum is wrong, the
+installer stops before installing the service.
 
 ### With Homebrew
 
