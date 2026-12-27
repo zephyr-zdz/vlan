@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -58,6 +59,7 @@ func testUserspace(t *testing.T, noDiscovery bool, mtu *int) {
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
+	var serverLog bytes.Buffer
 	done := make(chan error)
 	started := 0
 	start := func(args ...string) {
@@ -73,6 +75,7 @@ func testUserspace(t *testing.T, noDiscovery bool, mtu *int) {
 			}
 		}
 		if t.Failed() {
+			t.Logf("server:\n%s", &serverLog)
 			logs, _ := filepath.Glob(in("*.log"))
 			for _, file := range logs {
 				text, _ := os.ReadFile(file)
@@ -101,18 +104,26 @@ func testUserspace(t *testing.T, noDiscovery bool, mtu *int) {
 	}
 	listed, hidden := echo(), echo()
 
-	free, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	server, err := wire.NewIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := free.LocalAddr().String()
-	free.Close()
-	server := key("server.key")
-	write("server.json", serverConfig{Listen: address, PrivateKeyFile: "server.key", Network: netip.MustParsePrefix("10.77.0.0/24"),
+	coordinator, err := coord.New(server, coord.Config{Network: netip.MustParsePrefix("10.77.0.0/24"),
 		Nodes: []coord.NodeConfig{
 			{Name: "Lab", PublicKey: key("lab.key"), IP: netip.MustParseAddr("10.77.0.2")},
 			{Name: "home", PublicKey: key("home.key"), IP: netip.MustParseAddr("10.77.0.3")},
-		}})
+		}}, slog.New(slog.NewTextHandler(&serverLog, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the port bound so neither node can take it during startup.
+	conn, err := listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := conn.LocalAddr().String()
+	started++
+	go func() { done <- coordinator.Serve(ctx, conn) }()
 	for _, name := range []string{"lab", "home"} {
 		config := nodeConfig{Listen: "127.0.0.1:0", PrivateKeyFile: name + ".key", ControlSocket: name + ".sock", Userspace: true, NoUPnP: true, NoBypass: true}
 		config.NoDiscovery = noDiscovery
@@ -120,10 +131,9 @@ func testUserspace(t *testing.T, noDiscovery bool, mtu *int) {
 		if name == "lab" {
 			config.Services = []wire.Offer{{Name: "Echo", Port: listed, Protocol: "tcp"}, {Name: "SSH", Port: 22, Protocol: "tcp"}}
 		}
-		config.Server.Address, config.Server.PublicKey = address, server
+		config.Server.Address, config.Server.PublicKey = address, server.Public()
 		write(name+".json", config)
 	}
-	start("server", "-config", in("server.json"))
 	start("node", "-config", in("lab.json"))
 	start("node", "-config", in("home.json"))
 
