@@ -58,13 +58,15 @@ func groups() []group {
 			{name: "init node", args: "SERVER-KEY@ADDRESS", maxArgs: 1, summary: "create the key and configuration of this device", setup: initNodeCommand,
 				details: "Creates node.key and node.json in the current directory. It never overwrites files.\n" +
 					"\"vlan init server\" prints the key of the server. ADDRESS is the name or IP address of\n" +
-					"the VPS, with :PORT if that is not " + defaultPort + "."},
+					"the VPS, with :PORT if that is not " + defaultPort + ".\n" +
+					"With -relay-only, have the server operator approve the key before running vlan node.\n" +
+					"This device only forwards between members. It cannot also use -userspace."},
 			{name: "service install", args: "[node|server]", maxArgs: 1, summary: "run in the background and start with the machine", setup: installCommand,
 				details: "Uses node.json or server.json in the current directory unless -config names a file.\n" +
 					"Run it again to update the program or to replace the configuration.\n" +
 					"With -user it needs no sudo. The node then has no network interface, so node.json needs\n" +
-					"\"userspace\": true. Without user systemd, a supervisor restarts the node on failure.\n" +
-					"Use -reboot to also request a crontab entry in that case."},
+					"\"userspace\": true or \"no_interface\": true. Without user systemd, a supervisor\n" +
+					"restarts the node on failure. Use -reboot to also request a crontab entry in that case."},
 			{name: "update", summary: "install the newest version", setup: updateCommand,
 				details: "Downloads the program that was published last, checks it and restarts the services of\n" +
 					"this machine with it. Configuration and keys stay as they are.\n" +
@@ -82,7 +84,7 @@ func groups() []group {
 		{"Run in this terminal", []command{
 			{name: "node", summary: "run a node until Ctrl-C", setup: func(f *flag.FlagSet) runner { return runCommand(f, service.Node) },
 				details: "Needs administrator rights, to create the network interface, unless node.json has\n" +
-					"\"userspace\": true."},
+					"\"userspace\": true or \"no_interface\": true."},
 			{name: "server", summary: "run the server until Ctrl-C", setup: func(f *flag.FlagSet) runner { return runCommand(f, service.Server) }},
 		}},
 		{"Other", []command{

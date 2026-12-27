@@ -100,6 +100,14 @@ Each command prints the next steps, with the keys already filled in.
 To try a node without installing it, run `sudo vlan node` in the directory of
 `node.json`. It ends with the terminal or the SSH session.
 
+### Private relay on Linux
+
+A spare NAS or VPS can [relay for approved members](docs/private-relay.md)
+without root or a TUN device. In a fresh private directory, run
+`vlan init node -relay-only SERVER-KEY@vps.example.com`. Have the coordinator
+operator verify and add the printed public key before running `vlan node`.
+The guide includes a pinned user service and a local forwarding test.
+
 ### On Linux without root rights
 
 With an account but no `sudo`, for example on a shared server, a node can do without a network
@@ -388,7 +396,7 @@ Uninstalling has not been tested on Windows yet.
 | `server.json` | `relay` | Let the VPS relay traffic as well. Default `false`. |
 | `server.json` | `mailbox` | URL of a mailbox that the devices use while the VPS is down; see [below](#if-the-vps-is-down). Default: none. |
 | `node.json` | `no_relay` | Do not relay for other machines. Default `false`. |
-| `node.json` | `no_interface` | Create no network interface and only relay for others. Needs no root rights. Default `false`. |
+| `node.json` | `no_interface` | Create no network interface and only [relay for others](docs/private-relay.md). Needs no root rights. Default `false`. |
 | `node.json` | `mtu` | Virtual IPv4 packet size in bytes, 576–1420. Default 1280. Applies to the interface and to userspace. Omit on a relay-only node. |
 | `node.json` | `userspace` | Do without a network interface and root rights; see [above](#on-linux-without-root-rights). `services` then decides what others can reach. Default `false`. |
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |

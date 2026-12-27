@@ -219,3 +219,29 @@ func TestServerAddressPreflight(t *testing.T) {
 		}
 	}
 }
+
+func TestInitRelayOnly(t *testing.T) {
+	t.Chdir(t.TempDir())
+	server := newKey(t) + "@192.0.2.1"
+	if _, message := cli(t, "init", "node", "-relay-only", "-userspace", server); !strings.Contains(message, "-relay-only and -userspace") {
+		t.Fatalf("conflicting flags: %s", message)
+	}
+	// A rejected combination must leave both filenames free.
+	out, message := cli(t, "init", "node", "-relay-only", server)
+	if message != "" || !strings.Contains(out, "vlan member add ") || !strings.Contains(out, "vlan node ") || strings.Contains(out, "service install") {
+		t.Fatal(out, message)
+	}
+	var config nodeConfig
+	if err := loadConfig(nodeFile, &config); err != nil {
+		t.Fatal(err)
+	}
+	if !config.NoInterface || !config.NoUPnP || config.NoRelay || config.Userspace || config.Listen != ":0" || len(config.Services) != 0 {
+		t.Fatal("unexpected relay-only defaults")
+	}
+	if err := checkRights(nodeFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkConfig(service.Node, nodeFile); err != nil {
+		t.Fatal(err)
+	}
+}

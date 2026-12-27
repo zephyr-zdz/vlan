@@ -1,0 +1,136 @@
+package tunnel
+
+import (
+	"context"
+	"log/slog"
+	"net/netip"
+	"sync"
+	"testing"
+
+	"github.com/zephyr-zdz/vlan/internal/coord"
+	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/simnet"
+	"github.com/zephyr-zdz/vlan/internal/wire"
+)
+
+// TestPrivateRelay runs WireGuard only on the two clients. The third member
+// has neither a tunnel nor an OnTunnel callback, just like no_interface.
+func TestPrivateRelay(t *testing.T) {
+	t.Parallel()
+	var sim simnet.Network
+	a, b := addr("198.51.100.1"), addr("198.51.100.2")
+	sim.SetDrop(func(from, to netip.AddrPort) bool {
+		return from.Addr() == a && to.Addr() == b || from.Addr() == b && to.Addr() == a
+	})
+	log := slog.New(slog.DiscardHandler)
+	identity := func() *wire.Identity {
+		id, err := wire.NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	server := identity()
+	ids := []*wire.Identity{identity(), identity(), identity()}
+	var members []coord.NodeConfig
+	for i, name := range []string{"alice", "bob", "nas"} {
+		members = append(members, coord.NodeConfig{
+			Name: name, PublicKey: ids[i].Public(), IP: netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 2)}),
+		})
+	}
+
+	// Wait for shutdown before reusing a simulated address.
+	run := func(f func(context.Context) error) func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- f(ctx) }()
+		stop := sync.OnceFunc(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+		t.Cleanup(stop)
+		return stop
+	}
+	serve := func(approved []coord.NodeConfig) func() {
+		s, err := coord.New(server, coord.Config{Network: network, Nodes: approved, Relay: false}, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn := sim.Host(serverAddr.Addr().String(), simnet.Open)
+		return run(func(ctx context.Context) error { return s.Serve(ctx, conn) })
+	}
+	startNode := func(i int, ip string, client *member) func() {
+		cfg := node.Config{
+			Identity: ids[i], ServerKey: server.Public(), Log: log,
+			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{serverAddr}, nil },
+			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
+		}
+		var tun *Tunnel
+		if client != nil {
+			client.ip, client.fakeTUN = members[i].IP, newFakeTUN()
+			tun = New(ids[i], client.fakeTUN, func(netip.Addr, netip.Prefix) error { return nil }, log)
+			cfg.OnTunnel = tun.Deliver
+		}
+		n, err := node.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn := sim.Host(ip, simnet.Open)
+		stop := run(func(ctx context.Context) error { return n.Run(ctx, conn) })
+		if client != nil {
+			client.node = n
+			run(func(ctx context.Context) error { return tun.Run(ctx, n) })
+		}
+		return stop
+	}
+	var alice, bob member
+	stopServer := serve(members)
+	startNode(0, a.String(), &alice)
+	startNode(1, b.String(), &bob)
+	const relay = "198.51.100.3"
+	stopRelay := startNode(2, relay, nil)
+
+	exchange := func(kind node.PathKind, via, payload string) {
+		t.Helper()
+		check := func(from member, peer string) {
+			t.Helper()
+			from.waitForPath(t, peer, kind)
+			for _, p := range from.node.Status().Peers {
+				if p.Name == peer && p.Path == kind && p.Via == via {
+					return
+				}
+			}
+			t.Fatalf("expected %s path to %s via %q", kind, peer, via)
+		}
+		check(alice, "bob")
+		check(bob, "alice")
+		request := udp(alice.ip, bob.ip, payload)
+		alice.fromOS <- request
+		bob.expect(t, request)
+		reply := udp(bob.ip, alice.ip, payload+" reply")
+		bob.fromOS <- reply
+		alice.expect(t, reply)
+	}
+	exchange(node.PathRelay, "nas", "approved")
+	stopServer()
+	stopServer = serve(members[:2])
+	alice.waitForPath(t, "bob", node.PathNone)
+	bob.waitForPath(t, "alice", node.PathNone)
+	for _, client := range []member{alice, bob} {
+		if peers := client.node.Status().Peers; len(peers) != 1 {
+			t.Fatalf("expected only the other client after removal, got %+v", peers)
+		}
+	}
+	alice.fromOS <- udp(alice.ip, bob.ip, "removed")
+	bob.expectNothing(t)
+
+	stopRelay()
+	stopServer()
+	serve(members)
+	startNode(2, relay, nil)
+	exchange(node.PathRelay, "nas", "reapproved and restarted")
+	sim.SetDrop(nil)
+	exchange(node.PathDirect, "", "direct again")
+}
