@@ -229,3 +229,10 @@ tr.chosen td:first-child { box-shadow: inset 4px 0 var(--blue); }
   .narrow-off { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+
+.clip { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.clip .bounds { display: flex; flex-wrap: wrap; gap: 12px; }
+.clip label { display: grid; gap: 4px; }
+.clip input { width: 7em; padding: 6px; border: 1px solid var(--rule); }
+.clip button:disabled { opacity: .55; cursor: default; }
+.chart .bookmark { stroke: var(--link); stroke-width: 3; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
