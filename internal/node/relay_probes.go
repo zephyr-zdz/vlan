@@ -34,35 +34,51 @@ func (n *Node) refreshRelayPool(now time.Time) {
 func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 	var warm wire.Key
 	var best *path
+	var latest time.Time
 	for via, r := range p.relays {
 		if via == n.cfg.ServerKey || via == p.active.via || !r.alive(now) || r.down(now) || !n.peers[via].canRelay(now) {
 			continue
+		}
+		if r.lastPong.After(latest) {
+			latest = r.lastPong
 		}
 		if best == nil || r.cost() < best.cost() || r.cost() == best.cost() && compareKeys(via, warm) < 0 {
 			warm, best = via, r
 		}
 	}
-	if best != nil {
-		// One missed refresh would otherwise outlast pathTimeout. Retry
-		// once when overdue without shortening the exploration interval.
-		refresh := wait
-		if best.suspect(now) && best.waiting == best.lastPing {
-			refresh = urgentPing
-		}
-		n.pingRelay(p, warm, refresh, now)
-	}
-
 	if n.relayPool == nil { // before the first tick
 		n.refreshRelayPool(now)
 	}
-	// On a small healthy mesh, spread the remaining first hops across
-	// a minute. A missing backup or a troubled route needs faster search.
-	spares := max(1, len(n.relayPool)-2) // discount destination and backup
-	interval, batch := max(relayScan, time.Minute/time.Duration(spares)), 1
-	if wait < relayScan {
+	choices := len(n.relayPool)
+	if p.canRelay(now) {
+		choices--
+	}
+	// When one trip around the pool per minute suffices, rotate a
+	// single probe. A successful exploration also refreshes the backup.
+	// Leave two seconds before expiry for a missed or slow reply.
+	interval, batch := relayScan, 1
+	rotate := wait == relayScan && p.active.kind() == PathDirect && best != nil &&
+		best.rtt < usePing && choices <= int(time.Minute/relayScan)
+	switch {
+	case wait < relayScan:
 		interval, batch = usePing, 2
-	} else if best == nil {
+	case best == nil:
 		interval = pathPing
+	case rotate:
+		interval = min(pathTimeout-2*time.Second, time.Minute/time.Duration(max(1, choices)))
+	default:
+		interval = max(relayScan, time.Minute/time.Duration(max(1, choices-1)))
+	}
+	if best != nil {
+		switch {
+		case best.suspect(now) && best.waiting == best.lastPing:
+			n.pingRelay(p, warm, urgentPing, now) // one overdue refresh retry
+		case !rotate:
+			n.pingRelay(p, warm, wait, now)
+		case latest.Before(p.lastExplore) && now.Sub(p.lastExplore) >= usePing && best.waiting.IsZero():
+			// The alternative hasn't answered. Keep the proven path alive.
+			n.pingRelay(p, warm, relayScan, now)
+		}
 	}
 	if now.Sub(p.lastExplore) < interval {
 		return
@@ -87,7 +103,7 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 		previous := p.relayCursor
 		p.relayCursor = via
 		// A withdrawal or removal may have invalidated the snapshot.
-		if via == p.info.Key || via == p.active.via || via == warm || !n.peers[via].canRelay(now) {
+		if via == p.info.Key || via == p.active.via || (!rotate && via == warm) || !n.peers[via].canRelay(now) {
 			continue
 		}
 		if r := p.relays[via]; r != nil {
@@ -104,7 +120,10 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 			break
 		}
 	}
-	p.lastExplore = now
+	// An empty snapshot must not postpone the first viable probe.
+	if left < batch {
+		p.lastExplore = now
+	}
 }
 
 // Keep recent loss history even after a probe expires. Under pressure only

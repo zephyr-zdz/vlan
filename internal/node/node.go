@@ -1178,6 +1178,11 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		p.version, p.country = harmless(pong.Version), harmless(pong.Country)
 		p.handleOffers(pong)
 		n.confirm(p, sent, now)
+		// Peer information can trigger maintenance between ticks. Make
+		// the first available hop visible immediately during startup.
+		if len(n.relayPool) == 0 && p.canRelay(now) {
+			n.relayPool = append(n.relayPool, key)
+		}
 		n.choose(p, now)
 	case wire.TypeRelay:
 		if from.addr.IsValid() {

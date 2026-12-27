@@ -228,3 +228,27 @@ func TestRelayDiscovery(t *testing.T) {
 		}
 	})
 }
+
+func TestRelayProbeSharedBudget(t *testing.T) {
+	n, p := probeMesh(t)
+	now := time.Now()
+	warm, silent := wire.Key{3}, wire.Key{4}
+	for k, hop := range n.peers {
+		if k != warm && k != silent {
+			hop.relayOffer, hop.relayProbe = new(false), now
+		}
+	}
+	refreshHops(n, now)
+	p.direct.lastPing = now
+	p.relayCursor = warm
+	p.lastExplore = now.Add(-10 * time.Second)
+	p.relays[warm] = &path{lastPing: p.lastExplore, lastPong: p.lastExplore.Add(time.Millisecond)}
+	n.maintain(p, now)
+	if len(p.probes) != 1 || p.relays[silent] == nil {
+		t.Fatal("expected only the next alternative")
+	}
+	n.maintain(p, now.Add(usePing))
+	if len(p.probes) != 2 || p.relays[warm].lastPing != now.Add(usePing) {
+		t.Fatal("silent alternative prevented refreshing the backup")
+	}
+}
