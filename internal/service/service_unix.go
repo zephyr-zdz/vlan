@@ -19,6 +19,8 @@ import (
 
 const launchdLabel = "io.github.zephyr-zdz.vlan"
 
+func replaceFile(from, to string) error { return os.Rename(from, to) }
+
 // system is the machine to install on. Tests replace its parts.
 type system struct {
 	goos string

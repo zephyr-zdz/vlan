@@ -22,6 +22,20 @@ import (
 
 const serviceName = "vlan"
 
+// A reader that did not share delete access can briefly prevent a rename,
+// even while we hold the separate configuration lock. Retry only the final
+// rename, for 310 ms in all. Never remove the destination to make it work.
+func replaceFile(from, to string) error {
+	for delay := 10 * time.Millisecond; ; delay *= 2 {
+		err := os.Rename(from, to)
+		if delay > 160*time.Millisecond ||
+			!errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return err
+		}
+		time.Sleep(delay)
+	}
+}
+
 // Everything lives below Program Files, where only administrators can create files.
 func programDir() string { return filepath.Join(os.Getenv("ProgramFiles"), "vlan") }
 func configDir() string  { return filepath.Join(programDir(), "config") }
