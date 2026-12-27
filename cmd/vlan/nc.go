@@ -90,12 +90,29 @@ func dialPeer(ctx context.Context, status node.Status, socket string, to netip.A
 func exchange(ctx context.Context, conn pipe.Conn, in io.Reader, out io.Writer) error {
 	defer conn.Close()
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	// Publish a send failure before closing the connection to unblock the read.
+	// Do not wait for input after the peer has finished.
+	failed := make(chan error, 1)
 	go func() {
-		if _, err := io.Copy(conn, in); err == nil {
-			_ = conn.CloseWrite()
+		_, err := io.Copy(conn, in)
+		if err == nil {
+			err = conn.CloseWrite()
+		}
+		if err != nil {
+			failed <- err
+			conn.Close()
 		}
 	}()
-	if _, err := io.Copy(out, conn); err != nil && ctx.Err() == nil {
+	_, err := io.Copy(out, conn)
+	if ctx.Err() != nil {
+		return nil
+	}
+	select {
+	case sendErr := <-failed:
+		return fmt.Errorf("cannot send input: %w", sendErr)
+	default:
+	}
+	if err != nil {
 		return fmt.Errorf("the connection broke: %w", err)
 	}
 	return nil
