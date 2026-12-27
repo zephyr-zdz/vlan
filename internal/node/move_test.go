@@ -87,3 +87,20 @@ func TestMoveDuringLocationLookup(t *testing.T) {
 		}
 	})
 }
+
+func TestRecheckRetentionAcrossSleep(t *testing.T) {
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	// Only one second elapsed on the monotonic clock during an hour of sleep.
+	from := start.Add(time.Second - historyFor)
+	wall := start.Add(time.Hour + time.Second)
+	first := Recheck{Time: wall.Add(-historyFor), Reason: "link"}
+	last := Recheck{Time: wall, Reason: "wake"}
+	n := Node{rechecks: []Recheck{
+		{Time: start, Reason: "route"}, first,
+		{Time: wall.Add(time.Hour), Reason: "route"}, last,
+	}}
+	n.trimRechecks(from, wall)
+	if len(n.rechecks) != 2 || n.rechecks[0] != first || n.rechecks[1] != last {
+		t.Fatalf("wrong retention or order at %v: %+v", wall, n.rechecks)
+	}
+}

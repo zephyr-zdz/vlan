@@ -547,7 +547,7 @@ func (n *Node) Recheck(reason string) {
 	now := time.Now()
 	if knownRecheck(reason) {
 		n.rechecks = append(n.rechecks, Recheck{Time: now, Reason: reason})
-		n.trimRechecks(now.Add(-historyFor))
+		n.trimRechecks(now.Add(-historyFor), now)
 	}
 	for _, p := range n.peers {
 		clear(p.probes)
@@ -1357,7 +1357,10 @@ func (n *Node) choose(p *peer, now time.Time) {
 func (n *Node) tick(now time.Time) time.Duration {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.trimRechecks(now.Add(-historyFor))
+	// The tick time predates the lock and may precede a new marker.
+	if len(n.rechecks) > 0 {
+		n.trimRechecks(now.Add(-historyFor), time.Now())
+	}
 	wait := registerInterval
 	if n.lastAck.Before(n.lastRegister) {
 		wait = registerRetry

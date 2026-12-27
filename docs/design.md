@@ -691,8 +691,9 @@ instead of names.
 The same ten-minute window keeps up to 100 network rechecks for the whole node
 (#34). The optional `rechecks` array contains only `time` and `reason` (`route`,
 `link` or `wake`), oldest first, including in the redacted export. No interface
-or Wi-Fi names are recorded. The timeline marks each check once per time axis,
-even if all peers stayed on their previous paths.
+or Wi-Fi names are recorded. Each check must also fall within the last ten
+minutes of wall time, even after sleep or a clock adjustment. The timeline
+marks each check once per time axis, even if all peers kept their paths.
 
 Expected result by NAT type, which the simulated-network tests check:
 

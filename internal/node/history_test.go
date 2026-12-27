@@ -214,3 +214,23 @@ func TestRecheckActiveRelay(t *testing.T) {
 		}
 	})
 }
+
+func TestRecheckExportClockSteps(t *testing.T) {
+	// The node has run for only a second of monotonic time, but the wall
+	// clock advanced an hour during sleep. From can still be the start time.
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start.Add(time.Hour + time.Second)
+	first := node.Recheck{Time: now.Add(-10 * time.Minute), Reason: "route"}
+	last := node.Recheck{Time: now, Reason: "wake"}
+	h := node.History{From: start, To: now, Rechecks: []node.Recheck{
+		{Time: start, Reason: "link"},
+		{Time: first.Time.Add(-time.Nanosecond), Reason: "route"},
+		first,
+		{Time: now.Add(time.Hour), Reason: "link"}, // before a backward step
+		{Time: now.Add(time.Nanosecond), Reason: "route"},
+		last,
+	}}
+	if got := h.Redacted().Rechecks; !slices.Equal(got, []node.Recheck{first, last}) {
+		t.Fatalf("exported markers outside the wall window or lost a boundary: %+v", got)
+	}
+}

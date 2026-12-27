@@ -75,12 +75,20 @@ func knownRecheck(reason string) bool {
 	return false
 }
 
-func (n *Node) trimRechecks(from time.Time) {
-	i := 0
-	for i < len(n.rechecks) && (n.rechecks[i].Time.Before(from) || len(n.rechecks)-i > maxChanges) {
-		i++
+// The monotonic clock can pause during sleep. Also enforce the wall
+// window shown by the timeline, including after a backward clock step.
+func (r Recheck) outsideWallWindow(to time.Time) bool {
+	age := to.Round(0).Sub(r.Time)
+	return age < 0 || age > historyFor
+}
+
+func (n *Node) trimRechecks(from, to time.Time) {
+	n.rechecks = slices.DeleteFunc(n.rechecks, func(r Recheck) bool {
+		return r.Time.Before(from) || r.outsideWallWindow(to)
+	})
+	if len(n.rechecks) > maxChanges {
+		n.rechecks = slices.Delete(n.rechecks, 0, len(n.rechecks)-maxChanges)
 	}
-	n.rechecks = slices.Delete(n.rechecks, 0, i)
 }
 
 // History covers the time from From to To.
@@ -95,7 +103,7 @@ type History struct {
 func (h History) Redacted() History {
 	// The UI may be exporting history from a different version.
 	h.Rechecks = slices.DeleteFunc(slices.Clone(h.Rechecks), func(r Recheck) bool {
-		return !knownRecheck(r.Reason)
+		return !knownRecheck(r.Reason) || r.outsideWallWindow(h.To)
 	})
 	names := map[string]string{}
 	for i, p := range h.Peers {
@@ -136,7 +144,7 @@ func (n *Node) History() History {
 	if h.From.Before(n.started) {
 		h.From = n.started
 	}
-	n.trimRechecks(h.From)
+	n.trimRechecks(h.From, now)
 	h.Rechecks = slices.Clone(n.rechecks)
 	for _, p := range n.peers {
 		n.choose(p, now) // the path may have expired since the last tick
