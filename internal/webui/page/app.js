@@ -191,14 +191,14 @@ const narrow = matchMedia("(max-width: 700px)");
 const colors = { direct: "good", relay: "warn", none: "bad" };
 const lossColor = (loss) => loss >= 0.1 ? "bad" : loss >= 0.02 ? "warn" : "";
 
-function pathName(path, via) {
+function pathName({ path, via, relay_kind }) {
   if (path === "direct") return text.direct;
   if (path === "none") return text.none;
-  return via === "server" ? text.viaServer : text.via(via);
+  return (relay_kind || via) === "server" ? text.viaServer : text.via(via);
 }
 
 function connection(p) {
-  if (p.path !== "direct") return pathName(p.path, p.via);
+  if (p.path !== "direct") return pathName(p);
   const family = p.endpoint.startsWith("[") ? "IPv6" : "IPv4";
   return [text.direct, family, ...(p.local ? [text.lan] : [])].join(" · ");
 }
@@ -216,7 +216,7 @@ const reason = (c) => (text.reasons[c.reason] || (() => c.reason))(c);
 function explain(p) {
   const c = past(p)?.changes.at(-1);
   // The history is asked for less often than the status.
-  if (!c || c.path !== p.path || (c.via || "") !== p.via) return "";
+  if (!c || c.path !== p.path || (c.via || "") !== p.via || c.relay_kind !== p.relay_kind) return "";
   if (!changedInWindow(c)) return p.path === "none" ? text.gone : text.steady;
   const ago = text.ago(Math.floor((Date.parse(history.to) - Date.parse(c.time)) / 60000));
   if (c.reason === "new") return text.met(ago);
@@ -262,12 +262,12 @@ function track(p) {
     const next = changes[i + 1];
     // A short interruption is what people look for, so it is never thinner than this.
     const at = { x1: from, x2: Math.max(next ? x(next.time) : 1000, from + 3), y1: 10, y2: 10 };
-    const title = h("title", null, `${clock.format(new Date(c.time))} ${pathName(c.path, c.via)}`);
+    const title = h("title", null, `${clock.format(new Date(c.time))} ${pathName(c)}`);
     return [h("line", { ...at, class: colors[c.path] }, title), c.path === "relay" && h("line", { ...at, class: "hollow" })];
   });
   const loss = samples.filter((s) => s.loss >= 0.02).map((s) =>
     h("line", { class: "loss", x1: x(s.time), x2: x(s.time), y1: 14, y2: 14 - Math.min(8, 2 + 40 * s.loss) }));
-  const label = changes.map((c) => pathName(c.path, c.via)).join(", ");
+  const label = changes.map((c) => pathName(c)).join(", ");
   return h("svg", { class: "track", viewBox: "0 0 1000 20", preserveAspectRatio: "none", role: "img", "aria-label": label }, parts, loss);
 }
 
@@ -373,7 +373,7 @@ function changeList(p) {
   const changes = past(p)?.changes || [];
   if (!changes.some(changedInWindow)) return "";
   return h("ol", { class: "changes" }, changes.toReversed().map((c) =>
-    h("li", null, h("time", null, clock.format(new Date(c.time))), h("span", null, `${pathName(c.path, c.via)} · ${reason(c)}`))));
+    h("li", null, h("time", null, clock.format(new Date(c.time))), h("span", null, `${pathName(c)} · ${reason(c)}`))));
 }
 
 const section = (title, ...content) => h("section", { class: "section" }, h("h2", null, title), h("div", null, content));
