@@ -184,6 +184,15 @@ const (
 	PathDirect PathKind = "direct"
 )
 
+// RouterMapping describes a candidate, never verified reachability.
+type RouterMapping struct {
+	State    string    `json:"state"`
+	Protocol string    `json:"protocol,omitempty"`
+	Order    string    `json:"order,omitempty"`
+	Expires  time.Time `json:"expires,omitzero"`
+	Reason   string    `json:"reason,omitempty"`
+}
+
 // Status is a snapshot of the node.
 type Status struct {
 	Name      string           `json:"name"` // empty until the server answers
@@ -195,7 +204,8 @@ type Status struct {
 	Offers    []wire.Offer     `json:"offers,omitempty"`    // of this node
 	Observed  []netip.AddrPort `json:"observed"`            // as seen by the server
 	Connected bool             `json:"connected"`
-	BehindNAT bool             `json:"behind_nat"`        // for IPv4
+	BehindNAT bool             `json:"behind_nat"` // for IPv4
+	Mapping   RouterMapping    `json:"mapping,omitzero"`
 	Mapped    netip.AddrPort   `json:"mapped,omitzero"`   // the port that the router opened
 	Country   string           `json:"country,omitempty"` // two letters
 	Version   string           `json:"version,omitempty"`
@@ -605,6 +615,14 @@ func (n *Node) Members() (netip.Addr, netip.Prefix, map[wire.Key]netip.Addr) {
 		}
 	}
 	return n.self.IP, n.self.Network, peers
+}
+
+// Network returns the current overlay without rebuilding peer status
+// or enumerating local endpoints during a gateway snapshot.
+func (n *Node) Network() netip.Prefix {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.self.Network
 }
 
 // Names returns the names and virtual IPs of this node and all known peers, or nil

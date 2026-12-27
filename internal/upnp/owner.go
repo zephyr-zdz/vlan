@@ -103,14 +103,20 @@ func (o *leaseOwner) blocked() time.Time {
 	return until
 }
 
-// LeaseStatus reports the explicit owner's last decision without probing.
+// LeaseStatus reports the owner's last decision without probing.
 func (k *Keeper) LeaseStatus() LeaseStatus {
+	s, _ := k.LeaseSnapshot()
+	return s
+}
+
+// LeaseSnapshot samples the candidate and its lifetime under the same lock.
+func (k *Keeper) LeaseSnapshot() (LeaseStatus, netip.AddrPort) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if !k.status.Expires.IsZero() && !time.Now().Before(k.status.Expires) {
-		return LeaseStatus{Reason: "expired"}
+		return LeaseStatus{Reason: "expired"}, netip.AddrPort{}
 	}
-	return k.status
+	return k.status, k.public
 }
 
 // Called under mu. A stopped timer may already be waiting for the lock.
