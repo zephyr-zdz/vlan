@@ -21,6 +21,11 @@ import (
 
 // TestUserspace runs a server and two nodes without rights, as a user would.
 func TestUserspace(t *testing.T) {
+	t.Run("discovery", func(t *testing.T) { testUserspace(t, false) })
+	t.Run("no_discovery", func(t *testing.T) { testUserspace(t, true) })
+}
+
+func testUserspace(t *testing.T, noDiscovery bool) {
 	dir, err := os.MkdirTemp("", "vlan") // t.TempDir can be too long for a socket
 	if err != nil {
 		t.Fatal(err)
@@ -104,8 +109,9 @@ func TestUserspace(t *testing.T) {
 		}})
 	for _, name := range []string{"lab", "home"} {
 		config := nodeConfig{Listen: "127.0.0.1:0", PrivateKeyFile: name + ".key", ControlSocket: name + ".sock", Userspace: true, NoUPnP: true, NoBypass: true}
+		config.NoDiscovery = noDiscovery
 		if name == "lab" {
-			config.Services = []wire.Offer{{Name: "Echo", Port: listed, Protocol: "tcp"}}
+			config.Services = []wire.Offer{{Name: "Echo", Port: listed, Protocol: "tcp"}, {Name: "SSH", Port: 22, Protocol: "tcp"}}
 		}
 		config.Server.Address, config.Server.PublicKey = address, server
 		write(name+".json", config)
@@ -124,6 +130,26 @@ func TestUserspace(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("no connection: %v\n%s", err, &out)
 		}
+	}
+
+	// Only lab publishes a list. SSH has a known port and is also announced
+	// automatically unless discovery is disabled. Neither test dials that port.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		s, err := control.Status(t.Context(), in("home.sock"))
+		if err == nil && len(s.Peers) == 1 && len(s.Peers[0].Offers) == 2 {
+			p := s.Peers[0]
+			if noDiscovery && len(p.Services) != 0 || !noDiscovery && (len(p.Services) != 1 || p.Services[0] != 22) {
+				t.Errorf("unexpected automatic announcements %v", p.Services)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("missing explicit offers: %+v, %v", s.Peers, err)
+		}
+	}
+	s, err := control.Status(t.Context(), in("lab.sock"))
+	if err != nil || len(s.Peers) != 1 || len(s.Peers[0].Offers) != 0 || len(s.Peers[0].Services) != 0 {
+		t.Errorf("expected no announcements from home: %+v, %v", s.Peers, err)
 	}
 
 	nc := func(input string, args ...string) (string, error) {
@@ -161,6 +187,9 @@ func TestUserspace(t *testing.T) {
 		t.Errorf("status: %v\n%s", err, &out)
 	}
 	log, err := os.ReadFile(in("node2.log"))
+	if strings.Contains(string(log), "no_discovery disables only automatic discovery") != noDiscovery {
+		t.Errorf("unexpected discovery warning in %s", log)
+	}
 	if err != nil || !strings.Contains(string(log), "device=home") {
 		t.Errorf("the log does not name the device: %v\n%s", err, log)
 	}

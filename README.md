@@ -369,7 +369,7 @@ Uninstalling has not been tested on Windows yet.
 | `node.json` | `userspace` | Do without a network interface and root rights; see [above](#on-linux-without-root-rights). `services` then decides what others can reach. Default `false`. |
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
 | `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
-| `node.json` | `no_discovery` | Do not tell the other devices which services run on this one, and do not show theirs. Default `false`. |
+| `node.json` | `no_discovery` | Disable automatic announcements and local Bonjour display. **Explicit `services` are still advertised**, and peer listings still arrive. Default `false`. |
 | `node.json` | `services` | Services that the other devices list; see [below](#list-your-own-services). Default: none. |
 | `node.json` | `no_upnp` | Do not ask the router to open a port. Default `false`. |
 | `node.json` | `allow_bypass` | Allow sending outside the system VPN or proxy, exposing your physical public IP; see [below](#with-a-vpn-or-proxy). macOS only. Default `false`. |
@@ -453,7 +453,19 @@ their screen sharing and SSH in programs that look for these with Bonjour. This 
 no setting. The devices tell each other which of these three services run on them, and
 the Mac keeps the result to itself: nothing goes to the physical network. A service
 appears even if a firewall on its device blocks it. `vlan status -v` lists the services
-on every system. `no_discovery` turns this off; it is not in versions up to 0.4.0.
+on every system.
+
+`"no_discovery": true` stops automatic announcements from this device and stops
+publishing peer services to Bonjour on this Mac. The node still receives other
+devices’ announcements. Peer services can still appear in `vlan status -v` and
+`vlan-ui`. In [userspace](#on-linux-without-root-rights), automatic announcements
+cover only known ports listed in `services`.
+
+**To stop all VLAN service announcements from this device**, set `no_discovery`
+to `true`, remove `services` or set it to `[]`, and restart the node. Otherwise
+every member still sees your explicit list. In userspace, clearing the list also
+stops forwarding incoming connections. With a virtual interface, hiding a service
+does not block access to it. Use the firewall to restrict connections.
 
 UDP broadcasts and multicasts reach all machines in the virtual LAN. Bonjour on
 macOS ignores this kind of interface, so what the devices themselves announce, such as
