@@ -22,6 +22,8 @@ import (
 const (
 	// onlineFor covers three missed registrations.
 	onlineFor = 80 * time.Second
+	// Allow five seconds of jitter on the 25-second registration interval.
+	relayFreshFor = 30 * time.Second
 	// maxLocalEndpoints bounds what one node can make the others probe.
 	maxLocalEndpoints = 12
 	unknownInterval   = 30 * time.Second
@@ -58,12 +60,15 @@ type Config struct {
 
 type member struct {
 	NodeConfig
-	channel  *wire.Channel
-	lastSeen time.Time
-	addr     netip.AddrPort // source of the latest registration
-	local    []netip.AddrPort
-	// Indexed by address family: 0 for IPv4, 1 for IPv6. The two families take
-	// different routes, so ordering is only meaningful within one of them.
+	channel   *wire.Channel
+	lastSeen  time.Time
+	addr      netip.AddrPort // source of the latest registration
+	relayAddr netip.AddrPort // source selected for relaying
+	relaySeen time.Time      // latest registration on that family
+	relayTime int64          // newest explicit preference across both families
+	local     []netip.AddrPort
+	// Track observations independently for IPv4 (0) and IPv6 (1). A slower
+	// registration on one family still tells us its own observed endpoint.
 	observed [2]netip.AddrPort
 	lastTime [2]int64
 }
@@ -204,7 +209,7 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 		to := s.members[key]
 		origin, sealed := wire.Sender(inner)
 		if ok && sealed && origin == from.PublicKey && to != nil && to != from && to.online() {
-			s.write(conn, to.addr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
+			s.write(conn, to.relayTarget(), to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
 		}
 	}
 }
@@ -222,8 +227,21 @@ func (s *Server) relayTunnel(conn Conn, from *member, frame []byte) {
 	typ, key, message, ok := from.channel.OpenTunnel(frame)
 	to := s.members[key]
 	if ok && typ == wire.TypeRelay && to != nil && to != from && to.online() {
-		s.write(conn, to.addr, to.channel.SealTunnel(wire.TypeRelayed, from.PublicKey, message))
+		s.write(conn, to.relayTarget(), to.channel.SealTunnel(wire.TypeRelayed, from.PublicKey, message))
 	}
+}
+
+// Until a node tells us which family works, keep the old return path. A
+// registration alone proves nothing about traffic in the opposite direction.
+func (m *member) relayTarget() netip.AddrPort {
+	if !m.relayAddr.IsValid() {
+		return m.addr
+	}
+	now := time.Now()
+	if now.Sub(m.relaySeen) > relayFreshFor && now.Sub(m.lastSeen) <= relayFreshFor {
+		m.relayAddr, m.relaySeen = m.addr, m.lastSeen
+	}
+	return m.relayAddr
 }
 
 func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Register) {
@@ -238,11 +256,19 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	wasOnline, before := m.online(), m.endpoints()
 	if !wasOnline {
 		m.observed = [2]netip.AddrPort{}
+		m.relayAddr = netip.AddrPort{}
 		before = nil
 	}
 	m.lastTime[family] = r.Time
 	m.lastSeen = time.Now()
 	m.addr = src
+	// A node numbers its registrations across both families. Only an
+	// explicit preference can supersede one from the other family.
+	if r.Preferred && r.Time > m.relayTime {
+		m.relayTime, m.relayAddr, m.relaySeen = r.Time, src, m.lastSeen
+	} else if m.relayAddr.IsValid() && m.relayAddr.Addr().Is6() == src.Addr().Is6() {
+		m.relayAddr, m.relaySeen = src, m.lastSeen
+	}
 	m.observed[family] = src
 	m.local = m.local[:0]
 	for _, e := range r.Endpoints {

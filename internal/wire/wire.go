@@ -59,6 +59,8 @@ const (
 type Register struct {
 	Time      int64            `json:"time"` // strictly increasing, Unix nanoseconds
 	Endpoints []netip.AddrPort `json:"endpoints"`
+	// Preferred marks the route which the node has seen work and uses for relaying.
+	Preferred bool `json:"preferred,omitempty"`
 }
 
 // Registered acknowledges a Register.
