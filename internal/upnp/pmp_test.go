@@ -110,13 +110,20 @@ func TestPMPRenew(t *testing.T) {
 		if f.queries != 3 || len(f.suggestions) != 3 {
 			t.Fatal(f)
 		}
-		n.generation++ // same LAN addresses, different network
-		if g, err := l.refresh(t.Context(), n); !errors.Is(err, errPMPHeld) || g.endpoint.IsValid() {
-			t.Fatal(g, err)
+		// Move before renewal is due, when a cache hit would be stale.
+		if _, err := l.refresh(t.Context(), n); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(4 * time.Second)
+		n.generation++ // same LAN addresses, different network
+		f.address[11] = 9
+		g, err := l.refresh(t.Context(), n)
+		if err != nil || g.endpoint.String() != "8.8.8.9:43981" || f.queries != 5 || len(f.suggestions) != 5 || f.suggestions[4] != 0 {
+			t.Fatal(g, err, f)
+		}
+		time.Sleep(8 * time.Second)
+		f.address[11] = 8
 		check(0)
-		if len(f.suggestions) != 4 || !pmpRestarted(20, 21, 15*time.Second) {
+		if len(f.suggestions) != 6 || !pmpRestarted(20, 21, 15*time.Second) {
 			t.Fatal(f)
 		}
 	})
@@ -189,6 +196,12 @@ func TestPMPReadOnlyFailure(t *testing.T) {
 				if g, err := l.refresh(ctx, n); err == nil || g.endpoint.IsValid() {
 					t.Fatal(g, err)
 				}
+				l.exchange = func(context.Context, netip.Addr, netip.AddrPort, []byte) ([]byte, error) {
+					return nil, context.DeadlineExceeded
+				}
+				if g, err := l.refresh(t.Context(), n); err == nil || g.endpoint.IsValid() {
+					t.Fatalf("withdrew then restored without a response: %+v, %v", g, err)
+				}
 				l.exchange = exchange
 				f.address[7], f.mapping[7] = 54, 54
 				if g, err := l.refresh(t.Context(), n); err != nil || g.endpoint != first.endpoint || len(f.suggestions) != 2 {
@@ -217,18 +230,49 @@ func TestPMPAddress(t *testing.T) {
 	}
 }
 
+func TestPMPDifferentPath(t *testing.T) {
+	f, n := newPMP(), pmpLAN()
+	l := f.owner(t)
+	if _, err := l.refresh(t.Context(), n); err != nil {
+		t.Fatal(err)
+	}
+	n.generation++
+	n.device = "eth1"
+	n.routes = strings.Replace(n.routes, "eth0", n.device, 1)
+	if g, err := l.refresh(t.Context(), n); !errors.Is(err, errPMPHeld) || g.endpoint.IsValid() || f.queries != 1 {
+		t.Fatal(g, err, f)
+	}
+}
+
+func TestPMPRefusal(t *testing.T) {
+	for _, code := range []byte{1, 2, 3, 4, 5} {
+		f := newPMP()
+		f.mapping[3] = code
+		clear(f.mapping[10:])
+		if code == 1 || code == 5 {
+			f.mapping = f.mapping[:8]
+		}
+		l := f.owner(t)
+		if g, err := l.refresh(t.Context(), pmpLAN()); err == nil || g.endpoint.IsValid() || !l.holdUntil.IsZero() {
+			t.Fatal(code, g, err, l.holdUntil)
+		}
+	}
+}
+
 func TestPMPUncertain(t *testing.T) {
 	for name, change := range map[string]func(*pmpFixture){
-		"lost":        func(f *pmpFixture) { f.onMap = func() error { return context.DeadlineExceeded } },
-		"short":       func(f *pmpFixture) { f.mapping = f.mapping[:15] },
-		"long":        func(f *pmpFixture) { f.mapping = append(f.mapping, 0) },
-		"version":     func(f *pmpFixture) { f.mapping[0] = 1 },
-		"operation":   func(f *pmpFixture) { f.mapping[1] = 130 },
-		"unsupported": func(f *pmpFixture) { f.mapping[3] = 5 },
-		"internal":    func(f *pmpFixture) { f.mapping[9]++ },
-		"external":    func(f *pmpFixture) { clear(f.mapping[10:12]) },
-		"zero":        func(f *pmpFixture) { f.mapping[15] = 0 },
-		"excess":      func(f *pmpFixture) { f.mapping[14] = 16 },
+		"lost":          func(f *pmpFixture) { f.onMap = func() error { return context.DeadlineExceeded } },
+		"short":         func(f *pmpFixture) { f.mapping = f.mapping[:15] },
+		"long":          func(f *pmpFixture) { f.mapping = append(f.mapping, 0) },
+		"version":       func(f *pmpFixture) { f.mapping[0] = 1 },
+		"operation":     func(f *pmpFixture) { f.mapping[1] = 130 },
+		"unknown":       func(f *pmpFixture) { f.mapping[3] = 6 },
+		"wrong refusal": func(f *pmpFixture) { f.mapping[3] = 2; f.mapping[9]++ },
+		"short refusal": func(f *pmpFixture) { f.mapping[3] = 2; f.mapping = f.mapping[:9] },
+		"internal":      func(f *pmpFixture) { f.mapping[9]++ },
+		"external":      func(f *pmpFixture) { clear(f.mapping[10:12]) },
+		"zero":          func(f *pmpFixture) { f.mapping[15] = 0 },
+		"excess":        func(f *pmpFixture) { f.mapping[14] = 16 },
 		"untrusted": func(f *pmpFixture) {
 			f.mapping[9]++
 			binary.BigEndian.PutUint32(f.mapping[12:], 0xffffffff)

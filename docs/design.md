@@ -621,7 +621,11 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   half the granted lifetime or ten minutes, whichever comes first, and
   withdraw expired candidates. A lost renewal reply permits retrying
   the same mapping until its last confirmed expiry. A lost mapping reply
-  blocks switching to a new allocation for the requested hour.
+  blocks switching to a new allocation for the requested hour. A
+  definite refusal does not extend that wait. On a generation change
+  with the same interface, prefix and gateway, the owner can recheck a
+  confirmed mapping immediately but must obtain a fresh address and port.
+  A different path waits for the old lease to expire.
   NAT-PMP cannot prove ownership for deletion, so the backend leaves
   mappings to expire.
 - On a change of network the node registers again and rechecks working

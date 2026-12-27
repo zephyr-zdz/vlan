@@ -22,10 +22,9 @@ type pmpNetwork struct {
 }
 
 type pmpPath struct {
-	generation uint64
-	device     string
-	local      netip.Prefix
-	gateway    netip.Addr
+	device  string
+	local   netip.Prefix
+	gateway netip.Addr
 }
 
 // Unlike SSDP discovery, a mapping request must have just one destination.
@@ -65,7 +64,7 @@ func (n pmpNetwork) path() (pmpPath, bool) {
 			return pmpPath{}, false
 		}
 	}
-	return pmpPath{n.generation, n.device, n.local, gateway}, true
+	return pmpPath{n.device, n.local, gateway}, true
 }
 
 // pmpLease belongs to one bound UDP port. Like Keeper.router, it is used
@@ -75,10 +74,11 @@ type pmpLease struct {
 	port     uint16
 	exchange func(context.Context, netip.Addr, netip.AddrPort, []byte) ([]byte, error)
 
-	path     pmpPath
-	grant    pmpGrant
-	epoch    uint32
-	observed time.Time
+	generation uint64
+	path       pmpPath
+	grant      pmpGrant
+	epoch      uint32
+	observed   time.Time
 	// Do not try another mapping (including another protocol) before
 	// this time. NAT-PMP has no ownership nonce, so never send deletes.
 	holdUntil time.Time
@@ -101,6 +101,9 @@ var (
 func (l *pmpLease) lost(ctx context.Context, previous pmpGrant, err error) (pmpGrant, error) {
 	if ctx.Err() != nil {
 		return pmpGrant{}, ctx.Err()
+	}
+	if errors.Is(err, errPMPReply) {
+		return pmpGrant{}, err
 	}
 	now := time.Now()
 	left := previous.expires.Sub(now)
@@ -130,6 +133,12 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if path != l.path || !time.Now().Before(l.grant.expires) {
 		l.grant = pmpGrant{}
 	}
+	if n.generation != l.generation {
+		// Same source and gateway after a wake or move. Never carry the
+		// address or suggested port across generations. We can still
+		// recheck the same UDP mapping without starting a second one.
+		l.grant = pmpGrant{expires: l.grant.expires}
+	}
 	if time.Now().Before(l.grant.renewAt) {
 		return l.grant, nil
 	}
@@ -140,6 +149,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	// The read-only query cannot allocate anything. Preserve the right
 	// to retry this renewal even if the query fails or is cancelled.
 	previous := l.grant
+	l.grant.endpoint = netip.AddrPort{} // no stale candidate after a failed check
 	exchange := l.exchange
 	if exchange == nil {
 		exchange = pmpUDP
@@ -155,7 +165,6 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	}
 	ip := netip.AddrFrom4([4]byte(answer[8:]))
 	if !pmpPublic(ip) {
-		l.grant.endpoint = netip.AddrPort{} // withdraw, retaining only the renewal window
 		return pmpGrant{}, errSecondNAT
 	}
 	observed := time.Now()
@@ -165,7 +174,6 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if ip != previous.endpoint.Addr() || !observed.Before(previous.expires) ||
 		pmpRestarted(l.epoch, epoch, observed.Sub(l.observed)) {
 		previous = pmpGrant{}
-		l.grant.endpoint = netip.AddrPort{}
 	}
 	binary.BigEndian.PutUint16(request[6:], previous.endpoint.Port())
 	binary.BigEndian.PutUint32(request[8:], uint32(lease/time.Second))
@@ -175,6 +183,10 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	l.grant = pmpGrant{}
 	start := time.Now()
 	answer, err = exchange(ctx, path.local.Addr(), to, request[:])
+	if err == nil && pmpRefused(answer, l.port) {
+		// Leave any prior hold in force, without extending it.
+		return pmpGrant{}, fmt.Errorf("NAT-PMP result %d", answer[3])
+	}
 	// Even cancellation or a malformed reply can follow a successful
 	// allocation. Count from receipt for exclusion, from send for use.
 	l.holdUntil = time.Now().Add(lease)
@@ -196,6 +208,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 		return pmpGrant{}, err
 	}
 	l.holdUntil = time.Now().Add(lifetime)
+	l.generation = n.generation
 	l.path, l.epoch, l.observed = path, mapped, time.Now()
 	l.grant = pmpGrant{netip.AddrPortFrom(ip, external), start.Add(min(renew, lifetime/2)), start.Add(lifetime)}
 	return l.grant, nil
@@ -220,6 +233,19 @@ func pmpPublic(ip netip.Addr) bool {
 	return true
 }
 
+// Only a matching error can rule out an allocation. Unsupported version
+// and opcode may be reported with just the common response header.
+func pmpRefused(b []byte, port uint16) bool {
+	if len(b) < 8 || b[0] != 0 || b[1] != 129 {
+		return false
+	}
+	code := binary.BigEndian.Uint16(b[2:])
+	if len(b) == 8 {
+		return code == 1 || code == 5
+	}
+	return len(b) == 16 && code >= 1 && code <= 5 && binary.BigEndian.Uint16(b[8:]) == port
+}
+
 func pmpResponse(b []byte, op byte, size int) (uint32, error) {
 	if len(b) < 8 || b[0] != 0 || b[1] != op|128 {
 		return 0, errPMPReply
@@ -235,9 +261,16 @@ func pmpResponse(b []byte, op byte, size int) (uint32, error) {
 
 // Use a fresh connected IPv4 socket per request to filter other senders
 // and avoid consuming a delayed reply from the preceding exchange.
-func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []byte) ([]byte, error) {
+func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []byte) (reply []byte, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	// Cancellation can race any socket operation, including Write and
+	// SetReadDeadline. Report the context error instead of net.ErrClosed.
+	defer func() {
+		if ctx.Err() != nil {
+			reply, err = nil, ctx.Err()
+		}
+	}()
 	d := net.Dialer{LocalAddr: net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, 0))}
 	conn, err := d.DialContext(ctx, "udp4", to.String())
 	if err != nil {
@@ -252,7 +285,7 @@ func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []
 	// Retransmit identical bytes on the same socket after 250 and 750 ms.
 	// Keep the original two-second budget even if the router is silent.
 	var buf [17]byte // one extra byte to reject oversized datagrams
-	for _, wait := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second} {
+	for attempt, wait := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second} {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -267,10 +300,11 @@ func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []
 			return nil, err
 		}
 		n, err := conn.Read(buf[:])
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		if err == nil {
+			if attempt > 0 && n >= 4 && binary.BigEndian.Uint16(buf[2:]) != 0 {
+				// A refusal of a retry cannot rule out earlier success.
+				return nil, errPMPReply
+			}
 			return buf[:n], nil
 		}
 		var timeout net.Error
