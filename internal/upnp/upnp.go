@@ -274,6 +274,20 @@ func number(n int) string { return strconv.Itoa(n) }
 // errTaken says that the external port leads to another device or program.
 var errTaken = errors.New("the port is taken")
 
+// checkMapping reports errTaken if another client owns this UDP mapping.
+func (r *Router) checkMapping(ctx context.Context, key []argument, self netip.Addr, internal uint16) error {
+	// Some routers would silently take the port away from the other device.
+	var entry struct {
+		Client string `xml:"Body>GetSpecificPortMappingEntryResponse>NewInternalClient"`
+		Port   int    `xml:"Body>GetSpecificPortMappingEntryResponse>NewInternalPort"`
+	}
+	err := r.call(ctx, "GetSpecificPortMappingEntry", &entry, key...)
+	if err == nil && (strings.TrimSpace(entry.Client) != self.String() || entry.Port != int(internal)) {
+		return errTaken
+	}
+	return err
+}
+
 // open makes the UDP port external of the router lead to the port internal of this
 // machine for some time. Repeating it extends the time.
 func (r *Router) open(ctx context.Context, external, internal uint16, lease time.Duration) error {
@@ -282,15 +296,7 @@ func (r *Router) open(ctx context.Context, external, internal uint16, lease time
 		return err
 	}
 	key := []argument{{"NewRemoteHost", ""}, {"NewExternalPort", number(int(external))}, {"NewProtocol", "UDP"}}
-	// Some routers would silently take the port away from the other device.
-	var entry struct {
-		Client string `xml:"Body>GetSpecificPortMappingEntryResponse>NewInternalClient"`
-		Port   int    `xml:"Body>GetSpecificPortMappingEntryResponse>NewInternalPort"`
-	}
-	err = r.call(ctx, "GetSpecificPortMappingEntry", &entry, key...)
-	if err == nil && (strings.TrimSpace(entry.Client) != self.String() || entry.Port != int(internal)) {
-		return errTaken
-	}
+	err = r.checkMapping(ctx, key, self, internal)
 	var refusal *Error
 	if err != nil && !errors.As(err, &refusal) {
 		return err
@@ -307,10 +313,16 @@ func (r *Router) open(ctx context.Context, external, internal uint16, lease time
 	return err
 }
 
-// close undoes open.
-func (r *Router) close(ctx context.Context, external uint16) error {
-	err := r.call(ctx, "DeletePortMapping", nil,
-		argument{"NewRemoteHost", ""}, argument{"NewExternalPort", number(int(external))}, argument{"NewProtocol", "UDP"})
+// close only removes a mapping that still points to our socket.
+func (r *Router) close(ctx context.Context, external, internal uint16) error {
+	self, err := r.self()
+	if err != nil {
+		return err
+	}
+	key := []argument{{"NewRemoteHost", ""}, {"NewExternalPort", number(int(external))}, {"NewProtocol", "UDP"}}
+	if err = r.checkMapping(ctx, key, self, internal); err == nil {
+		err = r.call(ctx, "DeletePortMapping", nil, key...)
+	}
 	var refusal *Error
 	if errors.As(err, &refusal) && refusal.Code == noSuchEntry {
 		return nil

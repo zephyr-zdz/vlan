@@ -34,7 +34,7 @@ type Keeper struct {
 	find   func(context.Context) *Router // replaced by tests
 	router *Router
 	public netip.AddrPort
-	last   uint16 // the latest open port, which may still be open when public is invalid
+	last   uint16 // external port granted by router, zero until confirmed
 	warned bool
 }
 
@@ -55,7 +55,7 @@ func (k *Keeper) Run(ctx context.Context) {
 			case <-time.After(networkCheck):
 			}
 			if !slices.Equal(k.network(), network) {
-				k.router = nil // if it is another one, it cannot be told to close the port
+				k.router, k.last = nil, 0 // leave the old lease to expire
 				break
 			}
 		}
@@ -63,7 +63,7 @@ func (k *Keeper) Run(ctx context.Context) {
 	if k.last != 0 && k.router != nil {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
 		defer cancel()
-		if err := k.router.close(ctx, k.last); err != nil {
+		if err := k.router.close(ctx, k.last, k.Port); err != nil {
 			k.Log.Debug("cannot close the port of the router", "err", err)
 		}
 	}
@@ -94,7 +94,12 @@ func (k *Keeper) update(ctx context.Context) bool {
 		return false // keeps the router, which still has to close the port
 	}
 	// The router may have restarted and be at another port now.
-	if k.router = k.find(ctx); k.router == nil {
+	discovered := k.find(ctx)
+	if discovered == nil || k.router == nil || discovered.control != k.router.control {
+		k.last = 0
+	}
+	k.router = discovered
+	if k.router == nil {
 		k.set(netip.AddrPort{}, "")
 		return false
 	}
