@@ -205,12 +205,24 @@ On macOS, or on Linux with Homebrew:
 brew install zephyr-zdz/tap/vlan
 ```
 
-This installs the published programs and builds nothing. It does not set up a node; the
-steps for that are the same as after building, and Homebrew shows them. The service runs
-a copy of its own, because a program with root rights must not be in a directory that an
-ordinary user can change. `brew upgrade` therefore only updates the commands and the app, and
-`sudo vlan update` the service. It then takes the version that Homebrew has installed and
-downloads nothing. So this updates everything, and stops the connections for a moment:
+Homebrew installs the published programs. Follow [Set up](#set-up) to join a network.
+The service runs a separate, administrator-owned copy. After upgrading Homebrew's
+copy, update the service too. This briefly interrupts connections.
+
+On Linux, `sudo` may skip Homebrew's directory or find the service copy first.
+Use the Homebrew path for the initial installation after `vlan init node`:
+
+```bash
+sudo "$(brew --prefix vlan)/bin/vlan" service install node
+```
+
+For subsequent updates on Linux, run:
+
+```bash
+brew upgrade vlan && sudo "$(brew --prefix vlan)/bin/vlan" update
+```
+
+On macOS, update both copies with:
 
 ```bash
 brew upgrade vlan && sudo vlan update

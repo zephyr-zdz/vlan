@@ -786,3 +786,17 @@ func TestPublishArguments(t *testing.T) {
 		}
 	})
 }
+
+// Both privileged commands need the same Homebrew path, including on the first
+// install when sudo may have no vlan in its search path.
+func TestFormulaCommands(t *testing.T) {
+	data, err := os.ReadFile("formula.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"service install", "update"} {
+		if !strings.Contains(string(data), "sudo #{command} "+action) {
+			t.Errorf("formula must use the platform-specific command for %s", action)
+		}
+	}
+}
