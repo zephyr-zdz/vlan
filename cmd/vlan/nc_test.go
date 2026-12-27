@@ -103,7 +103,7 @@ func TestUserspace(t *testing.T) {
 			{Name: "home", PublicKey: key("home.key"), IP: netip.MustParseAddr("10.77.0.3")},
 		}})
 	for _, name := range []string{"lab", "home"} {
-		config := nodeConfig{Listen: "127.0.0.1:0", PrivateKeyFile: name + ".key", ControlSocket: name + ".sock", Userspace: true, NoUPnP: true}
+		config := nodeConfig{Listen: "127.0.0.1:0", PrivateKeyFile: name + ".key", ControlSocket: name + ".sock", Userspace: true, NoUPnP: true, NoBypass: true}
 		if name == "lab" {
 			config.Services = []wire.Offer{{Name: "Echo", Port: listed, Protocol: "tcp"}}
 		}

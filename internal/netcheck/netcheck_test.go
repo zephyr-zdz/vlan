@@ -52,12 +52,12 @@ func TestNAT(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if ip, nat := checkIPv4(t.Context(), test.servers); ip.String() != "203.0.113.1" || nat != test.want {
+			if ip, nat := checkIPv4(t.Context(), test.servers, ""); ip.String() != "203.0.113.1" || nat != test.want {
 				t.Errorf("got %v, %q", ip, nat)
 			}
 		})
 	}
-	if ip, nat := checkIPv4(t.Context(), nil); ip.IsValid() || nat != NATUnknown {
+	if ip, nat := checkIPv4(t.Context(), nil, ""); ip.IsValid() || nat != NATUnknown {
 		t.Errorf("without servers: %v, %q", ip, nat)
 	}
 }

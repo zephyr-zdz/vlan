@@ -193,6 +193,10 @@ type Status struct {
 	Mapped    netip.AddrPort   `json:"mapped,omitzero"`   // the port that the router opened
 	Country   string           `json:"country,omitempty"` // two letters
 	Version   string           `json:"version,omitempty"`
+	// Proxy is the interface of a VPN or proxy that takes all traffic of this machine, and
+	// Bypass the physical one that the node uses instead. The node itself leaves both empty.
+	Proxy  string `json:"proxy,omitempty"`
+	Bypass string `json:"bypass,omitempty"`
 	// Remembered is when the server last confirmed the names and addresses, if that was
 	// before this node started.
 	Remembered time.Time    `json:"remembered,omitzero"`
@@ -495,6 +499,15 @@ func (n *Node) SetMapped(public netip.AddrPort) {
 	defer n.mu.Unlock()
 	n.mapped = public
 	n.registerSoon(0) // so that the others learn about it
+	n.wakeUp()
+}
+
+// Moved tells the node that its packets take another way out of this machine, so that the
+// server and the others soon see its new address.
+func (n *Node) Moved() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.registerSoon(0)
 	n.wakeUp()
 }
 

@@ -140,13 +140,25 @@ func useColor(out io.Writer) bool {
 	return ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && isTerminal(file) && enableEscapes(file)
 }
 
+// proxyText tells about a VPN or proxy that takes all traffic of this machine.
+func proxyText(s node.Status, style statusStyle) string {
+	if s.Bypass != "" {
+		return fmt.Sprintf("%s takes all traffic; vlan goes past it through %s", s.Proxy, s.Bypass)
+	}
+	return style.paint(yellow, s.Proxy+" takes all traffic, also that of vlan")
+}
+
 func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 	server := style.paint(green, "connected")
 	if !s.Connected {
 		server = style.paint(red, "not connected")
 	}
 	if s.Name == "" {
-		fmt.Fprintf(out, "Server:  %s\n\n", server)
+		fmt.Fprintf(out, "Server:  %s\n", server)
+		if s.Proxy != "" {
+			fmt.Fprintf(out, "Proxy:   %s\n", proxyText(s, style))
+		}
+		fmt.Fprintln(out)
 		fmt.Fprintf(out, "This device has not been let into the virtual LAN yet.\n"+
 			"If it is new, run this on the VPS. You can choose another name:\n\n"+
 			"  sudo vlan member add %s %s\n\n"+
@@ -172,6 +184,9 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		fmt.Fprint(out, "Interface:  none, this device only relays for others\n")
 	} else {
 		fmt.Fprintf(out, "Interface:  %s, network %s\n", s.Interface, s.Network)
+	}
+	if s.Proxy != "" {
+		fmt.Fprintf(out, "Proxy:      %s\n", proxyText(s, style))
 	}
 	fmt.Fprintf(out, "Public IP:  %s\n", publicText(s))
 	if s.Mapped.IsValid() {

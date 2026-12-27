@@ -137,6 +137,27 @@ func TestDoctor(t *testing.T) {
 	}
 }
 
+func TestDoctorProxy(t *testing.T) {
+	for _, test := range []struct {
+		proxy, bypass string
+		state         examState // empty if there is no such check
+	}{{"", "", ""}, {"utun7", "en0", examOK}, {"utun7", "", examWarning}} {
+		d := doctor{status: func(context.Context) (node.Status, error) {
+			return node.Status{Proxy: test.proxy, Bypass: test.bypass}, nil
+		}}
+		// It has to show even if the server cannot be reached, perhaps because of the proxy.
+		checks := d.examine(t.Context(), "nas", 0).Checks
+		i := slices.IndexFunc(checks, func(e exam) bool { return e.Check == "proxy" })
+		if test.state == "" {
+			if i >= 0 {
+				t.Errorf("found a proxy: %+v", checks[i])
+			}
+		} else if i < 0 || checks[i].State != test.state || !strings.Contains(checks[i].Message, "utun7") {
+			t.Errorf("%+v: got %+v", test, checks)
+		}
+	}
+}
+
 // TestDoctorDial uses real connections on this machine.
 func TestDoctorDial(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

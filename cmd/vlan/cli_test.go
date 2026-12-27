@@ -273,6 +273,17 @@ nas      10.77.0.5  unreachable   -        -     -
 		t.Errorf("verbose status:\n%s", &out)
 	}
 
+	// A VPN or proxy matters most to a device that cannot reach the server yet.
+	for _, name := range []string{s.Name, ""} {
+		for bypass, want := range map[string]string{"en0": "goes past it through en0", "": "also that of vlan"} {
+			out.Reset()
+			writeStatus(&out, node.Status{Name: name, Proxy: "utun7", Bypass: bypass}, statusStyle{})
+			if !strings.Contains(out.String(), "utun7 takes all traffic") || !strings.Contains(out.String(), want) {
+				t.Errorf("name %q, bypass %q:\n%s", name, bypass, &out)
+			}
+		}
+	}
+
 	s.Version = ""
 	out.Reset()
 	writeStatus(&out, s, statusStyle{})

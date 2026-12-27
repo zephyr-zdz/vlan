@@ -15,9 +15,9 @@ import (
 // tunnelPrefixes are the interface names of common VPNs, in lower case.
 var tunnelPrefixes = []string{"feth", "zt", "zerotier", "tailscale", "utun", "tun", "tap", "wg", "wireguard", "vlan-"}
 
-// isTunnel reports whether an interface belongs to a VPN. A path through one
+// IsTunnel reports whether an interface belongs to a VPN. A path through one
 // would look direct but depend on, and be wrapped in, that other network.
-func isTunnel(name string) bool {
+func IsTunnel(name string) bool {
 	name = strings.ToLower(name)
 	return slices.ContainsFunc(tunnelPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
 }
@@ -31,7 +31,7 @@ func InterfaceEndpoints(port uint16, overlay netip.Prefix) []netip.AddrPort {
 	}
 	var endpoints []netip.AddrPort
 	for _, i := range interfaces {
-		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 || isTunnel(i.Name) {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 || IsTunnel(i.Name) {
 			continue
 		}
 		addrs, err := i.Addrs()
@@ -53,8 +53,9 @@ func InterfaceEndpoints(port uint16, overlay netip.Prefix) []netip.AddrPort {
 }
 
 // ResolveServer looks up "host:port" and returns the first address of each
-// address family, so that the server can observe both NAT mappings.
-func ResolveServer(ctx context.Context, address string) ([]netip.AddrPort, error) {
+// address family, so that the server can observe both NAT mappings. The function lookup is
+// like the method LookupNetIP of net.Resolver.
+func ResolveServer(ctx context.Context, address string, lookup func(ctx context.Context, network, host string) ([]netip.Addr, error)) ([]netip.AddrPort, error) {
 	host, service, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
@@ -63,7 +64,7 @@ func ResolveServer(ctx context.Context, address string) ([]netip.AddrPort, error
 	if err != nil || port == 0 {
 		return nil, fmt.Errorf("invalid port in server address %q", address)
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	ips, err := lookup(ctx, "ip", host)
 	if err != nil {
 		return nil, err
 	}

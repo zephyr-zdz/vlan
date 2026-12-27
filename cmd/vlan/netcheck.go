@@ -26,6 +26,11 @@ func netcheckCommand(flags *flag.FlagSet) runner {
 
 func writeReport(out io.Writer, r netcheck.Report) {
 	line := func(title, text string) { fmt.Fprintf(out, "%-9s %s\n", title+":", text) }
+	if r.Bypass != "" {
+		line("Proxy", fmt.Sprintf("%s takes all traffic; these checks go past it through %s", r.Proxy, r.Bypass))
+	} else if r.Proxy != "" {
+		line("Proxy", r.Proxy+" takes all traffic, also that of these checks")
+	}
 	if r.IPv4.IsValid() {
 		line("IPv4", r.IPv4.String())
 	} else {
