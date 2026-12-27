@@ -200,6 +200,14 @@ func TestDualStackRelay(t *testing.T) {
 
 		announce(addrB)
 		announce(v6)
+		check(v6) // legacy node, no information about the return path
+		seq++
+		first, err := b.SealJSON(wire.TypeRegister, wire.Register{Time: seq, Preferred: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.handle(&conn, addrB, first)
+		announce(v6)
 		check(addrB)
 		time.Sleep(25 * time.Second)
 		announce(v6)
@@ -230,6 +238,8 @@ func TestDualStackRelay(t *testing.T) {
 		s.handle(&conn, addrA, register(t, a, 2))
 		announce(v6)
 		check(v6)
+		announce(addrB)
+		check(addrB)
 	})
 }
 

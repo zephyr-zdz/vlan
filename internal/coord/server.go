@@ -230,9 +230,12 @@ func (s *Server) relayTunnel(conn Conn, from *member, frame []byte) {
 	}
 }
 
-// A registration over the other family can arrive before the usual one. Keep
-// using the same family until it misses a refresh or the node chooses another.
+// Until a node tells us which family works, keep the old return path. A
+// registration alone proves nothing about traffic in the opposite direction.
 func (m *member) relayTarget() netip.AddrPort {
+	if !m.relayAddr.IsValid() {
+		return m.addr
+	}
 	if time.Since(m.relaySeen) > relayFreshFor && m.lastSeen.After(m.relaySeen) {
 		m.relayAddr, m.relaySeen = m.addr, m.lastSeen
 	}
@@ -251,12 +254,13 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	wasOnline, before := m.online(), m.endpoints()
 	if !wasOnline {
 		m.observed = [2]netip.AddrPort{}
+		m.relayAddr = netip.AddrPort{}
 		before = nil
 	}
 	m.lastTime[family] = r.Time
 	m.lastSeen = time.Now()
 	m.addr = src
-	if !wasOnline || r.Preferred || m.relayAddr.Addr().Is6() == src.Addr().Is6() {
+	if r.Preferred || m.relayAddr.IsValid() && m.relayAddr.Addr().Is6() == src.Addr().Is6() {
 		m.relayAddr, m.relaySeen = src, m.lastSeen
 	}
 	m.observed[family] = src

@@ -103,41 +103,43 @@ func (d dualClient) WriteToUDPAddrPort(data []byte, to netip.AddrPort) (int, err
 	return d.hosts[0].WriteToUDPAddrPort(data, to)
 }
 
-// The faster registration arrives first but only the other route carries replies.
+// The working registration can arrive first or last. Both nodes need a return path.
 func TestRelayWithOneWayIPv4(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var network simnet.Network
-		v6 := netip.MustParseAddr("2001:db8::2")
-		network.SetLatency(func(from, to netip.Addr) time.Duration {
-			if from.Is6() || to.Is6() {
-				return 50 * time.Millisecond
-			}
-			return 10 * time.Millisecond
-		})
-		network.SetDrop(func(from, to netip.AddrPort) bool {
-			if from == server4 && to.Addr() == hostB || from.Addr() == hostA && to == server6 {
-				return true
-			}
-			return from != server4 && to != server4 && from != server6 && to != server6
-		})
-		var arrived atomic.Bool
-		nodes := startWith(t, options{
-			serverRelays: true,
-			resolve:      func() []netip.AddrPort { return []netip.AddrPort{server4, server6} },
-			onTunnel: func(i int, _ []byte, _ node.Source) {
-				if i == 1 {
-					arrived.Store(true)
+	for _, first := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			var network simnet.Network
+			v6 := netip.MustParseAddr("2001:db8::2")
+			network.SetLatency(func(from, to netip.Addr) time.Duration {
+				if (from.Is6() || to.Is6()) == first {
+					return 50 * time.Millisecond
 				}
-			},
-		}, newDual(&network), server4, network.Host(hostA.String(), simnet.Open), dualClient{dualAt(&network, hostB, v6)})
-		time.Sleep(8 * time.Second)
-		wantPath(t, nodes[0], node.PathRelay)
-		nodes[0].SendTunnel(path(t, nodes[0], "n1").Key, [][]byte{append([]byte{4}, make([]byte, 40)...)})
-		time.Sleep(time.Second)
-		if !arrived.Load() {
-			t.Fatal("the server did not forward over the working return path")
-		}
-	})
+				return 10 * time.Millisecond
+			})
+			network.SetDrop(func(from, to netip.AddrPort) bool {
+				if from == server4 && to.Addr() == hostB || from.Addr() == hostA && to == server6 {
+					return true
+				}
+				return from != server4 && to != server4 && from != server6 && to != server6
+			})
+			var arrived atomic.Bool
+			nodes := startWith(t, options{
+				serverRelays: true,
+				resolve:      func() []netip.AddrPort { return []netip.AddrPort{server4, server6} },
+				onTunnel: func(i int, _ []byte, _ node.Source) {
+					if i == 1 {
+						arrived.Store(true)
+					}
+				},
+			}, newDual(&network), server4, network.Host(hostA.String(), simnet.Open), dualClient{dualAt(&network, hostB, v6)})
+			time.Sleep(8 * time.Second)
+			wantPath(t, nodes[0], node.PathRelay)
+			nodes[0].SendTunnel(path(t, nodes[0], "n1").Key, [][]byte{append([]byte{4}, make([]byte, 40)...)})
+			time.Sleep(time.Second)
+			if !arrived.Load() {
+				t.Errorf("IPv4 first %v: the server did not forward over the working return path", first)
+			}
+		})
+	}
 }
 
 // Two devices reach each other only through the server, one of whose addresses may not
