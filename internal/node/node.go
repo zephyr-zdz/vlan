@@ -1199,7 +1199,7 @@ func (n *Node) choose(p *peer, now time.Time) {
 		next.via = relay
 	case relayed < present/2 && present-relayed > relayGain,
 		p.active.kind() == PathRelay && relayed < max(direct*3/4, lasting), // do not flap
-		p.active.kind() == PathRelay && relayed != never && now.Sub(p.direct.since) < p.hold:
+		relayed != never && p.provingDirect(now):
 		next.via = relay
 	default:
 		next.addr = p.directAddr
@@ -1281,7 +1281,7 @@ func (n *Node) tick(now time.Time) time.Duration {
 		n.maintain(p, now)
 		n.choose(p, now)
 		p.sample(now)
-		if used := p.path(p.active); used != nil && (!used.waiting.IsZero() || p.examined(now) || p.recovering(now)) {
+		if used := p.path(p.active); used != nil && (!used.waiting.IsZero() || p.examined(now) || p.recovering(now) || p.provingDirect(now)) {
 			next = fastTick
 		}
 	}
@@ -1303,6 +1303,18 @@ func (n *Node) registerSoon(wait time.Duration) {
 func (p *peer) recovering(now time.Time) bool {
 	return p.active.kind() == PathRelay && p.direct.alive(now) && p.direct.longLoss > recoverLoss &&
 		now.Sub(p.direct.lastLost) >= max(p.recoverWait, recoverAfter)
+}
+
+// After an outage, measure the direct path before trusting it again. A burst of
+// loss can end with a single lucky reply. Allow one more interval if replies
+// are still missing, then let the ordinary costs decide.
+func (p *peer) provingDirect(now time.Time) bool {
+	if p.active.kind() != PathRelay || p.hold == 0 || !p.direct.alive(now) {
+		return false
+	}
+	age := now.Sub(p.direct.since)
+	return age < 2*p.hold && (p.direct.suspect(now) ||
+		now.Sub(p.direct.steady) < p.hold || now.Sub(p.direct.lastLost) < p.hold)
 }
 
 func (n *Node) register(now time.Time) {
@@ -1361,7 +1373,7 @@ func (n *Node) maintain(p *peer, now time.Time) {
 	// Paths in use are kept up even if the server is gone.
 	directAlive := p.direct.alive(now)
 	directWait := pingWait
-	if p.recovering(now) {
+	if p.recovering(now) || p.provingDirect(now) {
 		directWait = urgentPing
 	}
 	if directAlive && now.Sub(p.direct.lastPing) >= directWait {

@@ -626,6 +626,8 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   declared dead after 12 s.
 - After an outage the direct path has to last 5 s before it replaces a working relay.
   This time doubles, up to a minute, if it fails again within five minutes.
+  During that time the node probes it every 200 ms. If replies are still missing or
+  overdue, it takes up to one more such interval to measure loss before comparing paths again.
 - Punching is retried every minute while a peer is reachable only through a relay.
 
 **History.** A node remembers for 10 minutes when the path to each peer changed and why, with

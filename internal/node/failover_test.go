@@ -153,6 +153,29 @@ func TestIdleFailover(t *testing.T) {
 	})
 }
 
+// A burst of loss can look like a complete outage. The first reply afterwards
+// does not mean that the direct path has stopped losing packets.
+func TestLossAfterOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newTrio(t)
+		n.network.SetDrop(between)
+		time.Sleep(3500 * time.Millisecond)
+		n.want(node.PathRelay)
+
+		n.network.SetDrop(nil)
+		time.Sleep(3 * time.Second)
+		n.network.SetDrop(func(from, to netip.AddrPort) bool {
+			return from.Addr() == hostA && to.Addr() == hostB
+		})
+		time.Sleep(350 * time.Millisecond)
+		n.network.SetDrop(nil)
+		time.Sleep(3 * time.Second)
+		n.want(node.PathRelay)
+		time.Sleep(15 * time.Second)
+		n.want(node.PathDirect)
+	})
+}
+
 func TestLossIsNoticedSoon(t *testing.T) {
 	var times []time.Duration
 	for seed := range uint64(100) { // the times vary a lot
