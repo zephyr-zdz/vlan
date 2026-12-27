@@ -59,6 +59,48 @@ case "$1 $2" in
 esac
 `
 
+const fakeSudo = `case "$1" in
+-n|-l)
+	if [ "$#" = 2 ] && [ "$1 $2" = "-n -l" ]; then
+		printf '%s\n' '-n -l' >>"$TEST_LOG.policy"
+		case $TEST_SUDO in
+		policy-denied) echo "User guest is not allowed to run sudo on host." >&2; exit 1 ;;
+		silent-cancel) exit 1 ;;
+		policy-error) echo "sudo: authentication failure" >&2; exit 1 ;;
+		esac
+		: >"$TEST_LOG.listed"
+		echo "private policy listing"
+		exit 0
+	fi
+	printf '%s\n' "$1" >>"$TEST_LOG.policy"
+	first=$1
+	if [ "$1" = -n ]; then shift; fi
+	[ "$1 $2" = "-l --" ] && [ "$4 $5 $6 $7" = "service install node -config" ] &&
+		[ -x "$3" ] && [ "$8" = "${3%/*}/node.json" ] && [ "$#" = 8 ] || exit 2
+	case $TEST_SUDO in
+	silent-denial|silent-cancel|policy-denied|policy-error) exit 1 ;;
+	retry-allowed|retry-error)
+		[ -f "$TEST_LOG.listed" ] || exit 1
+		if [ "$TEST_SUDO" = retry-error ]; then echo "sudo: unable to initialize policy" >&2; exit 1; fi ;;
+	denied-first) echo "User guest is not allowed to run sudo on host." >&2; exit 1 ;;
+	interrupted) echo "User guest is not allowed to run sudo on host." >&2; exit 130 ;;
+	restricted) echo "Sorry, user guest is not allowed to execute 'vlan' as root on host." >&2; exit 1 ;;
+	password|expired|cancel|no-tty|denied|after-password)
+		if [ "$first" = -n ]; then echo "sudo: a password is required" >&2; exit 1; fi
+		case $TEST_SUDO in
+		cancel) echo "sudo: no password was provided" >&2; exit 1 ;;
+		no-tty) echo "sudo: a terminal is required" >&2; exit 1 ;;
+		denied) echo "User guest is not allowed to run sudo on host." >&2; exit 1 ;;
+		after-password) echo "guest is not in the sudoers file." >&2; exit 1 ;;
+		esac ;;
+	error) echo "sudo: unable to initialize policy" >&2; exit 1 ;;
+	esac
+	exit 0 ;;
+esac
+echo "sudo $*" >>"$TEST_LOG"
+if [ "$TEST_SUDO" = install-denied ]; then echo "permission denied" >&2; exit 1; fi
+"$@"`
+
 // machine is a fake computer. The script sees only its tools and its files.
 type machine struct {
 	t        *testing.T
@@ -91,7 +133,7 @@ func newMachine(t *testing.T, shell, system, processor string) *machine {
 			t.Fatal(err)
 		}
 	}
-	m.env = []string{"PATH=" + m.bin, "HOME=" + dir, "TMPDIR=" + m.tmp, "TEST_LOG=" + m.log}
+	m.env = []string{"PATH=" + m.bin, "HOME=" + m.root + "/home/test user", "TMPDIR=" + m.tmp, "TEST_LOG=" + m.log}
 
 	// Only harmless tools are real. In particular there is no way to the real sudo.
 	for _, tool := range []string{"awk", "cat", "chmod", "curl", "date", "mktemp", "mv", "rm", "sha256sum", "shasum", "sleep"} {
@@ -103,7 +145,7 @@ func newMachine(t *testing.T, shell, system, processor string) *machine {
 	}
 	m.tool("uname", `case $1 in -s) echo "`+system+`" ;; -m) echo "`+processor+`" ;; esac`)
 	m.tool("id", "echo 501")
-	m.tool("sudo", `echo "sudo $*" >>"$TEST_LOG"; "$@"`)
+	m.tool("sudo", fakeSudo)
 	if system == "Linux" {
 		m.tool("systemctl", "exit 1") // the script only looks for it
 		m.write("/run/systemd/system/x", "")
@@ -326,6 +368,121 @@ func TestRootNeedsNoSudo(t *testing.T) {
 	})
 }
 
+const (
+	userConfig = "/home/test user/.config/vlan/node.json"
+	userInit   = "vlan init node " + join + " -userspace (umask 0077, stdin '')"
+)
+
+func userInstall(config string) string {
+	return "vlan service install node -config " + config + " -user (umask 0077, stdin '')"
+}
+
+func TestLinuxInstallMode(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, tc := range []struct{ sudo, mode, policy string }{
+			{"missing", "user", ""}, {"denied", "user", "-n\n-l\n"},
+			{"denied-first", "user", "-n\n"},
+			{"silent-denial", "user", "-n\n-l\n-n -l\n-n\n"},
+			{"silent-cancel", "stop", "-n\n-l\n-n -l\n"},
+			{"policy-denied", "user", "-n\n-l\n-n -l\n"},
+			{"policy-error", "stop", "-n\n-l\n-n -l\n"},
+			{"retry-allowed", "system", "-n\n-l\n-n -l\n-n\n"},
+			{"retry-error", "stop", "-n\n-l\n-n -l\n-n\n"},
+			{"restricted", "user", "-n\n"}, {"after-password", "user", "-n\n-l\n"},
+			{"passwordless", "system", "-n\n"}, {"password", "system", "-n\n-l\n"},
+			{"expired", "system", "-n\n-l\n"}, {"cancel", "stop", "-n\n-l\n"},
+			{"no-tty", "stop", "-n\n-l\n"}, {"error", "stop", "-n\n-l\n"},
+			{"interrupted", "stop", "-n\n"},
+			{"install-denied", "failed", "-n\n"},
+		} {
+			t.Run(tc.sudo, func(t *testing.T) {
+				m := newMachine(t, shell, "Linux", "amd64")
+				m.env = append(m.env, "TEST_SUDO="+tc.sudo)
+				if tc.sudo == "missing" {
+					if err := os.Remove(m.bin + "/sudo"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.mode == "user" {
+					if err := os.Remove(m.bin + "/systemctl"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				out, ok := m.run(join)
+				if strings.Contains(out, "private policy listing") {
+					t.Fatal("sudo policy listing leaked")
+				}
+				policy, err := os.ReadFile(m.log + ".policy")
+				if err != nil && !os.IsNotExist(err) || string(policy) != tc.policy {
+					t.Fatalf("sudo checks %q (%v), want %q", policy, err, tc.policy)
+				}
+				if ok != (tc.mode == "user" || tc.mode == "system") {
+					t.Fatalf("unexpected result: %s", out)
+				}
+				switch tc.mode {
+				case "user":
+					m.wantCalls(out, callVersion, userInit, userInstall("TMP/node.json"))
+					if !strings.Contains(out, "vlan nc") || !strings.Contains(out, "supervisor") || !strings.HasSuffix(out, addMember+"\n") {
+						t.Error(out)
+					}
+				case "system":
+					m.wantCalls(out, append([]string{callVersion, callInit}, callInstall("node", "TMP/node.json")...)...)
+				case "stop":
+					m.wantCalls(out, callVersion)
+				case "failed":
+					m.wantCalls(out, callVersion, callInit, callInstall("node", "TMP/node.json")[0])
+				}
+			})
+		}
+	})
+}
+
+func TestLinuxUserUpdateAndRestore(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, marker := range []string{"systemd/user/vlan.service", "vlan/daemon", ""} {
+			t.Run(marker, func(t *testing.T) {
+				m := newMachine(t, shell, "Linux", "amd64")
+				m.write(userConfig, "saved user config")
+				arg := join
+				if marker == "" {
+					if out, ok := m.run(join); ok || !strings.Contains(out, "restore-node") || len(m.requests) > 0 {
+						t.Fatal(out)
+					}
+					arg = "restore-node"
+				} else {
+					m.write("/home/test user/.config/"+marker, "installed")
+				}
+				out, ok := m.run(arg)
+				if !ok {
+					t.Fatal(out)
+				}
+				m.wantCalls(out, callVersion, userInstall(userConfig))
+				if _, err := os.Stat(m.log + ".policy"); !os.IsNotExist(err) {
+					t.Error("checked sudo for a user service")
+				}
+			})
+		}
+	})
+}
+
+func TestLinuxSystemStaysSystem(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, role := range []string{"node", "server"} {
+			t.Run(role, func(t *testing.T) {
+				m := newMachine(t, shell, "Linux", "amd64")
+				m.env = append(m.env, "TEST_SUDO=install-denied")
+				cfg := "/etc/vlan/" + role + ".json"
+				m.write(cfg, "existing system configuration")
+				out, ok := m.run("restore-" + role)
+				if ok || strings.Contains(out, "userspace") {
+					t.Fatal(out)
+				}
+				m.wantCalls(out, callVersion, callInstall(role, cfg)[0])
+			})
+		}
+	})
+}
+
 // TestOneChecksumTool covers systems that have only one of the two.
 func TestOneChecksumTool(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell string) {
@@ -449,9 +606,21 @@ func TestRefusal(t *testing.T) {
 			{"no program", func(m *machine) { delete(m.files, "vlan-linux-amd64") }, "cannot download"},
 			{"other system", func(m *machine) { m.tool("uname", "echo FreeBSD") }, "FreeBSD is not supported"},
 			{"other processor", func(m *machine) { m.tool("uname", `[ $1 = -s ] && echo Linux || echo riscv64`) }, "riscv64 is not supported"},
-			{"no systemctl", func(m *machine) { os.Remove(m.bin + "/systemctl") }, "runs systemd"},
-			{"systemd not running", func(m *machine) { os.RemoveAll(m.root + "/run") }, "runs systemd"},
-			{"no sudo", func(m *machine) { os.Remove(m.bin + "/sudo") }, "run this as root"},
+			{"no systemctl", func(m *machine) { m.tool("id", "echo 0"); os.Remove(m.bin + "/systemctl") }, "runs systemd"},
+			{"systemd not running", func(m *machine) { m.tool("id", "echo 0"); os.RemoveAll(m.root + "/run") }, "runs systemd"},
+			{"no sudo for server", func(m *machine) {
+				m.write("/etc/systemd/system/vlan-server.service", "")
+				m.write("/etc/vlan/server.json", "saved")
+				os.Remove(m.bin + "/sudo")
+			}, "run this as root"},
+			{"both nodes", func(m *machine) {
+				m.write("/etc/systemd/system/vlan.service", "")
+				m.write("/home/test user/.config/vlan/daemon", "")
+				m.write(userConfig, "saved")
+			}, "both user and system"},
+			{"lost user config", func(m *machine) { m.write("/home/test user/.config/vlan/daemon", "") }, "missing"},
+			{"orphaned user key", func(m *machine) { m.write("/home/test user/.config/vlan/node.key", "fixture") }, "missing"},
+			{"orphaned system key", func(m *machine) { m.write("/etc/vlan/node.key", "fixture") }, "without a configuration"},
 			{"no curl", func(m *machine) { os.Remove(m.bin + "/curl") }, "needs curl"},
 			{"template", func(m *machine) { m.template = true }, "only the template"},
 			{"closed directory", func(m *machine) {

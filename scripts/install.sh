@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs or updates vlan on macOS and on Linux with systemd:
+# Installs or updates vlan on macOS and Linux:
 #
 #   curl -fsSL BASE-URL/install.sh | sh
 #   curl -fsSL BASE-URL/install.sh | sh -s -- SERVER-KEY@ADDRESS
@@ -30,6 +30,8 @@ main() {
 	esac
 	[ $# -le 1 ] || die "too many arguments; the only one is SERVER-KEY@ADDRESS"
 	join=${1:-$JOIN}
+	uid=$(id -u)
+	mode=system
 
 	find_platform
 	find_installed "${1:-}"
@@ -52,15 +54,29 @@ main() {
 	trap 'exit 1' HUP INT PIPE TERM
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/vlan-install.XXXXXXXXXX")
 	download
+	if [ "$mode" = check ]; then
+		say "Checking permission to install a system service. sudo may ask for your password."
+		if can_install; then
+			mode=system
+			check_systemd
+		else
+			use_home
+		fi
+	elif [ "$mode" = system ] && [ "$uid" != 0 ]; then
+		say "Installing the service needs administrator rights, so sudo may ask for your password."
+	fi
+	if [ "$mode" = user ]; then
+		say "Using a userspace node for your account. Connect with vlan nc DEVICE PORT."
+		say "Without user systemd the built-in supervisor needs /etc/machine-id. Check vlan logs if the node stops."
+	elif [ "$os" = linux ]; then
+		say "Using the system service."
+	fi
 
 	if [ -z "$installed" ]; then
 		# Its output is about the steps that this script does itself.
-		(cd "$tmp" && ./vlan init node "$join" >/dev/null) || die "cannot create the configuration; nothing was installed"
-	fi
-	if [ "$(id -u)" != 0 ]; then
-		say "Installing the service needs administrator rights, so sudo may ask for your password."
-	fi
-	if [ -z "$installed" ]; then
+		set -- "$join"
+		if [ "$mode" = user ]; then set -- "$@" -userspace; fi
+		(cd "$tmp" && ./vlan init node "$@" >/dev/null) || die "cannot create the configuration; nothing was installed"
 		say "Installing the node. A new device waits about 15 seconds for the server."
 		# This ends with the command that lets the device in on the VPS.
 		install_service node "$tmp/node.json"
@@ -104,10 +120,6 @@ find_platform() {
 		config_dir=$ROOT/etc/vlan
 		# The server comes first, because the node needs it to connect.
 		roles='server node'
-		# Without a running systemd the installation would stop halfway.
-		if ! command -v systemctl >/dev/null || [ ! -d "$ROOT/run/systemd/system" ]; then
-			die "this needs a Linux that runs systemd"
-		fi
 		;;
 	*) die "$system is not supported; this installer is for macOS and Linux" ;;
 	esac
@@ -118,6 +130,39 @@ find_platform() {
 	esac
 	program=vlan-$os-$arch
 	ui=vlan-ui-$os-$arch
+}
+
+use_home() {
+	[ "$uid" != 0 ] || die "a user node already exists; run this as its owner without sudo"
+	case ${HOME:-} in
+	/*) ;;
+	*) die "a user node needs an absolute HOME directory" ;;
+	esac
+	mode=user
+	roles=node
+	config_dir=$HOME/.config/vlan
+}
+
+# Prefer an installed service over a saved configuration. Never guess
+# which identity to use when both scopes would be updated or restored.
+find_user_node() {
+	[ -n "${HOME:-}" ] || return 0
+	user_dir=$HOME/.config/vlan
+	unit=$HOME/.config/systemd/user/vlan.service
+	if [ -e "$user_dir/daemon" ]; then unit=$user_dir/daemon; fi
+	if [ ! -e "$unit" ] && [ ! -e "$user_dir/node.json" ] && [ ! -e "$user_dir/node.key" ]; then
+		return 0
+	fi
+	if [ -e "$ROOT/etc/systemd/system/vlan.service" ] ||
+		{ [ -z "$restore" ] && [ -e "$ROOT/etc/systemd/system/vlan-server.service" ]; }; then
+		[ ! -e "$unit" ] && [ -z "$restore" ] && return 0
+		die "both user and system services found; update them separately with vlan update"
+	fi
+	if [ "$restore" = node ] && [ -e "$config_dir/node.json" ]; then
+		die "both user and system node configurations found; specify the configuration with vlan service install"
+	fi
+	[ -f "$user_dir/node.json" ] || die "missing $user_dir/node.json; keep the existing key and check the configuration"
+	use_home
 }
 
 # Uninstall leaves the configuration and key behind. Only restore them on request.
@@ -131,6 +176,9 @@ find_installed() {
 	restore-node) restore=node ;;
 	restore-server) [ "$os" = linux ] || die "only Linux supports the server"; restore=server ;;
 	esac
+	if [ "$os" = linux ] && [ "$restore" != server ]; then
+		find_user_node
+	fi
 	saved=
 	for role in $roles; do
 		case $os-$role in
@@ -138,6 +186,7 @@ find_installed() {
 		linux-node) definition=$ROOT/etc/systemd/system/vlan.service ;;
 		linux-server) definition=$ROOT/etc/systemd/system/vlan-server.service ;;
 		esac
+		if [ "$mode" = user ]; then definition=$unit; fi
 		if [ -n "$restore" ] && [ "$restore" != "$role" ]; then
 			continue
 		fi
@@ -147,6 +196,8 @@ find_installed() {
 		elif [ -e "$config_dir/$role.json" ]; then
 			saved=$role
 			say "Found a saved $role configuration. To restore it, run: curl -fsSL $BASE_URL/install.sh | sh -s -- restore-$role"
+		elif [ "$os" = linux ] && [ -e "$config_dir/$role.key" ]; then
+			die "found $config_dir/$role.key without a configuration; nothing was changed"
 		fi
 	done
 	if [ -z "$installed" ] && [ -n "$saved" ]; then
@@ -180,9 +231,52 @@ check_join() {
 check_tools() {
 	command -v curl >/dev/null || die "this needs curl"
 	command -v sha256sum >/dev/null || command -v shasum >/dev/null || die "this needs sha256sum or shasum"
-	if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null; then
+	if [ "$mode" = user ]; then return; fi
+	if [ "$os" = linux ] && [ "$uid" != 0 ] && [ -z "$installed" ]; then
+		if command -v sudo >/dev/null; then mode=check; else use_home; fi
+		return
+	fi
+	if [ "$uid" != 0 ] && ! command -v sudo >/dev/null; then
 		die "installing the service needs root rights, and there is no sudo; run this as root"
 	fi
+	if [ "$os" = linux ]; then check_systemd; fi
+}
+
+check_systemd() {
+	if ! command -v systemctl >/dev/null || [ ! -d "$ROOT/run/systemd/system" ]; then
+		die "the system service needs a Linux that runs systemd. For a fresh user node, run vlan init node SERVER-KEY@ADDRESS -userspace and vlan service install node -user without sudo."
+	fi
+}
+
+# Ask about the exact verified executable and arguments without running
+# them. A password requirement or an expired timestamp is not a denial.
+can_install() {
+	set -- -l -- "$tmp/vlan" service install node -config "$tmp/node.json"
+	for check in initial prompt policy retry; do
+		case $check in
+		initial | retry)
+			if reply=$(sudo -n "$@" 2>&1); then return 0; else status=$?; fi ;;
+		prompt)
+			if reply=$(sudo "$@" 2>&1); then return 0; else status=$?; fi ;;
+		policy)
+			# A command listing can fail silently. Confirm that policy can
+			# be listed without prompting before checking the command again.
+			if reply=$(sudo -n -l 2>&1); then continue; else status=$?; fi ;;
+		esac
+		[ "$status" = 1 ] || break
+		case $reply in
+		*"no password was provided"* | *"incorrect password"* | *"authentication failure"*) break ;;
+		*" is not in the sudoers file"* | *" is not allowed to run sudo "* | \
+		*" may not run sudo "* | *" is not allowed to execute "*) return 1 ;;
+		esac
+		case $check in
+		initial) continue ;;
+		prompt) [ -z "$reply" ] || break ;;
+		policy) break ;;
+		retry) [ -n "$reply" ] || return 1 ;;
+		esac
+	done
+	die "could not confirm sudo permission; check with sudo -v or install a user node explicitly. Nothing was installed."
 }
 
 # download gets the program and runs it only after its checksum is right. The graphical
@@ -251,6 +345,11 @@ sha256() {
 }
 
 install_service() {
+	if [ "$mode" = user ]; then
+		"$tmp/vlan" service install node -config "$2" -user ||
+			die "installing the user node failed; check user systemd or /etc/machine-id and the message above"
+		return
+	fi
 	as_root "$tmp/vlan" service install "$1" -config "$2" ||
 		die "installing the $1 failed; the message above says why"
 }
