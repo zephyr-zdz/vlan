@@ -35,12 +35,14 @@ const (
 // Change is the moment from which packets took a certain path. The quality is that of the
 // path before, as far as it was known.
 type Change struct {
-	Time   time.Time     `json:"time"`
-	Path   PathKind      `json:"path"`
-	Via    string        `json:"via,omitempty"` // relay name, only for PathRelay
-	Reason Reason        `json:"reason"`
-	RTT    time.Duration `json:"rtt_before_ns"`
-	Loss   float64       `json:"loss_before"`
+	Time time.Time `json:"time"`
+	Path PathKind  `json:"path"`
+	Via  string    `json:"via,omitempty"` // relay name, only for PathRelay
+	// RelayKind distinguishes the coordinator from a peer named server.
+	RelayKind string        `json:"relay_kind,omitempty"` // "server" or "peer", only for PathRelay
+	Reason    Reason        `json:"reason"`
+	RTT       time.Duration `json:"rtt_before_ns"`
+	Loss      float64       `json:"loss_before"`
 }
 
 // Sample is the quality of the path in use at some time.
@@ -67,7 +69,7 @@ type History struct {
 
 // Redacted returns a copy without the names of the devices, to show to others.
 func (h History) Redacted() History {
-	names := map[string]string{"server": "server"}
+	names := map[string]string{}
 	for i, p := range h.Peers {
 		names[p.Name] = fmt.Sprint("device-", i+1)
 	}
@@ -76,7 +78,7 @@ func (h History) Redacted() History {
 			return ""
 		}
 		if names[name] == "" { // a relay that has left the network
-			names[name] = fmt.Sprint("device-", len(names))
+			names[name] = fmt.Sprint("device-", len(names)+1)
 		}
 		return names[name]
 	}
@@ -85,7 +87,12 @@ func (h History) Redacted() History {
 		p.Name = hide(p.Name)
 		p.Changes = slices.Clone(p.Changes)
 		for j := range p.Changes {
-			p.Changes[j].Via = hide(p.Changes[j].Via)
+			c := &p.Changes[j]
+			// Older nodes supplied only the name.
+			if c.RelayKind == "server" || (c.RelayKind == "" && c.Via == "server") {
+				continue
+			}
+			c.Via = hide(c.Via)
 		}
 		h.Peers[i] = p
 	}

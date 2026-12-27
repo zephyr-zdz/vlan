@@ -221,6 +221,9 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		switch p.Path {
 		case node.PathRelay:
 			connection = cell{"via " + p.Via, yellow}
+			if p.RelayKind == "peer" && p.Via == "server" {
+				connection = cell{"via peer server", yellow}
+			}
 		case node.PathNone:
 			connection, latency, loss = cell{"unreachable", red}, cell{"-", ""}, cell{"-", ""}
 		}

@@ -212,13 +212,15 @@ type PeerStatus struct {
 	Endpoint netip.AddrPort `json:"endpoint"` // valid only for PathDirect
 	Local    bool           `json:"local"`    // the endpoint is in the same local network
 	Via      string         `json:"via"`      // relay name, only for PathRelay
-	RTT      time.Duration  `json:"rtt_ns"`
-	Loss     float64        `json:"loss"`               // 0 to 1, measured over the round trip
-	Services []uint16       `json:"services,omitempty"` // ports, as told by the peer
-	Offers   []wire.Offer   `json:"offers,omitempty"`   // as told by a peer that is reachable
-	OS       string         `json:"os,omitempty"`       // as told by a peer with services
-	Public   []netip.Addr   `json:"public,omitempty"`   // its addresses on the internet
-	Country  string         `json:"country,omitempty"`  // two letters, as told by the peer
+	// RelayKind distinguishes the coordinator from a peer named server.
+	RelayKind string        `json:"relay_kind,omitempty"` // "server" or "peer", only for PathRelay
+	RTT       time.Duration `json:"rtt_ns"`
+	Loss      float64       `json:"loss"`               // 0 to 1, measured over the round trip
+	Services  []uint16      `json:"services,omitempty"` // ports, as told by the peer
+	Offers    []wire.Offer  `json:"offers,omitempty"`   // as told by a peer that is reachable
+	OS        string        `json:"os,omitempty"`       // as told by a peer with services
+	Public    []netip.Addr  `json:"public,omitempty"`   // its addresses on the internet
+	Country   string        `json:"country,omitempty"`  // two letters, as told by the peer
 	// Version is as told by the peer. Those before v0.7.0 do not tell it.
 	Version string `json:"version,omitempty"`
 	// NameProblem says why the name does not lead to the peer, as in package hosts. The
@@ -677,7 +679,10 @@ func (n *Node) peerStatus(p *peer) PeerStatus {
 	case PathRelay:
 		r := p.relays[p.active.via]
 		s.RTT, s.Loss = r.rtt, r.loss
-		if s.Via = "server"; p.active.via != n.cfg.ServerKey {
+		if p.active.via == n.cfg.ServerKey {
+			s.RelayKind, s.Via = "server", "server"
+		} else {
+			s.RelayKind = "peer"
 			s.Via = n.peers[p.active.via].info.Name
 		}
 	}
@@ -1223,7 +1228,7 @@ func (n *Node) choose(p *peer, now time.Time) {
 	p.active = next
 	s := n.peerStatus(p)
 	if !moved {
-		before.Path, before.Via = s.Path, s.Via
+		before.Path, before.Via, before.RelayKind = s.Path, s.Via, s.RelayKind
 		p.changes = append(p.changes, before)
 		p.forget(now)
 	}
@@ -1235,7 +1240,7 @@ func (n *Node) choose(p *peer, now time.Time) {
 		attrs = append(attrs, slog.Any("endpoint", s.Endpoint))
 	case PathRelay:
 		message = "peer connected through a relay"
-		attrs = append(attrs, slog.String("via", s.Via))
+		attrs = append(attrs, slog.String("via", s.Via), slog.String("relay_kind", s.RelayKind))
 	}
 	if s.Path != PathNone {
 		attrs = append(attrs, slog.Duration("rtt", s.RTT.Round(100*time.Microsecond)))
