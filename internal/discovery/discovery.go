@@ -9,6 +9,8 @@ package discovery
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -102,7 +104,14 @@ type record struct {
 func (r record) host() string {
 	const suffix = "-vlan"
 	name := strings.ToLower(r.name)
-	return name[:min(len(name), 63-len(suffix))] + suffix + ".local"
+	if len(name)+len(suffix) > 63 {
+		// Include the full name in the digest. End shortened labels with the
+		// digest so they cannot collide with ordinary names ending in -vlan.
+		sum := sha256.Sum256([]byte(name))
+		tail := suffix + "-" + hex.EncodeToString(sum[:6])
+		return name[:63-len(tail)] + tail + ".local"
+	}
+	return name + suffix + ".local"
 }
 
 // wanted returns what should be registered. The names come from the server and the

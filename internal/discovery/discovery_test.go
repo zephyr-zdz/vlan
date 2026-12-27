@@ -220,3 +220,19 @@ func TestHost(t *testing.T) {
 		t.Errorf("%s has %d characters", got, len(got))
 	}
 }
+
+func TestLongHosts(t *testing.T) {
+	prefix := strings.Repeat("a", 58)
+	a := record{name: prefix + "1", Service: Services[0]}
+	b := record{name: prefix + "2", Service: Services[0]}
+	if a.host() == b.host() {
+		t.Fatalf("shared target %s", a.host())
+	}
+	other := record{name: strings.ToUpper(a.name), Service: Services[1]}
+	if a.host() != other.host() {
+		t.Errorf("same device has targets %s and %s", a.host(), other.host())
+	}
+	if got := (record{name: prefix}).host(); got != prefix+"-vlan.local" {
+		t.Errorf("changed an unshortened name: %s", got)
+	}
+}
