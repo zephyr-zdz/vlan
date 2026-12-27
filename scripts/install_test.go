@@ -61,20 +61,36 @@ esac
 
 const fakeSudo = `case "$1" in
 -n|-l)
-	echo "$1" >>"$TEST_LOG.policy"
+	if [ "$#" = 2 ] && [ "$1 $2" = "-n -l" ]; then
+		printf '%s\n' '-n -l' >>"$TEST_LOG.policy"
+		case $TEST_SUDO in
+		policy-denied) echo "User guest is not allowed to run sudo on host." >&2; exit 1 ;;
+		silent-cancel) exit 1 ;;
+		policy-error) echo "sudo: authentication failure" >&2; exit 1 ;;
+		esac
+		: >"$TEST_LOG.listed"
+		echo "private policy listing"
+		exit 0
+	fi
+	printf '%s\n' "$1" >>"$TEST_LOG.policy"
 	first=$1
 	if [ "$1" = -n ]; then shift; fi
 	[ "$1 $2" = "-l --" ] && [ "$4 $5 $6 $7" = "service install node -config" ] &&
 		[ -x "$3" ] && [ "$8" = "${3%/*}/node.json" ] && [ "$#" = 8 ] || exit 2
 	case $TEST_SUDO in
-	denied) echo "User guest is not allowed to run sudo on host." >&2; exit 1 ;;
+	silent-denial|silent-cancel|policy-denied|policy-error) exit 1 ;;
+	retry-allowed|retry-error)
+		[ -f "$TEST_LOG.listed" ] || exit 1
+		if [ "$TEST_SUDO" = retry-error ]; then echo "sudo: unable to initialize policy" >&2; exit 1; fi ;;
+	denied-first) echo "User guest is not allowed to run sudo on host." >&2; exit 1 ;;
 	interrupted) echo "User guest is not allowed to run sudo on host." >&2; exit 130 ;;
 	restricted) echo "Sorry, user guest is not allowed to execute 'vlan' as root on host." >&2; exit 1 ;;
-	password|expired|cancel|no-tty|after-password)
+	password|expired|cancel|no-tty|denied|after-password)
 		if [ "$first" = -n ]; then echo "sudo: a password is required" >&2; exit 1; fi
 		case $TEST_SUDO in
 		cancel) echo "sudo: no password was provided" >&2; exit 1 ;;
 		no-tty) echo "sudo: a terminal is required" >&2; exit 1 ;;
+		denied) echo "User guest is not allowed to run sudo on host." >&2; exit 1 ;;
 		after-password) echo "guest is not in the sudoers file." >&2; exit 1 ;;
 		esac ;;
 	error) echo "sudo: unable to initialize policy" >&2; exit 1 ;;
@@ -364,7 +380,14 @@ func userInstall(config string) string {
 func TestLinuxInstallMode(t *testing.T) {
 	eachShell(t, func(t *testing.T, shell string) {
 		for _, tc := range []struct{ sudo, mode, policy string }{
-			{"missing", "user", ""}, {"denied", "user", "-n\n"},
+			{"missing", "user", ""}, {"denied", "user", "-n\n-l\n"},
+			{"denied-first", "user", "-n\n"},
+			{"silent-denial", "user", "-n\n-l\n-n -l\n-n\n"},
+			{"silent-cancel", "stop", "-n\n-l\n-n -l\n"},
+			{"policy-denied", "user", "-n\n-l\n-n -l\n"},
+			{"policy-error", "stop", "-n\n-l\n-n -l\n"},
+			{"retry-allowed", "system", "-n\n-l\n-n -l\n-n\n"},
+			{"retry-error", "stop", "-n\n-l\n-n -l\n-n\n"},
 			{"restricted", "user", "-n\n"}, {"after-password", "user", "-n\n-l\n"},
 			{"passwordless", "system", "-n\n"}, {"password", "system", "-n\n-l\n"},
 			{"expired", "system", "-n\n-l\n"}, {"cancel", "stop", "-n\n-l\n"},
@@ -386,6 +409,9 @@ func TestLinuxInstallMode(t *testing.T) {
 					}
 				}
 				out, ok := m.run(join)
+				if strings.Contains(out, "private policy listing") {
+					t.Fatal("sudo policy listing leaked")
+				}
 				policy, err := os.ReadFile(m.log + ".policy")
 				if err != nil && !os.IsNotExist(err) || string(policy) != tc.policy {
 					t.Fatalf("sudo checks %q (%v), want %q", policy, err, tc.policy)

@@ -189,11 +189,14 @@ curl -fsSL https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/
 On a fresh Linux node, root and users with permission to run the installer
 through `sudo` get a system service. The installer checks permission for
 the downloaded command and may ask for a password. If `sudo` is missing
-or explicitly denies permission, the same command installs a
+or denies permission, the same command installs a
 [userspace node](#on-linux-without-root-rights) under your account.
 Use `vlan nc DEVICE PORT` to connect. Without user systemd, the built-in
 supervisor needs `/etc/machine-id` and logout policies may stop the node.
 
+If the command check fails silently, the installer checks the sudo policy
+without another prompt. If listing the policy succeeds, it checks the
+command again. A second silent refusal selects the userspace node.
 A canceled password prompt, an inconclusive permission check or a failed
 install stops the script. It keeps existing services in their original
 scope. If both user and system services exist, use `vlan update` and

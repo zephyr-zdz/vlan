@@ -252,17 +252,28 @@ check_systemd() {
 # them. A password requirement or an expired timestamp is not a denial.
 can_install() {
 	set -- -l -- "$tmp/vlan" service install node -config "$tmp/node.json"
-	for prompt in no yes; do
-		if [ "$prompt" = no ]; then
-			if reply=$(sudo -n "$@" 2>&1); then return 0; else status=$?; fi
-		else
-			if reply=$(sudo "$@" 2>&1); then return 0; else status=$?; fi
-		fi
+	for check in initial prompt policy retry; do
+		case $check in
+		initial | retry)
+			if reply=$(sudo -n "$@" 2>&1); then return 0; else status=$?; fi ;;
+		prompt)
+			if reply=$(sudo "$@" 2>&1); then return 0; else status=$?; fi ;;
+		policy)
+			# A command listing can fail silently. Confirm that policy can
+			# be listed without prompting before checking the command again.
+			if reply=$(sudo -n -l 2>&1); then continue; else status=$?; fi ;;
+		esac
 		[ "$status" = 1 ] || break
 		case $reply in
 		*"no password was provided"* | *"incorrect password"* | *"authentication failure"*) break ;;
 		*" is not in the sudoers file"* | *" is not allowed to run sudo "* | \
 		*" may not run sudo "* | *" is not allowed to execute "*) return 1 ;;
+		esac
+		case $check in
+		initial) continue ;;
+		prompt) [ -z "$reply" ] || break ;;
+		policy) break ;;
+		retry) [ -n "$reply" ] || return 1 ;;
 		esac
 	done
 	die "could not confirm sudo permission; check with sudo -v or install a user node explicitly. Nothing was installed."
