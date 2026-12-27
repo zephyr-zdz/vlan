@@ -22,12 +22,17 @@ import (
 
 const startTimeout = 15 * time.Second
 
-func installService(ctx context.Context, role service.Role, config string, out io.Writer) error {
+func installService(ctx context.Context, role service.Role, config string, byUser bool, out io.Writer) error {
 	if err := checkConfig(role, config); err != nil {
 		return err
 	}
-	if role == service.Node && !service.Installed(role) {
-		socket, err := control.SystemSocket()
+	if byUser && role == service.Node {
+		if err := checkRights(config); err != nil {
+			return err
+		}
+	}
+	if role == service.Node && (!service.Installed(role) || byUser && !service.ByUser()) {
+		socket, err := serviceSocket(byUser)
 		if err != nil {
 			return err
 		}
@@ -35,15 +40,55 @@ func installService(ctx context.Context, role service.Role, config string, out i
 			return errors.New("a node is running already, probably in a terminal; stop it there with Ctrl-C first")
 		}
 	}
-	err := service.Install(service.Options{Role: role, Config: config, User: statusUser()})
+	err := service.Install(service.Options{Role: role, Config: config, User: statusUser(), ByUser: byUser})
 	if err != nil && !errors.Is(err, service.ErrNotReady) {
 		return err
 	}
-	fmt.Fprintf(out, "Installed the %s service. It starts with the machine.\nIts configuration is now %s\n", role, service.ConfigFile(role))
+	starts := "It starts with the machine."
+	if byUser {
+		starts = "It starts with the machine, without a login."
+		if lingerErr := service.Linger(); lingerErr != nil {
+			starts = "It runs only while you are logged in, because this machine does not let you change that:\n" +
+				lingerErr.Error() + "\nAn administrator can, with: sudo loginctl enable-linger " + userName()
+		}
+	}
+	fmt.Fprintf(out, "Installed the %s service. %s\nIts configuration is now %s\n", role, starts, service.ConfigFile(role))
+	if byUser {
+		if _, lookErr := exec.LookPath("vlan"); lookErr != nil {
+			fmt.Fprintf(out, "The program is %s. Add its directory to PATH to run it as vlan.\n", service.Program())
+		}
+	}
 	if err != nil {
 		return explainNotReady(err)
 	}
 	return waitForService(ctx, role, out)
+}
+
+// checkRights makes sure that a node can work without root rights.
+func checkRights(path string) error {
+	var config nodeConfig
+	if err := loadConfig(path, &config); err != nil {
+		return err
+	}
+	if !config.Userspace && !config.NoInterface {
+		return fmt.Errorf("%s: a network interface needs root rights. Add \"userspace\": true to do without one", path)
+	}
+	return nil
+}
+
+// serviceSocket returns the socket of the node that runs as a service.
+func serviceSocket(byUser bool) (string, error) {
+	if byUser {
+		return control.ListenSocket()
+	}
+	return control.SystemSocket()
+}
+
+func userName() string {
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return "USER"
 }
 
 func restartService(ctx context.Context, role service.Role, out io.Writer) error {
@@ -176,7 +221,7 @@ func checkConfig(role service.Role, path string) error {
 		if _, err := listenAddress(config.Listen); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		if err := config.checkServices(); err != nil {
+		if err := config.check(); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		if config.Server.Address == "" || config.Server.PublicKey == (wire.Key{}) {
@@ -216,7 +261,7 @@ func waitForService(ctx context.Context, role service.Role, out io.Writer) error
 		fmt.Fprintln(out, "It is running.") // or there would have been an error
 		return nil
 	}
-	socket, err := control.SystemSocket()
+	socket, err := serviceSocket(service.ByUser())
 	if err != nil {
 		return err
 	}

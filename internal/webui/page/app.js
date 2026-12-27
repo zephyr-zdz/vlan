@@ -12,7 +12,7 @@ const text = navigator.language.startsWith("zh") ? {
   join: "这台设备还没有加入虚拟局域网。如果是新设备，请在 VPS 上运行（名字可以改）：",
   joinElse: "如果早就加入了，说明服务器没有运行，或者它的 UDP 端口被挡住了。",
   empty: "本机启动后还没有其他设备上线。",
-  network: "虚拟网段", interface: "虚拟网卡", noInterface: "无（只转发）", observed: "公网地址", key: "本机公钥",
+  network: "虚拟网段", interface: "虚拟网卡", noInterface: "无（只转发）", userspace: "无（用 vlan nc 连接）", observed: "公网地址", key: "本机公钥",
   copy: "复制", copied: "已复制", copyFailed: "复制失败", copyTitle: (value) => `点击复制 ${value}`,
   problems: {
     "no-access": "正在运行的节点属于另一个用户。请用安装它的用户打开这个界面。",
@@ -47,7 +47,7 @@ const text = navigator.language.startsWith("zh") ? {
   join: "This device has not been let into the virtual LAN yet. If it is new, run this on the VPS. You can choose another name:",
   joinElse: "Otherwise the server is down or its UDP port is blocked.",
   empty: "No other device has been online since this one started.",
-  network: "Virtual network", interface: "Virtual interface", noInterface: "none (relay only)", observed: "Public address", key: "Public key",
+  network: "Virtual network", interface: "Virtual interface", noInterface: "none (relay only)", userspace: "none (connect with vlan nc)", observed: "Public address", key: "Public key",
   copy: "Copy", copied: "Copied", copyFailed: "Not copied", copyTitle: (value) => `Click to copy ${value}`,
   problems: {
     "no-access": "The running node belongs to another user. Open this front end as the user who installed it.",
@@ -363,7 +363,7 @@ function show(status) {
   if (member) showOffers(status); else $("services").hidden = $("history").hidden = true;
   update($("details"), [
     [text.network, status.network],
-    [text.interface, status.interface || text.noInterface],
+    [text.interface, status.interface || (status.userspace ? text.userspace : text.noInterface)],
     [text.observed, status.observed.map((a) => (a.startsWith("[") || !status.behind_nat ? a : `${a} (${text.nat})`)).join(", ")],
     ...(status.mapped ? [["UPnP", text.opened(status.mapped.split(":").pop())]] : []),
     ...(regionName(status.country) ? [[text.region, regionName(status.country)]] : []),
@@ -389,7 +389,8 @@ async function refresh() {
       show(status);
     } else {
       const message = text.problems[status.problem];
-      const commands = problemCommands[status.problem];
+      let commands = problemCommands[status.problem];
+      if (status.by_user && status.problem === "stopped") commands = commands.map((c) => c.replace(/^sudo /, ""));
       // The node may well be running if it only cannot be read.
       if (status.problem === "unknown") showProblem(`${message}\n${status.error}`, commands, text.unreadable, "warn");
       else if (status.problem === "no-access") showProblem(message, commands, text.unreadable, "warn");

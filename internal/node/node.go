@@ -184,9 +184,10 @@ type Status struct {
 	Key       wire.Key         `json:"key"`
 	IP        netip.Addr       `json:"ip"`
 	Network   netip.Prefix     `json:"network"`
-	Interface string           `json:"interface"`        // empty if there is none
-	Offers    []wire.Offer     `json:"offers,omitempty"` // of this node
-	Observed  []netip.AddrPort `json:"observed"`         // as seen by the server
+	Interface string           `json:"interface"`           // empty if there is none
+	Userspace bool             `json:"userspace,omitempty"` // connections go through the control socket instead
+	Offers    []wire.Offer     `json:"offers,omitempty"`    // of this node
+	Observed  []netip.AddrPort `json:"observed"`            // as seen by the server
 	Connected bool             `json:"connected"`
 	BehindNAT bool             `json:"behind_nat"`        // for IPv4
 	Mapped    netip.AddrPort   `json:"mapped,omitzero"`   // the port that the router opened

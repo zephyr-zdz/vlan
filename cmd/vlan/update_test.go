@@ -32,6 +32,21 @@ func signer(t *testing.T) (release.Keys, func(list string) string) {
 	}
 }
 
+func TestRecoveryByUser(t *testing.T) {
+	previous := filepath.Join(t.TempDir(), "vlan-previous")
+	if err := os.WriteFile(previous, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	u := updater{platform: "linux-amd64", previous: previous, byUser: true}
+	if text := u.recovery(service.Node); strings.Contains(text, "sudo") || !strings.Contains(text, " -user\n") {
+		t.Errorf("without root rights: %s", text)
+	}
+	u.byUser = false
+	if text := u.recovery(service.Node); !strings.Contains(text, "sudo vlan update") || strings.Contains(text, "-user") {
+		t.Errorf("with root rights: %s", text)
+	}
+}
+
 func TestUpdate(t *testing.T) {
 	keys, sign := signer(t)
 	_, signOther := signer(t)

@@ -60,13 +60,14 @@ Next:
 	}
 }
 
-func initNodeCommand(*flag.FlagSet) runner {
+func initNodeCommand(flags *flag.FlagSet) runner {
+	userspace := flags.Bool("userspace", false, "do without a network interface and root rights; see: vlan help nc")
 	return func(_ context.Context, args []string, out io.Writer) error {
 		if len(args) == 0 {
 			return errors.New("add the key and address of the server: vlan init node SERVER-KEY@ADDRESS\n" +
 				"\"vlan init server\" prints the key on the VPS")
 		}
-		config := nodeConfig{Listen: ":0", PrivateKeyFile: "node.key"}
+		config := nodeConfig{Listen: ":0", PrivateKeyFile: "node.key", Userspace: *userspace}
 		var err error
 		if config.Server.PublicKey, config.Server.Address, err = parseServer(args[0]); err != nil {
 			return err
@@ -78,6 +79,10 @@ func initNodeCommand(*flag.FlagSet) runner {
 		install := "sudo vlan service install node"
 		if runtime.GOOS == "windows" {
 			install = "vlan service install node     (in a terminal that runs as administrator)"
+		} else if *userspace && runtime.GOOS == "linux" {
+			install = "vlan service install node -user"
+		} else if *userspace {
+			install = "vlan node     (until Ctrl-C)"
 		}
 		fmt.Fprintf(out, `Created node.json and node.key.
 

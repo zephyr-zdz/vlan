@@ -29,7 +29,7 @@ func Create(mtu int) (tun.Device, error) {
 	device, err := tun.CreateTUN(name, mtu)
 	if err != nil {
 		return nil, fmt.Errorf("create the virtual interface: %w (this needs root or administrator rights; "+
-			"set no_interface to run without one)", err)
+			"set userspace or no_interface to run without one)", err)
 	}
 	return device, nil
 }

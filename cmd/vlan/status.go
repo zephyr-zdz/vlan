@@ -100,11 +100,19 @@ func explain(err error, socket string) error {
 		return fmt.Errorf("no node answers at %s", socket)
 	case problem == service.Stopped:
 		return errors.New("the node is installed but does not run\n" +
-			"See why with:   vlan logs\nStart it with:  sudo vlan service restart node")
+			"See why with:   vlan logs\nStart it with:  " + nodeCommand("service restart node"))
 	case problem == service.ServerOnly:
 		return errors.New("this machine runs the server and no node; see its log with: vlan logs")
 	}
 	return errors.New("no node runs on this machine\nTo set one up, see: vlan help init")
+}
+
+// nodeCommand returns the command line for managing the service of the node.
+func nodeCommand(command string) string {
+	if service.ByUser() || runtime.GOOS == "windows" {
+		return "vlan " + command
+	}
+	return "sudo vlan " + command
 }
 
 type statusStyle struct {
@@ -158,7 +166,9 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 			fmt.Fprintf(out, "            Names and addresses are from %s.\n", s.Remembered.Local().Format("2006-01-02 15:04"))
 		}
 	}
-	if s.Interface == "" {
+	if s.Userspace {
+		fmt.Fprintf(out, "Interface:  none, network %s; connect with: vlan nc DEVICE PORT\n", s.Network)
+	} else if s.Interface == "" {
 		fmt.Fprint(out, "Interface:  none, this device only relays for others\n")
 	} else {
 		fmt.Fprintf(out, "Interface:  %s, network %s\n", s.Interface, s.Network)

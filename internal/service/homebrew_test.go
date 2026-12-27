@@ -15,13 +15,19 @@ func TestHomebrew(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", program, got, want)
 		}
 	}
-	for _, test := range []struct{ goos, homebrew, want string }{
-		{"darwin", "/opt/homebrew", "brew upgrade vlan && sudo vlan update"},
-		{"linux", "/home/linuxbrew/.linuxbrew", "brew upgrade vlan && sudo /home/linuxbrew/.linuxbrew/bin/vlan update"},
-		{"darwin", "", "sudo vlan update"},
-		{"windows", "", "vlan update"},
+	for _, test := range []struct {
+		goos, homebrew string
+		byUser         bool
+		want           string
+	}{
+		{"darwin", "/opt/homebrew", false, "brew upgrade vlan && sudo vlan update"},
+		{"linux", "/home/linuxbrew/.linuxbrew", false, "brew upgrade vlan && sudo /home/linuxbrew/.linuxbrew/bin/vlan update"},
+		{"darwin", "", false, "sudo vlan update"},
+		{"windows", "", false, "vlan update"},
+		{"linux", "", true, "vlan update"},
+		{"linux", "/home/u/.linuxbrew", true, "brew upgrade vlan && /home/u/.linuxbrew/bin/vlan update"},
 	} {
-		if got := updateCommand(test.goos, test.homebrew); got != test.want {
+		if got := updateCommand(test.goos, test.homebrew, test.byUser); got != test.want {
 			t.Errorf("%+v: got %q", test, got)
 		}
 	}

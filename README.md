@@ -100,6 +100,57 @@ Each command prints the next steps, with the keys already filled in.
 To try a node without installing it, run `sudo vlan node` in the directory of
 `node.json`. It ends with the terminal or the SSH session.
 
+### On Linux without root rights
+
+With an account but no `sudo`, for example on a shared server, a node can do without a network
+interface. This needs a version after v0.10.0. So far it was only tested automatically, with
+both nodes on one machine. If the machine belongs to someone else, check first that you may do
+this: it makes the machine reachable from your other devices.
+
+Get the program, here for a PC, and create the configuration. Let the device in on the
+VPS as usual:
+
+```bash
+curl -fLo vlan https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/vlan-linux-amd64 && chmod +x vlan
+```
+
+```bash
+./vlan init node SERVER-KEY@vps.example.com -userspace
+```
+
+```bash
+./vlan service install node -user
+```
+
+This puts the program in `~/.local/bin` and the rest in `~/.config/vlan`. The node also runs
+while you are not logged in, if the machine lets you turn that on; the command says so if not.
+All other commands work as described below, but without `sudo`, `vlan update` included.
+
+**To other devices**, connections go through `vlan nc DEVICE PORT`. For SSH, add this to
+`~/.ssh/config`, and then use names such as `lab-pc.vlan`:
+
+```text
+Host *.vlan
+    ProxyCommand vlan nc %h %p
+```
+
+**From other devices**, only the ports in [`services`](#list-your-own-services) can be reached,
+over TCP. To allow SSH, add this to `~/.config/vlan/node.json` and run
+`vlan service restart node`:
+
+```json
+"services": [{"name": "SSH", "port": 22, "protocol": "tcp"}],
+```
+
+- Every member of the virtual LAN can then connect to these ports. The firewall of the machine
+  does not see where such connections come from.
+- To the service they seem to come from 127.0.0.1. Do not list one that trusts this machine
+  without a password. `vlan logs` shows which device connected.
+- If the service does not run, another user of the machine could take its port. SSH warns
+  about that, plain HTTP does not.
+- UDP, broadcasts, most games, `ping` to other devices and names in other programs do not
+  work.
+
 ## Install with one command
 
 On macOS and Linux, as an alternative to building it. This updates `vlan` on a device
@@ -225,6 +276,7 @@ go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
 | `vlan status` | Show the connections, the public addresses and the versions of all devices. `-w` keeps updating, `-v` adds systems, regions, addresses, services and keys, `-json` is for scripts. |
 | `vlan doctor DEVICE` | Find out why a device cannot be reached, and what to do next. `-tcp PORT` also tries one of its services, `-json` is for scripts. |
 | `vlan netcheck` | Show how this device is connected to the internet: public addresses, kind of NAT, UPnP and country. It asks servers of Cloudflare. |
+| `vlan nc DEVICE PORT` | Connect to a TCP port of a device, for programs such as SSH on a node [without root rights](#on-linux-without-root-rights). |
 | `vlan logs` | Show the log of the service. `-f` keeps following it. |
 | `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within seconds. |
 | `sudo vlan update` | Install the version that was published last. `-check` only looks for one. With [Homebrew](#with-homebrew), it installs the version from there instead. Not for programs that you have built yourself. |
@@ -281,6 +333,7 @@ installed configuration with the given one and keeps the old one as `.bak`.
 | | Configuration and key | Log |
 | --- | --- | --- |
 | Linux | `/etc/vlan` | systemd journal |
+| Linux, with `-user` | `~/.config/vlan` | systemd journal |
 | macOS | `/Library/Application Support/vlan` | `/Library/Logs/vlan/vlan.log` |
 | Windows | `C:\Program Files\vlan\config` | `C:\Program Files\vlan\logs\vlan.log` |
 
@@ -296,12 +349,13 @@ Uninstalling has not been tested on Windows yet.
 | `server.json` | `mailbox` | URL of a mailbox that the devices use while the VPS is down; see [below](#if-the-vps-is-down). Default: none. |
 | `node.json` | `no_relay` | Do not relay for other machines. Default `false`. |
 | `node.json` | `no_interface` | Create no network interface and only relay for others. Needs no root rights. Default `false`. |
+| `node.json` | `userspace` | Do without a network interface and root rights; see [above](#on-linux-without-root-rights). `services` then decides what others can reach. Default `false`. |
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
 | `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
 | `node.json` | `no_discovery` | Do not tell the other devices which services run on this one, and do not show theirs. Default `false`. |
 | `node.json` | `services` | Services that the other devices list; see [below](#list-your-own-services). Default: none. |
 | `node.json` | `no_upnp` | Do not ask the router to open a port. Default `false`. |
-| `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else in the user's configuration directory. |
+| `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else `vlan/control.sock` in `$XDG_RUNTIME_DIR` on Linux or in the user's configuration directory. |
 
 A node asks the router of the local network, with UPnP, to open one UDP port that leads to
 it. That helps devices whose NAT is hard to get through. The port only leads to the node,
@@ -382,7 +436,8 @@ game server. Add them to `node.json` on that device, and restart the node with
 `vlan-ui` lists them with their addresses, with a link for `http` and `https`, and so does
 `vlan status -v`. The protocol can also be `udp`. A device can have 8 of them, and a name can
 have 40 bytes. Every member sees the list, but the server does not. It is only
-what you wrote down: nobody checks whether a service runs, and it opens no firewall. The
+what you wrote down: nobody checks whether a service runs, and it opens no firewall. Only with
+`userspace` it also decides which ports the others can reach. The
 services of a device disappear while it cannot be reached.
 
 This needs a version after 0.7.1 on both devices. Versions up to 0.7.1 do not start with
@@ -464,6 +519,7 @@ Start with `vlan doctor DEVICE`, and add `-tcp PORT` if only one service is miss
   example another program at the same port.
 - **`ping` works but programs cannot connect**: the service does not run, listens only on
   127.0.0.1, or the firewall of the other machine blocks it; see [Firewalls](#firewalls).
+  If that machine uses `userspace`, the port has to be in its `services`.
 - **The connection was bad a moment ago**: `vlan-ui` shows when the path to each device changed
   in the last 10 minutes and why. "Export without names" saves this as a file without names,
   addresses and keys, to show to others.

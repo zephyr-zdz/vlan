@@ -25,6 +25,7 @@ type answer struct {
 	FrontEnd      string          `json:"front_end,omitempty"` // its version, if the service is older
 	Update        string          `json:"update,omitempty"`    // the command for that case
 	Problem       service.Problem `json:"problem,omitempty"`
+	ByUser        bool            `json:"by_user,omitempty"` // the service needs no root rights
 	Error         string          `json:"error,omitempty"`
 }
 
@@ -75,7 +76,7 @@ func Handler(name, version string, from Source) http.Handler {
 		a := answer{Status: s, SuggestedName: name}
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
-			a.Problem, a.Error = service.Diagnose(err), err.Error()
+			a.Problem, a.Error, a.ByUser = service.Diagnose(err), err.Error(), service.ByUser()
 			w.WriteHeader(http.StatusBadGateway)
 		} else if older(s.Version, version) {
 			a.FrontEnd, a.Update = version, service.UpdateCommand()

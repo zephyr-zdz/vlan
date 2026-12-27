@@ -3,12 +3,18 @@ package control
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/pipe"
 )
 
 // tempSocket avoids t.TempDir, whose paths can exceed the socket path limit.
@@ -74,5 +80,129 @@ func TestListenKeepsRegularFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != "data" {
 		t.Fatal("the regular file was modified")
+	}
+}
+
+// TestConnect passes data in both directions, one of which ends first.
+func TestConnect(t *testing.T) {
+	socket := tempSocket(t)
+	listener, err := Listen(socket, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	go func() {
+		for {
+			conn, err := service.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(conn, "hello ") // at once, so together with the answer of the node
+			_, _ = io.Copy(conn, conn)
+			conn.Close()
+		}
+	}()
+	problems := map[uint16]error{1: syscall.ECONNREFUSED, 2: context.DeadlineExceeded, 3: errors.New("strange")}
+	source := Source{Connect: func(ctx context.Context, to netip.AddrPort) (pipe.Conn, error) {
+		if err := problems[to.Port()]; err != nil {
+			return nil, err
+		}
+		conn, err := new(net.Dialer).DialContext(ctx, "tcp", service.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		return conn.(*net.TCPConn), nil
+	}}
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { done <- Serve(ctx, listener, source) }()
+
+	conn, err := Connect(t.Context(), socket, netip.MustParseAddrPort("10.77.0.3:22"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "world"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(conn); err != nil || string(got) != "hello world" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	conn.Close()
+
+	for port, want := range map[uint16]error{1: syscall.ECONNREFUSED, 2: os.ErrDeadlineExceeded} {
+		if _, err := Connect(t.Context(), socket, netip.AddrPortFrom(netip.MustParseAddr("10.77.0.3"), port)); !errors.Is(err, want) {
+			t.Errorf("port %d: got %v, want %v", port, err, want)
+		}
+	}
+	if _, err := Connect(t.Context(), socket, netip.MustParseAddrPort("10.77.0.3:3")); err == nil || !strings.Contains(err.Error(), "strange") {
+		t.Errorf("got %v", err)
+	}
+
+	// The end of the node ends the connections.
+	if conn, err = Connect(t.Context(), socket, netip.MustParseAddrPort("10.77.0.3:22")); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	if _, err := io.ReadAll(conn); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("the connection goes on")
+	}
+}
+
+func TestConnectNeedsNodeWithoutInterface(t *testing.T) {
+	socket := tempSocket(t)
+	listener, err := Listen(socket, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, listener, Source{}) }()
+	if _, err := Connect(t.Context(), socket, netip.MustParseAddrPort("10.77.0.3:22")); !errors.Is(err, ErrTooOld) {
+		t.Errorf("got %v", err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+// The node of another user must not hide the one of this user.
+func TestChooseSocket(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs permissions that hold for this user")
+	}
+	system, own := tempSocket(t), tempSocket(t)
+	if got := chooseSocket(system, own); got != own {
+		t.Errorf("without any node: %s", got)
+	}
+	for _, socket := range []string{system, own} {
+		listener, err := Listen(socket, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+	}
+	if got := chooseSocket(system, own); got != system {
+		t.Errorf("with access to both: %s", got)
+	}
+	if err := os.Chmod(system, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := chooseSocket(system, own); got != own {
+		t.Errorf("without access to that of the system: %s", got)
+	}
+	if got := chooseSocket(system, own+"x"); got != system {
+		t.Errorf("without a node of this user: %s", got)
 	}
 }

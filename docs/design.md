@@ -1,8 +1,9 @@
 # Design
 
 Status: draft. M1 and the code of M2 are implemented. The services of M4
-are implemented too. Everything else marked M3 or later is a plan. Tested on real machines so far (2026-12-26): macOS 27 (arm64) and Ubuntu
-26.04 (amd64) on one LAN, with a server on a VPS. Ping, full-size packets and TCP
+are implemented too, and so is M6, which was only tested on single machines. Everything
+else marked M3 or later is a plan. Tested on real machines so far (2026-12-26): macOS 27 (arm64) and
+Ubuntu 26.04 (amd64) on one LAN, with a server on a VPS. Ping, full-size packets and TCP
 work in both directions, at about the speed of the Wi-Fi underneath (230 to 300
 Mbit/s). Broadcast and multicast work from Linux to macOS. In the other direction
 the packets reached the Linux interface, but its firewall dropped them. Not tested
@@ -128,6 +129,7 @@ exit nodes, subnet routing and any interoperation with ZeroTier.
 | Data plane | Embedded `wireguard-go` with a custom `conn.Bind` | Audited protocol and forward secrecy. We do not design our own bulk encryption. |
 | Control channel | UDP, on the same socket as data | The VPS has to observe the NAT mapping that peers will actually use. |
 | Membership | Explicit allow-list on the VPS | Fits a personal network and leaves no open join endpoint to abuse. |
+| Without root rights | A TCP/IP stack in the process, on Linux and only on request | Works for any user, but only for TCP and not for all programs; see the end of section 5. |
 | User interface | Headless `vlan` binary plus a separate `vlan-ui` front end | Servers get a binary with no UI code at all. The front end is published for macOS and Windows and installed with the node; it also builds on Linux. |
 | Direct first | A working direct path is left only if a relay is clearly better | Direct paths cost nobody else bandwidth and have the fewest parts that can fail. |
 | Relaying | By other nodes. The VPS does not relay unless its `relay` option is on | Gets around symmetric NAT, CGNAT and bad routes. Every node relays by default and can opt out with `no_relay`. |
@@ -159,8 +161,9 @@ A node serves its state as HTTP on a local control socket (`GET /v1/status`, and
 socket is a Unix domain socket on all three platforms, since Windows 10 and later
 support them. Only the owner can access it. A node that runs as root uses
 `/var/run/vlan/control.sock` and gives access to the user who ran `sudo`, or who
-installed the service. `vlan status` and `vlan-ui` are both clients of it, and it is
-read-only for now.
+installed the service. `vlan status` and `vlan-ui` are both clients of it. It is
+read-only, except that a node without an interface also opens connections through it
+(`GET /v1/connect`, see the end of section 5).
 
 `vlan service install` sets up a service of systemd, launchd or Windows. It copies the
 program, configuration and key to directories that only administrators can write to,
@@ -365,6 +368,139 @@ services that the other devices show, on every system.
   the virtual IP of the device that sent it, so a member cannot point to another one.
 - The list is independent of `no_discovery`, since the owner wrote it down on purpose. It is
   not registered with Bonjour.
+
+### Without root rights on Linux
+
+This is for machines where the user has an account but no
+`sudo`, such as a shared server. The aim is TCP in both directions, with everything
+installed in the user's own home directory. Creating a TUN device, setting its address and
+route, writing the hosts file and installing a system service all need root rights, so this
+mode does none of them. `vlan node` works this way on macOS and Windows too, but it is not
+meant for them, and the service is for Linux only.
+
+**Network stack.** With `"userspace": true` in `node.json`, the node uses the TCP/IP stack of
+gVisor inside the process (`internal/userspace`) instead of a TUN device, behind the same
+interface `tun.Device`. Rendezvous, punching, relaying, encryption and the server stay as they
+are.
+
+- The option is never chosen automatically. A node that quietly lost its interface because
+  it was started without `sudo` would be hard to explain.
+- `wireguard-go` has a package `tun/netstack` with the same stack, but it hides what this
+  needs: setting the address later, since a node learns it only from the server, answering
+  a connection only after the local service did, and keepalives.
+- `no_interface` and `capture_broadcast` contradict the option and are refused with it.
+  `no_hosts` is implied.
+- The status has a field for this mode, so that `vlan doctor` does not take the node for one
+  that only relays.
+- The stack has a route to the virtual network only, and no UDP.
+
+It was tried with real programs as an ordinary user on one Mac: a server, two nodes and an SSH
+server that listened on 127.0.0.1 only. SSH reached it through `vlan nc`, and 200 MB arrived at
+371 Mbit/s, in a single run. That says nothing about a real network. On Linux,
+`scripts/test-systemd.sh` installs such a node with the real systemd in GitHub Actions, as an
+ordinary user, and connects to it from another node on the same machine. Two machines and
+a reboot have not been tried.
+
+**Connections to other devices.** The system has no route to the virtual network, so
+programs have to go through the node. `vlan nc HOST PORT` connects its input and output to a
+port of a device, which is what SSH needs:
+
+```
+Host *.vlan
+    ProxyCommand vlan nc %h %p
+```
+
+- The node resolves the names of its members, with and without `.vlan`, and connects only to
+  their virtual addresses. It is not a way into other networks.
+- `vlan nc` asks the node through the control socket. So whoever can open the socket can also
+  connect as this device. It has mode 0600.
+- With a normal node, `vlan nc` connects through the system, so that the same SSH
+  configuration works on every machine.
+- A SOCKS5 proxy for browsers and other programs comes later and is off by default. On a
+  shared machine every user can connect to a port on 127.0.0.1, and would then be in the
+  virtual network as this device. It therefore needs a password or a Unix socket.
+
+**Connections from other devices.** The node accepts connections to the ports in
+`services`, and passes each one on to the same port on 127.0.0.1. All other ports
+refuse connections, and so does one whose service does not run. An idle connection to a
+device that has disappeared ends after about 2 minutes.
+
+- Passing on every port would be simpler, but would open programs that listen on 127.0.0.1
+  because they rely on being local, such as databases and notebooks. So in this mode the
+  list decides what is reachable, while with an interface it only informs.
+- The firewall of the machine does not see these connections as coming from the virtual
+  network, so its rules for `vlan-net` do not apply. Every member can reach the listed
+  ports until there are ACLs (M5).
+- The service sees 127.0.0.1 as the origin. Its log does not show which device connected,
+  rules by address do not work, and a service that trusts local connections trusts all
+  members. The node logs the device and the port instead.
+- If the service does not run, another user of the machine can take its port and receive the
+  connections. SSH notices this through the host key; plain HTTP does not.
+- UDP is not passed on at first, so a service with the protocol `udp` is an error.
+- Discovery does not look at the open ports of the system, which others cannot reach here.
+  It reports those of its three known ports that are in `services` with a TCP protocol.
+
+**Service.** `vlan service install node -user` sets up a service of the user's own systemd,
+without `sudo`.
+
+| | System service | User service |
+| --- | --- | --- |
+| Program | `/usr/local/bin/vlan` | `~/.local/bin/vlan` |
+| Configuration and key | `/etc/vlan` | `~/.config/vlan` |
+| Unit | `/etc/systemd/system` | `~/.config/systemd/user` |
+| Runs | from boot | while the user is logged in, or from boot with lingering |
+
+- Lingering is turned on with `loginctl enable-linger`. Whether users may do that for
+  themselves depends on the system. The installation tries it and says so if it fails; the
+  node then still runs during a login. Uninstalling leaves it on, since other services of the
+  user may need it.
+- The systemd of the user can have another `XDG_CONFIG_HOME` than the shell, and then does not
+  look into `~/.config`. The installation therefore enables the unit by its path, which makes
+  systemd link it to where it does look.
+- Only the installation needs `-user`. The other commands choose the service of the user if
+  there is one, unless root runs them.
+- A system service must not run a program that an ordinary user can replace. This does not
+  apply here, since the service has only the rights of that user. But every program of the
+  user can read the key and replace `vlan`.
+- `vlan update` replaces the program in the home directory and checks the signature as
+  before.
+- Some clusters share one home directory between machines. Two nodes with the same key would
+  take the address from each other, so the unit is bound to one machine with
+  `ConditionHost=`, a second one refuses the installation, and the control socket is in
+  `$XDG_RUNTIME_DIR`.
+- If root runs a node on the same machine and denies access to it, `vlan status` takes the
+  node of the user.
+- The node makes the machine reachable from outside. On a machine that belongs to someone
+  else, the user should check that this is allowed.
+
+**What is missing compared with an interface:**
+
+| Case | Without root rights |
+| --- | --- |
+| SSH, HTTP and other TCP to other devices | Through `vlan nc`, later also SOCKS5 |
+| TCP from other devices | Only to the ports in `services` |
+| Ping from other devices | Answered by the node, even if no service runs |
+| `ping` to other devices | No. `vlan status` shows the latency; a command `vlan ping` is possible |
+| Names in all programs | No, only in `vlan nc` and the proxy |
+| UDP, broadcast, multicast, most games | No |
+| Relaying for others | Unchanged |
+| Speed | Expected to be lower, not measured |
+
+**Cost.** `gvisor.dev/gvisor` is a new dependency, with `github.com/google/btree` and
+`golang.org/x/time`, in the versions that `wireguard-go` names. `vlan` for Linux grows from
+9.4 to 11.6 MB, and on the other platforms too. `vlan-ui` does not contain it.
+
+**Alternatives:**
+
+| Alternative | Why not |
+| --- | --- |
+| TUN device in a user namespace | An ordinary user can create a real interface in a network namespace of their own, and `vlan exec PROGRAM` could run programs there, with `ping` and UDP. But some distributions restrict such namespaces, only programs started this way see the network, and they lose the normal one unless that is rebuilt too. Could be added later for UDP. |
+| Persistent TUN device, or `CAP_NET_ADMIN` on the program | Full function, but an administrator has to set it up once. Whoever has `sudo` for that can install the normal service. |
+| Replacing the network calls of programs with `LD_PRELOAD` | Fails for static programs, which includes most written in Go. |
+
+**What is left:** a trial on a real Linux server without `sudo`, in both directions and after a
+reboot with lingering. Then SOCKS5, and `vlan ping` if it is missed. The installer
+`install.sh` cannot set up such a node yet.
 
 ## 6. Rendezvous
 
@@ -585,10 +721,12 @@ It is tested but deliberately not connected, for these reasons:
 | M3 | Duplicate sending under loss, relay limits, perhaps several hops | Measured latency and loss between real nodes improve over direct paths alone |
 | M4 | systemd, launchd and Windows service (implemented; installed and running on all three), installers, native window and tray icon for `vlan-ui` | Survives reboot, sleep and network change unattended |
 | M5 | Signed membership, enrolment without a restart, ACLs, peer names (implemented through the hosts file) | A node can be added without touching the others; revoking works already |
+| M6 | Linux without root rights: `userspace`, `vlan nc`, user service (implemented, tested on single machines) | An account without `sudo` on a real server can reach another device with SSH and be reached by it |
 | Later | TCP/443 fallback, NAT-PMP, flow splitting, mobile | |
 
 Dependencies: `golang.zx2c4.com/wireguard` and what it needs (`wintun`,
-`golang.org/x/crypto`, `x/net`, `x/sys`). Windows also needs the signed
+`golang.org/x/crypto`, `x/net`, `x/sys`), and `gvisor.dev/gvisor` (with `google/btree`
+and `x/time`). Windows also needs the signed
 `wintun.dll`, which is not part of this repository.
 
 ## 12. Open questions

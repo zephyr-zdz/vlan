@@ -301,6 +301,7 @@ func TestWriteDefinitions(t *testing.T) {
 	for name, text := range map[string]string{
 		"vlan.service":        unit(Options{Role: Node, User: "1000"}),
 		"vlan-server.service": unit(Options{Role: Server}),
+		"vlan-user.service":   userUnit("0123456789abcdef0123456789abcdef"),
 		"vlan.plist":          plist(Options{Role: Node, User: "501"}),
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {

@@ -72,6 +72,9 @@ func stop(s *mgr.Service) error {
 
 // Install installs or updates the service and starts it.
 func Install(o Options) error {
+	if o.ByUser {
+		return errNoUserService
+	}
 	if o.Role != Node {
 		return errors.New("the server service is supported on Linux only")
 	}
@@ -256,6 +259,14 @@ func Restart(role Role) error {
 	}
 	return s.Start()
 }
+
+var errNoUserService = errors.New("a service of a user is supported on Linux only")
+
+// ByUser is about a kind of service that only Linux has.
+func ByUser() bool { return false }
+
+// Linger is for that kind of service too.
+func Linger() error { return errNoUserService }
 
 // Installed reports whether the service is installed.
 func Installed(role Role) bool {

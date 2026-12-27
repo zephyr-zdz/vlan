@@ -27,8 +27,10 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/netcheck"
 	"github.com/zephyr-zdz/vlan/internal/netif"
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/pipe"
 	"github.com/zephyr-zdz/vlan/internal/tunnel"
 	"github.com/zephyr-zdz/vlan/internal/upnp"
+	"github.com/zephyr-zdz/vlan/internal/userspace"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
@@ -58,13 +60,17 @@ type nodeConfig struct {
 	ControlSocket  string `json:"control_socket,omitempty"` // optional
 	NoRelay        bool   `json:"no_relay,omitempty"`       // do not relay for other nodes
 	NoInterface    bool   `json:"no_interface,omitempty"`   // only relay; needs no root rights
+	// Userspace replaces the interface with a network stack in the node. It needs no root
+	// rights, but other programs have to go through the node.
+	Userspace bool `json:"userspace,omitempty"`
 	// CaptureBroadcast sends general broadcasts to the virtual network.
 	CaptureBroadcast bool `json:"capture_broadcast,omitempty"`
 	NoHosts          bool `json:"no_hosts,omitempty"` // do not add names to the hosts file
 	// NoDiscovery neither tells other devices about the services of this one nor shows
 	// theirs here.
 	NoDiscovery bool `json:"no_discovery,omitempty"`
-	// Services are listed on the other devices, whether they run or not.
+	// Services are listed on the other devices, whether they run or not. With Userspace
+	// they are also the only ones that the others can reach.
 	Services []wire.Offer `json:"services,omitempty"`
 	// NoUPnP does not ask the router to open a port.
 	NoUPnP bool `json:"no_upnp,omitempty"`
@@ -74,15 +80,40 @@ type nodeConfig struct {
 	} `json:"server"`
 }
 
-// checkServices checks the field services.
-func (c nodeConfig) checkServices() error {
+// check finds mistakes in the services, and fields that contradict each other.
+func (c nodeConfig) check() error {
 	if err := wire.CheckOffers(c.Services); err != nil {
 		return fmt.Errorf("services: %w", err)
 	}
 	if len(c.Services) > 0 && c.NoInterface {
 		return errors.New("services: with no_interface nobody can reach them")
 	}
+	if !c.Userspace {
+		return nil
+	}
+	switch {
+	case c.NoInterface:
+		return errors.New("userspace and no_interface do not go together; with no_interface this device only relays")
+	case c.CaptureBroadcast:
+		return errors.New("capture_broadcast needs a network interface, so it does not go together with userspace")
+	}
+	for _, s := range c.Services {
+		if s.Protocol == "udp" {
+			return fmt.Errorf("services: %q uses udp, which others cannot reach with userspace", s.Name)
+		}
+	}
 	return nil
+}
+
+// ports returns the TCP ports of the services.
+func (c nodeConfig) ports() []uint16 {
+	var ports []uint16
+	for _, s := range c.Services {
+		if s.Protocol != "udp" {
+			ports = append(ports, s.Port)
+		}
+	}
+	return ports
 }
 
 func main() {
@@ -230,7 +261,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	if err != nil {
 		return err
 	}
-	if err := config.checkServices(); err != nil {
+	if err := config.check(); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	socket := config.ControlSocket
@@ -271,7 +302,28 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	var parts []func() error // what runs until the node stops
 	var data *tunnel.Tunnel
 	var local discovery.Local
-	if !config.NoInterface {
+	var stack *userspace.Stack
+	var n *node.Node
+	switch {
+	case config.Userspace:
+		stack, err = userspace.New(tunnel.MTU, config.ports(), func(from netip.AddrPort, port uint16, err error) {
+			reportConnection(n.Names(), from, port, err, log)
+		})
+		if err != nil {
+			return err
+		}
+		defer stack.Close() // harmless if the tunnel did it
+		data = tunnel.New(id, stack, stack.Configure, log)
+		nodeSettings.OnTunnel = data.Deliver
+		if !config.NoDiscovery {
+			// Others cannot reach what else runs on this machine.
+			var known []uint16
+			for _, s := range discovery.Known(config.ports()) {
+				known = append(known, s.Port)
+			}
+			nodeSettings.Services = func() []uint16 { return known }
+		}
+	case !config.NoInterface:
 		device, err := netif.Create(tunnel.MTU)
 		if err != nil {
 			return err
@@ -294,7 +346,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 			nodeSettings.Services = local.Ports
 		}
 	}
-	n, err := node.New(nodeSettings)
+	n, err = node.New(nodeSettings)
 	if err != nil {
 		return err
 	}
@@ -308,7 +360,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	var nameProblems atomic.Pointer[map[string]hosts.Problem]
 	status := func() node.Status {
 		s := n.Status()
-		s.Interface = name
+		s.Interface, s.Userspace = name, stack != nil
 		if problems := nameProblems.Load(); problems != nil {
 			for i, p := range s.Peers {
 				s.Peers[i].NameProblem = string((*problems)[p.Name])
@@ -316,8 +368,12 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		}
 		return s
 	}
+	source := control.Source{Status: status, History: n.History}
+	if stack != nil {
+		source.Connect = func(ctx context.Context, to netip.AddrPort) (pipe.Conn, error) { return connectTo(ctx, n, stack, to) }
+	}
 	parts = []func() error{
-		func() error { return control.Serve(ctx, listener, control.Source{Status: status, History: n.History}) },
+		func() error { return control.Serve(ctx, listener, source) },
 		func() error { return n.Run(ctx, conn) },
 	}
 	if !config.NoUPnP {
@@ -329,6 +385,8 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	}
 	if data != nil {
 		parts = append(parts, func() error { return data.Run(ctx, n) })
+	}
+	if data != nil && stack == nil { // the rest is for programs that use the interface
 		if !config.NoHosts {
 			parts = append(parts, func() error {
 				hosts.System().Run(ctx, n.Names, func(p map[string]hosts.Problem) { nameProblems.Store(&p) }, log)
@@ -342,7 +400,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 				func() error { discovery.Show(ctx, n.Status, log); <-ctx.Done(); return nil })
 		}
 	}
-	log.Info("node started", "listen", conn.LocalAddr(), "public_key", id.Public(), "interface", name, "control", socket)
+	log.Info("node started", "listen", conn.LocalAddr(), "public_key", id.Public(), "interface", name, "userspace", stack != nil, "control", socket)
 	// The parts depend on each other, so the first one to stop ends them all.
 	results := make(chan error)
 	for _, part := range parts {

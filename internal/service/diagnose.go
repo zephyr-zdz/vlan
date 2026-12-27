@@ -21,6 +21,9 @@ const (
 func Diagnose(err error) Problem {
 	switch {
 	case errors.Is(err, os.ErrPermission):
+		if ByUser() {
+			return Stopped // the one that answers is a node of the machine
+		}
 		return NoAccess
 	case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED):
 		return Unknown
