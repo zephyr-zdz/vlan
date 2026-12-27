@@ -445,8 +445,9 @@ device that has disappeared ends after about 2 minutes.
 - Discovery does not look at the open ports of the system, which others cannot reach here.
   It reports those of its three known ports that are in `services` with a TCP protocol.
 
-**Service.** `vlan service install node -user` sets up a service of the user's own systemd,
-without `sudo`.
+**Service.** `vlan service install node -user` first checks whether the user's systemd
+answers `systemctl --user show --property=Version`. If it does, the installation uses
+the user service below without `sudo`.
 
 | | System service | User service |
 | --- | --- | --- |
@@ -477,6 +478,19 @@ without `sudo`.
   node of the user.
 - The node makes the machine reachable from outside. On a machine that belongs to someone
   else, the user should check that this is allowed.
+
+**Without user systemd.** A detached copy of the installed binary supervises the node
+and pipes its output through the same rotating log writer used on macOS and Windows.
+It retries after five seconds. A lifetime lock excludes a second supervisor. Removing
+`daemon.pid` requests shutdown, and the supervisor waits for the child before releasing
+the lock. On Linux the child also dies if the supervising thread is killed.
+
+The `daemon` marker in `~/.config/vlan` stores the machine ID and keeps updates on the
+same backend. The control socket stays beside it across logins. A generated unit left
+by a failed install can be removed if it has no enable link and the node is idle.
+An explicit `-reboot` requests a user crontab entry. Cron starts the supervisor only
+on the matching machine. Neither surviving logout nor running at boot is guaranteed
+on machines with restrictive session policies or an unavailable home directory.
 
 **What is missing compared with an interface:**
 

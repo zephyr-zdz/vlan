@@ -25,7 +25,7 @@ func replaceFile(from, to string) error { return os.Rename(from, to) }
 type system struct {
 	goos string
 	root string // prefix of all files
-	// home is the home directory of the user whose own systemd runs the service. It is
+	// home is the home directory of the user who runs the service. It is
 	// empty for a service of the machine.
 	home string
 	run  func(command string, args ...string) error
@@ -61,11 +61,11 @@ func (s *system) useHome() error {
 	if err != nil {
 		return err
 	}
+	s.home = home
 	dir := control.RuntimeDir()
 	if dir == "" {
-		return errors.New("systemd does not run for this user; log in directly, for example with SSH, and not with su")
+		return nil
 	}
-	s.home = home
 	return os.Setenv("XDG_RUNTIME_DIR", dir) // which is how systemctl finds it
 }
 
@@ -94,6 +94,10 @@ const machineID = "/etc/machine-id"
 // belongsHere is false if the service of the user is for another machine that has the same
 // home directory.
 func (s *system) belongsHere() bool {
+	if s.daemon() {
+		id, err := os.ReadFile(s.path(s.marker()))
+		return err == nil && len(id) != 0 && string(id) == s.machine()
+	}
 	definition, err := os.ReadFile(s.path(s.definition(Node)))
 	if err != nil {
 		return true
@@ -107,13 +111,7 @@ func (s *system) belongsHere() bool {
 }
 
 // machine returns the ID of the machine, or nothing if it has none.
-func (s *system) machine() string {
-	id, err := os.ReadFile(s.path(machineID))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(id))
-}
+func (s *system) machine() string { return control.MachineID(s.path(machineID)) }
 
 // Linger lets the service of the user run without a login, from the start of the machine.
 // Whether users may allow that themselves is up to the machine.
@@ -187,6 +185,9 @@ func Restart(role Role) error {
 	if s.goos == "darwin" {
 		return s.run("/bin/launchctl", "kickstart", "-k", "system/"+launchdLabel)
 	}
+	if role == Node && s.daemon() {
+		return s.manageDaemon(false)
+	}
 	return s.restart(role)
 }
 
@@ -256,6 +257,9 @@ func Installed(role Role) bool { return installation(role).installed(role) }
 
 func (s *system) installed(role Role) bool {
 	// macOS has a single service, which is always a node.
+	if role == Node && s.daemon() {
+		return true
+	}
 	return (s.goos != "darwin" || role == Node) && exists(s.path(s.definition(role)))
 }
 
@@ -275,6 +279,10 @@ func ConfigFile(role Role) string {
 func LogCommand(role Role, follow bool) []string {
 	command, option := []string{"journalctl", "--unit", unitName(role), "--lines", "50", "--no-pager"}, "--follow"
 	if role == Node && ByUser() {
+		s := installation(Node)
+		if s.daemon() {
+			return s.daemonLogs(follow)
+		}
 		command[1] = "--user-unit"
 	}
 	if runtime.GOOS == "darwin" {
@@ -345,20 +353,42 @@ func (s *system) install(o Options) error {
 	if s.home != "" && o.Role != Node {
 		return errors.New("the server cannot be a service of a user; use sudo and leave out -user")
 	}
-	if s.home != "" && !s.belongsHere() {
-		return fmt.Errorf("another machine with the same home directory runs a node with this key already.\n"+
-			"Only one of them can be in the virtual LAN. If the other one is gone, remove %s first", s.path(s.definition(Node)))
-	}
 	// Check the configuration before anything changes.
 	if _, _, err := convert(o.Config, "", ""); err != nil {
 		return err
 	}
+	standalone := false
+	var host string
 	if s.home != "" { // where others could look into it
 		if err := os.MkdirAll(s.path(s.configDir()), 0o700); err != nil {
 			return err
 		}
+		release, err := LockConfig(s.path(s.marker()))
+		if err != nil {
+			return err
+		}
+		defer release()
+		if !s.belongsHere() {
+			if s.daemon() {
+				return fmt.Errorf("%s belongs to another machine sharing this home directory", s.marker())
+			}
+			return fmt.Errorf("another machine with the same home directory runs a node with this key already.\n"+
+				"Only one of them can be in the virtual LAN. If the other one is gone, remove %s first", s.path(s.definition(Node)))
+		}
+		standalone, err = s.useDaemon()
+		if err != nil {
+			return err
+		}
+		host = s.machine()
+		if standalone && host == "" {
+			return errors.New("the standalone user node requires a machine ID in /etc/machine-id; check with the administrator")
+		}
 	}
-	for _, dir := range []string{s.configDir(), filepath.Dir(s.program()), filepath.Dir(s.definition(o.Role))} {
+	dirs := []string{s.configDir(), filepath.Dir(s.program())}
+	if !standalone {
+		dirs = append(dirs, filepath.Dir(s.definition(o.Role)))
+	}
+	for _, dir := range dirs {
 		if err := os.MkdirAll(s.path(dir), 0o755); err != nil {
 			return err
 		}
@@ -374,12 +404,15 @@ func (s *system) install(o Options) error {
 			return err
 		}
 	}
+	if standalone {
+		return s.installDaemon(host)
+	}
 	text := unit(o)
 	switch {
 	case s.goos == "darwin":
 		text = plist(o)
 	case s.home != "":
-		text = userUnit(s.machine())
+		text = userUnit(host)
 	}
 	installed := s.installed(o.Role)
 	if err := WriteFile(s.path(s.definition(o.Role)), []byte(text), 0o644); err != nil {
@@ -469,6 +502,9 @@ func (s *system) uninstall(role Role) error {
 			return err
 		}
 		return errors.Join(os.Remove(definition), os.Remove(s.path(s.program())), s.removeUI(), s.removePrevious(), s.forgetNames())
+	}
+	if role == Node && s.daemon() {
+		return s.manageDaemon(true)
 	}
 	if err := s.systemctl("disable", "--now", unitName(role)); err != nil {
 		return err
