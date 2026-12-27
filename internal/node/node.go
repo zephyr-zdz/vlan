@@ -195,6 +195,7 @@ type Status struct {
 	Mapped    netip.AddrPort   `json:"mapped,omitzero"`   // the port that the router opened
 	Country   string           `json:"country,omitempty"` // two letters
 	Version   string           `json:"version,omitempty"`
+	Relay     *RelayStatus     `json:"relay,omitempty"` // absent on older nodes
 	// Proxy is the interface of a VPN or proxy that takes all traffic of this machine, and
 	// Bypass the physical one that the node uses instead. The node itself leaves both empty.
 	Proxy  string `json:"proxy,omitempty"`
@@ -453,6 +454,8 @@ type Node struct {
 	country   string         // see Config.Locate
 	mapped    netip.AddrPort // see SetMapped
 	mail      mail
+	relay     relayStats
+	running   bool
 }
 
 // New returns a node that is not running yet.
@@ -472,7 +475,7 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	n.mu.Lock()
-	n.conn, n.started = conn, time.Now()
+	n.conn, n.started, n.running = conn, time.Now(), true
 	n.mu.Unlock()
 
 	done := make(chan struct{})
@@ -508,6 +511,9 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 		}
 	}
 	conn.Close()
+	n.mu.Lock()
+	n.running = false
+	n.mu.Unlock()
 	<-done
 	background.Wait()
 	n.save()
@@ -699,6 +705,7 @@ func (n *Node) Status() Status {
 		Mapped:    n.mapped,
 		Country:   n.country,
 		Version:   n.cfg.Version,
+		Relay:     n.relayStatus(now),
 		Peers:     []PeerStatus{},
 	}
 	local := n.cfg.LocalEndpoints(n.self.Network)
@@ -926,13 +933,18 @@ func (n *Node) forward(from *peer, body []byte, now time.Time) {
 	if !n.willingToRelay() || !ok || !sealed || sender != from.info.Key || to == nil || to == from || !to.direct.alive(now) {
 		return
 	}
-	n.write(to.directAddr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(sender, inner)))
+	packet := to.channel.Seal(wire.TypeRelayed, wire.RelayBody(sender, inner))
+	if n.writeTo(n.conn, to.directAddr, packet) {
+		n.relay.control += uint64(len(packet))
+	}
 }
 
 // handleTunnelFrame delivers a relayed WireGuard message or passes it on.
 func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 	n.mu.Lock()
-	channel := n.server
+	// Bind accounting to the membership used to authenticate the sender,
+	// including removals during OpenTunnel or the outgoing write.
+	channel, epoch := n.server, n.relay.epoch
 	if sender != n.cfg.ServerKey {
 		p := n.peers[sender]
 		if p == nil {
@@ -967,7 +979,10 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 			n.cfg.OnTunnel(message, Source{Origin: key})
 		}
 	case sender != n.cfg.ServerKey && next.IsValid():
-		n.writeTo(conn, next, other.channel.SealTunnel(wire.TypeRelayed, sender, message))
+		packet := other.channel.SealTunnel(wire.TypeRelayed, sender, message)
+		if n.writeTo(conn, next, packet) {
+			n.relay.forwarded(epoch, sender, key, len(packet), message)
+		}
 	}
 }
 
@@ -1028,6 +1043,7 @@ func (n *Node) belongs(key wire.Key) bool {
 func (n *Node) remove(key wire.Key) {
 	p := n.peers[key]
 	delete(n.peers, key)
+	n.relay.remove(key)
 	n.cfg.Log.Warn("peer removed from the network", "peer", p.info.Name, "ip", p.info.IP)
 	n.forgetRelay(key, time.Now())
 	n.notify()
@@ -1420,6 +1436,7 @@ func (n *Node) tick(now time.Time) time.Duration {
 	if n.restored && now.Sub(n.confirmed) > keepFor {
 		n.expire()
 	}
+	n.relay.snapshot(now) // expire idle pairs even without a status reader
 	n.chooseServerAddr(now)
 	n.askSTUN(now)
 	n.refreshRelayPool(now)
@@ -1614,8 +1631,11 @@ func (n *Node) write(to netip.AddrPort, packet []byte) {
 	n.writeTo(n.conn, to, packet)
 }
 
-func (n *Node) writeTo(conn Conn, to netip.AddrPort, packet []byte) {
-	if _, err := conn.WriteToUDPAddrPort(packet, to); err != nil {
+func (n *Node) writeTo(conn Conn, to netip.AddrPort, packet []byte) bool {
+	size, err := conn.WriteToUDPAddrPort(packet, to)
+	if err != nil {
 		n.cfg.Log.Debug("write failed", "to", to, "err", err)
+		return false
 	}
+	return size == len(packet)
 }
