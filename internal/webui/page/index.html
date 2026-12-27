@@ -8,41 +8,21 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-  <header>
-    <div>
-      <h1 id="name">VLAN</h1>
-      <button id="ip" type="button" hidden></button>
-    </div>
-    <p id="server" class="state" role="status"></p>
-  </header>
-  <section id="notice" hidden>
-    <p id="message"></p>
-    <div id="commands"></div>
-  </section>
-  <section id="content" hidden>
-    <table>
-      <thead><tr id="head"></tr></thead>
-      <tbody id="peers"></tbody>
-    </table>
-    <p id="empty" hidden></p>
-    <dl id="details"></dl>
-  </section>
-  <section id="services" hidden>
-    <h2 id="services-title"></h2>
-    <table>
-      <thead><tr id="services-head"></tr></thead>
-      <tbody id="offers"></tbody>
-    </table>
-  </section>
-  <section id="history" hidden>
-    <div class="title">
-      <h2 id="history-title"></h2>
-      <a id="export" href="export"></a>
-    </div>
-    <div id="timelines"></div>
-  </section>
-</main>
+<header>
+  <div id="self">
+    <h1 id="name">VLAN</h1>
+    <button id="ip" type="button" hidden></button>
+  </div>
+  <div id="views" role="group" hidden></div>
+  <input id="find" type="search" autocomplete="off" spellcheck="false" hidden>
+  <p id="server" role="status"></p>
+</header>
+<section id="notice" hidden>
+  <p id="message"></p>
+  <div id="commands"></div>
+</section>
+<main id="content" hidden></main>
+<p id="toast" role="status"></p>
 <script src="app.js"></script>
 </body>
 </html>

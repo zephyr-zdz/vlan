@@ -282,7 +282,7 @@ go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
 | `sudo vlan update` | Install the version that was published last. `-check` only looks for one. With [Homebrew](#with-homebrew), it installs the version from there instead. Not for programs that you have built yourself. |
 | `vlan service restart` | Read a configuration that you have edited. |
 | `vlan help COMMAND` | Explain a command. |
-| `vlan-ui` | Show the connections in the browser, in English or Chinese, with their changes in the last 10 minutes and the [services](#list-your-own-services) of the devices. A click on a name or address copies it. |
+| `vlan-ui` | Show the connections in the browser, in English or Chinese, with their changes in the last 10 minutes and the [services](#list-your-own-services) of the devices. There are three views: a list with the details of one device, a line for each device, and a table. |
 
 `vlan status` and `vlan-ui` work without `sudo` for the user who installed the node.
 
@@ -434,7 +434,8 @@ game server. Add them to `node.json` on that device, and restart the node with
 ```
 
 `vlan-ui` lists them with their addresses, with a link for `http` and `https`, and so does
-`vlan status -v`. The protocol can also be `udp`. A device can have 8 of them, and a name can
+`vlan status -v`. In `vlan-ui`, each device also has buttons for its file shares, its screen
+and SSH if it offers them. The protocol can also be `udp`. A device can have 8 of them, and a name can
 have 40 bytes. Every member sees the list, but the server does not. It is only
 what you wrote down: nobody checks whether a service runs, and it opens no firewall. Only with
 `userspace` it also decides which ports the others can reach. The
@@ -521,7 +522,7 @@ Start with `vlan doctor DEVICE`, and add `-tcp PORT` if only one service is miss
   127.0.0.1, or the firewall of the other machine blocks it; see [Firewalls](#firewalls).
   If that machine uses `userspace`, the port has to be in its `services`.
 - **The connection was bad a moment ago**: `vlan-ui` shows when the path to each device changed
-  in the last 10 minutes and why. "Export without names" saves this as a file without names,
+  in the last 10 minutes and why. "Export the history without names" saves this as a file without names,
   addresses and keys, to show to others.
 
 ## Test
