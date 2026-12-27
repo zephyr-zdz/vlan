@@ -81,7 +81,7 @@ const (
 	// Relays that are not in use are probed at these intervals, or as often as
 	// the path in use while that is lossy or missing.
 	serverScan = 5 * time.Second
-	relayScan  = time.Minute
+	relayScan  = 8 * time.Second // refresh before pathTimeout
 	lossy      = 0.02
 
 	// lossSmoothing is the weight of one probe in the loss estimate.
@@ -380,6 +380,9 @@ type peer struct {
 	punchStart time.Time
 	lastPunch  time.Time
 
+	relayCursor wire.Key
+	lastExplore time.Time
+
 	lastReflexive time.Time
 
 	heard          time.Time // when the latest WireGuard message arrived
@@ -439,6 +442,7 @@ type Node struct {
 	self         wire.Registered
 	observed     [2]netip.AddrPort // IPv4, IPv6
 	peers        map[wire.Key]*peer
+	relayPool    []wire.Key // eligible first hops shared by all destinations
 	changed      chan struct{}
 	wake         chan struct{} // makes Run look after the paths at once
 
@@ -553,6 +557,7 @@ func (n *Node) Recheck(reason string) {
 	}
 	for _, p := range n.peers {
 		clear(p.probes)
+		p.lastExplore = time.Time{}
 		p.direct.waiting, p.direct.lastPing = time.Time{}, time.Time{}
 		for via, r := range p.relays {
 			r.waiting = time.Time{}
@@ -1417,6 +1422,7 @@ func (n *Node) tick(now time.Time) time.Duration {
 	}
 	n.chooseServerAddr(now)
 	n.askSTUN(now)
+	n.refreshRelayPool(now)
 	next := tickInterval
 	for _, p := range n.peers {
 		n.maintain(p, now)
@@ -1540,11 +1546,7 @@ func (n *Node) maintain(p *peer, now time.Time) {
 	if n.self.Relay {
 		n.pingRelay(p, n.cfg.ServerKey, serverWait, now)
 	}
-	for via, relay := range n.peers {
-		if relay != p && relay.canRelay(now) {
-			n.pingRelay(p, via, scanWait, now)
-		}
-	}
+	n.probeMembers(p, scanWait, now)
 	if !directAlive && now.Sub(p.punchStart) >= punchInterval {
 		p.punchStart = now
 	}
