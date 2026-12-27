@@ -47,7 +47,7 @@ The matching p95 values describe this run only. A 50 ms send cadence limits reso
 
 ```sh
 BASE=9288c19aedb07bd19124af6fb0b5fc8ec8a3993e
-CANDIDATE=02f3875d45c5ac2d9f968481803aa44295c777bf
+CANDIDATE=80c75535662d3154ab70bc68d41f327670ab22eb
 git diff --exit-code "$BASE" "$CANDIDATE" -- go.mod go.sum internal/node/relay_scale_test.go internal/node/relay_scale_unix_test.go internal/simnet
 export GOPROXY=off GOTOOLCHAIN=local
 VLAN_RELAY_SCALE=1 GOMAXPROCS=1 go test ./internal/node -run '^TestRelayScaleBaseline$' -count=3 -timeout=3m -v
@@ -60,22 +60,22 @@ Run at each revision. Both include #91 and #90 with identical #89 fixtures and d
 | Base 5 | 132 / 13355 | 132 / 15071 | 288 / 33130 | 2.20 / 222.58 |
 | Base 20 | 912 / 117433 | 912 / 129289 | 2508 / 380686 | 15.20 / 1957.22 |
 | Base 70 | 6762 / 1079936 | 6762 / 1167842 | 22908 / 4086114 | 112.70 / 17998.93 |
-| Bounded 5 | 144 / 15632 | 144 / 17504 | 336 / 42546 | 2.40 / 260.53 |
-| Bounded 20 | 836 / 103048 | 836 / 113916 | 2204 / 321178 | 13.93 / 1717.47 |
-| Bounded 70 | 3036 / 374260 | 3036 / 413728 | 8004 / 1166520 | 50.60 / 6237.67 |
+| Bounded 5 | 144 / 15628 | 144 / 17500 | 336 / 42536 | 2.40 / 260.47 |
+| Bounded 20 | 836 / 103058 | 836 / 113926 | 2204 / 321208 | 13.93 / 1717.63 |
+| Bounded 70 | 3036 / 374196 | 3036 / 413664 | 8004 / 1166302 | 50.60 / 6236.60 |
 
 | Members | Entries | Idle process CPU ms (range) | Idle wall ms | 200 ticks CPU ms |
 | --- | ---: | ---: | ---: | ---: |
 | Base 5 | 12 | 0.988 (0.987–1.238) | 0.987 | 0.352 |
 | Base 20 | 342 | 9.744 (9.481–10.180) | 9.760 | 4.449 |
 | Base 70 | 4692 | 114.514 (111.624–116.496) | 114.522 | 51.855 |
-| Bounded 5 | 12 | 1.165 (1.139–1.381) | 1.164 | 0.385 |
-| Bounded 20 | 152 | 7.149 (7.080–7.422) | 7.166 | 2.386 |
-| Bounded 70 | 552 | 27.266 (26.995–27.626) | 27.278 | 8.820 |
+| Bounded 5 | 12 | 1.167 (1.157–1.401) | 1.166 | 0.380 |
+| Bounded 20 | 152 | 7.079 (7.035–7.127) | 7.090 | 2.354 |
+| Bounded 70 | 552 | 27.422 (27.341–27.759) | 27.437 | 8.823 |
 
 All 360 trials delivered within 5 s. At each size the three baseline p95s were 1.260285, 1.210285 and 1.260285 simulated seconds. Every candidate p95 was 1.210285 s. Differences fit within one send interval. The short CPU samples include scheduling and GC noise, with overlapping ranges at five members.
 
-At five members the previous separate refresh and exploration schedules (`bd8ac2dc7c92`) cost 157 TX packets / 18104 B per minute (120 direct and 37 relay). Sharing the budget cuts relay probes to 24. BASE used 12. The remaining increase is 2277 B/min (+17.0%, about 38 B/s), plus forwarding and return traffic. Three probes per destination per minute cannot keep a measured backup continuously live under the strict 12 s expiry. Six at 10 s intervals leave 2 s for delays and retry. The small-mesh test checks live evidence every 500 ms and a full rotation. It makes no claim of faster typical delivery.
+At five members the previous separate refresh and exploration schedules (`bd8ac2dc7c92`) cost 157 TX packets / 18104 B per minute (120 direct and 37 relay). Sharing the budget cuts relay probes to 24. BASE used 12. The remaining increase is 2273 B/min (+17.0%, about 38 B/s), plus forwarding and return traffic. Three probes per destination per minute cannot keep a measured backup continuously live under the strict 12 s expiry. Six at 10 s intervals leave 2 s for delays and retry. The small-mesh test checks live evidence every 500 ms and a full rotation. It makes no claim of faster typical delivery.
 
 TX bytes fell 12.2% at 20 and 65.3% at 70. The idle window samples part of a rotation. With one stable backup and 67 alternatives, checking one every 8 s can take 536 s to revisit a newly improved alternative.
 
@@ -85,6 +85,8 @@ TX bytes fell 12.2% at 20 and 65.3% at 70. The idle window samples part of a rot
 VLAN_RELAY_SCALE=1 GOMAXPROCS=1 go test ./internal/node -run '^Test(SmallRelayBudget|RelayLastHop)$' -count=3 -timeout=90s -v
 ```
 
-Separate diagnostic using the same 70-member responders. Isolate member 1 from all other responders for 15.25 s, then cut its direct link to the selector and allow only the last of 68 reachable first hops in cursor order to reach it. Count authenticated outbound relay Pings for that destination until the first tagged relay DATA callback. Send DATA every 50 ms. At 40 ms end-to-end probe RTT, delivery took 26.82 s and 68 probes. At 2.8 s RTT it took 30.95–31.00 s and 77 probes. Zero failures in three trials per RTT under a separate 40 s diagnostic limit. A fresh direct Ping after restoration produced direct proof within 50 ms in both cases.
+Separate diagnostic using the same 70-member responders. Isolate member 1 from all other responders for 15.25 s, then cut its direct link to the selector and allow only the last of 68 reachable first hops in cursor order to reach it. Count authenticated outbound relay Pings for that destination until the first tagged relay DATA callback. Send DATA every 50 ms. At 40 ms end-to-end probe RTT, delivery took 5.32 s and 76 probes. At 2.8 s RTT it took 9.35–9.40 s and 130 probes. Zero failures in three trials per RTT. A fresh direct Ping after restoration produced direct proof within 50 ms in both cases.
 
-This is a real cold-search cost. Eight slots protecting outstanding probes through the 3 s transaction lifetime require at least eight recycling rounds to reach candidate 68 when all earlier hops stay silent. The test checks pending paths, winner rank and measured RTT. The normal five-second fixture uses many viable alternatives and retains its original timeout.
+Before allowing first probes to wait outside the path table (`4212d2923845`), the corresponding results were 26.82 s / 68 probes and 30.95–31.00 s / 77 probes. Faster cold search costs more traffic during a confirmed outage. The eight-path history stays bounded. Up to 56 additional transactions per destination can overlap for 3 s. Simultaneous valid replies compete for free slots. A full table can defer a later alternative to another rotation.
+
+The last-hop test runs in CI with a limit of 6 s plus 1.5 probe RTTs (probe round trip and one-way DATA). It checks pending transactions, winner rank and measured RTT. The normal five-second fixture uses many viable alternatives and retains its original timeout. Neither scenario establishes a worst-case bound under loss or membership churn.

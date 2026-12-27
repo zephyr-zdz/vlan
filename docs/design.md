@@ -778,10 +778,15 @@ Implemented in M1:
   8 s apart. Retry an overdue refresh once while suspect. Without a measured
   backup try one every 2 s. A missing, suspect, closely examined or lossy
   (over 2%) active path allows up to two exploration probes every 500 ms.
+  When the active path is down but still within its 12 s lifetime and
+  no measured member backup works, raise the batch to eight per 500 ms.
+  First attempts can wait as transactions outside the path table for
+  up to 3 s (at most 56, one per candidate). Admit authenticated replies
+  into free slots. Removal, refusal or recheck cancels pending work.
   Only actual probes contribute loss samples. Existing quality and outage
   proof rules also apply to new discoveries.
 - Retain at most eight member paths per destination, including active, spare
-  and pending paths. Replace only spares whose transactions have expired,
+  and ordinary pending paths. Replace only spares whose transactions have expired,
   preferring unavailable or unanswered paths, then the least recently probed.
   Protect the active member and warm backup. If all
   slots are busy, resume at the blocked member later. The coordinator has a
