@@ -102,6 +102,10 @@ func (c *club) start(i int, nat simnet.NAT) {
 
 // serve starts the server, and stops the previous one shortly before.
 func (c *club) serve(members ...int) {
+	c.serveNamed(nil, members...)
+}
+
+func (c *club) serveNamed(names map[int]string, members ...int) {
 	c.t.Helper()
 	if c.stop != nil {
 		c.stop()
@@ -109,8 +113,12 @@ func (c *club) serve(members ...int) {
 	}
 	var configs []coord.NodeConfig
 	for _, i := range members {
+		name := names[i]
+		if name == "" {
+			name = fmt.Sprint("n", i)
+		}
 		configs = append(configs, coord.NodeConfig{
-			Name: fmt.Sprint("n", i), PublicKey: c.ids[i].Public(), IP: netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 2)}),
+			Name: name, PublicKey: c.ids[i].Public(), IP: netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 2)}),
 		})
 	}
 	s, err := coord.New(c.server, coord.Config{Network: netip.MustParsePrefix("10.77.0.0/24"), Nodes: configs, Mailbox: c.mailbox}, slog.New(slog.DiscardHandler))
