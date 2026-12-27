@@ -34,18 +34,24 @@ func (n *Node) locateLoop(ctx context.Context) {
 		now := time.Now()
 		n.mu.Lock()
 		at, url, ready := place(n.observed), n.self.Mailbox, n.connected(now)
+		generation := n.generation
 		n.mu.Unlock()
-		if !ready || at == from || mailbox.Check(url) != nil || !failedAt.IsZero() && now.Sub(failedAt) < locateRetry {
+		if !ready || at == [2]netip.Prefix{} || at == from || mailbox.Check(url) != nil || !failedAt.IsZero() && now.Sub(failedAt) < locateRetry {
 			continue
 		}
 		country, err := n.cfg.Locate(ctx, url)
+		n.mu.Lock()
+		if n.generation != generation {
+			n.mu.Unlock()
+			continue
+		}
 		if err != nil {
+			n.mu.Unlock()
 			n.cfg.Log.Debug("cannot find out the country", "err", err)
 			failedAt = now
 			continue
 		}
 		from, failedAt = at, time.Time{}
-		n.mu.Lock()
 		n.country = country
 		n.mu.Unlock()
 	}

@@ -92,6 +92,7 @@ func (n *Node) outage(now time.Time) string {
 
 func (n *Node) findSTUN(ctx context.Context) {
 	n.mu.Lock()
+	generation := n.generation
 	known := len(n.mail.stunAddrs) > 0
 	n.mu.Unlock()
 	if known {
@@ -105,6 +106,10 @@ func (n *Node) findSTUN(ctx context.Context) {
 		return
 	}
 	n.mu.Lock()
+	if n.generation != generation {
+		n.mu.Unlock()
+		return
+	}
 	n.mail.stunAddrs = addrs
 	n.mu.Unlock()
 	n.wakeUp()
@@ -157,6 +162,7 @@ func family(a netip.AddrPort) int {
 // exchange leaves messages for all peers, if there is something new, and reads theirs.
 func (n *Node) exchange(ctx context.Context, url string) {
 	n.mu.Lock()
+	generation := n.generation
 	now := time.Now()
 	m := &n.mail
 	request := mailbox.Request{Token: mailbox.Token(url, n.cfg.Identity), For: mailbox.ID(url, n.cfg.Identity.Public())}
@@ -179,6 +185,9 @@ func (n *Node) exchange(ctx context.Context, url string) {
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.generation != generation {
+		return
+	}
 	now = time.Now()
 	if err != nil {
 		if !m.failing && ctx.Err() == nil { // once per outage
