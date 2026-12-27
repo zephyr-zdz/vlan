@@ -142,3 +142,21 @@ func TestRelaySessionLifetime(t *testing.T) {
 		}
 	})
 }
+
+func TestRelayRemovalDuringWrite(t *testing.T) {
+	n, a, b, c := relayFixture(t)
+	n.conn = relayWriter{write: func(packet []byte) (int, error) {
+		// Membership changes after authentication but before accounting.
+		n.mu.Lock()
+		n.remove(a.info.Key)
+		n.mu.Unlock()
+		return len(packet), nil
+	}}
+	message := make([]byte, 64)
+	message[0] = 4
+	frame := c.SealTunnel(wire.TypeRelay, b.info.Key, message)
+	n.handleTunnelFrame(a.info.Key, frame)
+	if s := n.relayStatus(time.Now()); s.TunnelBytes != uint64(len(frame)) || s.ActiveSessions != 0 {
+		t.Fatalf("completed write recreated a revoked pair or lost bytes: %+v", s)
+	}
+}

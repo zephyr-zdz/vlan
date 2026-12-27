@@ -20,9 +20,10 @@ func TestPrivateRelay(t *testing.T) {
 	t.Parallel()
 	var sim simnet.Network
 	a, b := addr("198.51.100.1"), addr("198.51.100.2")
-	sim.SetDrop(func(from, to netip.AddrPort) bool {
+	blockDirect := func(from, to netip.AddrPort) bool {
 		return from.Addr() == a && to.Addr() == b || from.Addr() == b && to.Addr() == a
-	})
+	}
+	sim.SetDrop(blockDirect)
 	log := slog.New(slog.DiscardHandler)
 	identity := func() *wire.Identity {
 		id, err := wire.NewIdentity()
@@ -79,6 +80,13 @@ func TestPrivateRelay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Check reset before the new relay can receive handshake retries.
+		if client == nil {
+			r := n.Status().Relay
+			if r == nil || r.Ready || r.ActiveSessions != 0 || r.TunnelBytes != 0 || r.ControlBytes != 0 {
+				t.Fatalf("unexpected initial relay status: %+v", r)
+			}
+		}
 		conn := sim.Host(ip, simnet.Open)
 		stop := run(func(ctx context.Context) error { return n.Run(ctx, conn) })
 		if client != nil {
@@ -127,8 +135,8 @@ func TestPrivateRelay(t *testing.T) {
 		if before.Version != "test" || before.Relay == nil || !before.Relay.Ready {
 			t.Fatalf("relay not ready: %s %+v", before.Version, before.Relay)
 		}
-		if kind == node.PathRelay && (before.Relay.ActiveSessions != 0 || before.Relay.TunnelBytes != 0 || before.Relay.ControlBytes == 0) {
-			t.Fatalf("want only control traffic on a fresh relay, got %+v", before.Relay)
+		if kind == node.PathRelay && before.Relay.ControlBytes == 0 {
+			t.Fatal("no forwarded probes")
 		}
 		request := udp(alice.ip, bob.ip, payload)
 		alice.fromOS <- request
@@ -145,6 +153,10 @@ func TestPrivateRelay(t *testing.T) {
 		} else if after.TunnelBytes != before.Relay.TunnelBytes {
 			t.Fatal("direct traffic counted as relayed")
 		}
+	}
+	waitForPair(node.PathRelay, "nas")
+	if r := nas.Status().Relay; r.ActiveSessions != 0 || r.ControlBytes == 0 {
+		t.Fatalf("want forwarded probes and no active sessions before data, got %+v", r)
 	}
 	exchange(node.PathRelay, "nas", "approved")
 	stopServer()
@@ -165,8 +177,10 @@ func TestPrivateRelay(t *testing.T) {
 	sim.SetDrop(nil)
 	exchange(node.PathDirect, "", "direct again")
 
-	// A recent pair can outlive the route. Removing one endpoint from
-	// the relay's own member list must drop it without waiting for idle.
+	// Direct recovery can outlast the idle timeout. Refresh the pair and
+	// verify it is active immediately before revoking an endpoint.
+	sim.SetDrop(blockDirect)
+	exchange(node.PathRelay, "nas", "before endpoint removal")
 	stopServer()
 	serve([]coord.NodeConfig{members[0], members[2]})
 	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {

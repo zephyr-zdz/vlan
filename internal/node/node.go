@@ -937,7 +937,9 @@ func (n *Node) forward(from *peer, body []byte, now time.Time) {
 // handleTunnelFrame delivers a relayed WireGuard message or passes it on.
 func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 	n.mu.Lock()
-	channel := n.server
+	// Bind accounting to the membership used to authenticate the sender,
+	// including removals during OpenTunnel or the outgoing write.
+	channel, epoch := n.server, n.relay.epoch
 	if sender != n.cfg.ServerKey {
 		p := n.peers[sender]
 		if p == nil {
@@ -953,7 +955,7 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 	}
 	n.mu.Lock()
 	now := time.Now()
-	conn, other, epoch := n.conn, n.peers[key], n.relay.epoch
+	conn, other := n.conn, n.peers[key]
 	var next netip.AddrPort
 	if typ == wire.TypeRelay && other != nil && n.willingToRelay() && other.direct.alive(now) {
 		next = other.directAddr
