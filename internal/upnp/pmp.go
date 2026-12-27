@@ -218,8 +218,9 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	}
 	external := binary.BigEndian.Uint16(answer[10:])
 	lifetime := time.Duration(binary.BigEndian.Uint32(answer[12:])) * time.Second
-	if lifetime > lease && external != 0 && binary.BigEndian.Uint16(answer[8:]) == l.port &&
-		!pmpRestarted(epoch, mapped, time.Since(observed)) {
+	// A reset invalidates the earlier address sample, but the restarted
+	// gateway may already have created this mapping.
+	if lifetime > lease && external != 0 && binary.BigEndian.Uint16(answer[8:]) == l.port {
 		l.longGrants = recordLong(l.longGrants, path, time.Now(), lifetime)
 	}
 	// Uncorrelated replies cannot set an arbitrary exclusion interval.

@@ -256,6 +256,7 @@ func TestLeaseSnapshotFence(t *testing.T) {
 func TestLeaseOversized(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x := newOwner(t, "nat-pmp", "pcp")
+		x.pmp.mapping[7] = 1 // gateway restarted after the address query
 		binary.BigEndian.PutUint32(x.pmp.mapping[12:], 3602)
 		defer x.start(t)()
 		x.tick(lease)
