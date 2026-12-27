@@ -252,3 +252,33 @@ func TestRelayProbeSharedBudget(t *testing.T) {
 		t.Fatal("silent alternative prevented refreshing the backup")
 	}
 }
+
+func TestRelayProbeDemand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, p := probeMesh(t)
+		p.active = route{}
+		start := time.Now()
+		for _, elapsed := range []time.Duration{0, punchFor, punchInterval} {
+			time.Sleep(elapsed - time.Since(start))
+			now := time.Now()
+			n.SendTunnel(p.info.Key, [][]byte{{4}})
+			refreshHops(n, now)
+			p.direct = path{}
+			p.infoAt, n.lastAck = now, now
+			n.maintain(p, now)
+			count := 0
+			for _, sent := range p.probes {
+				if sent.cold {
+					count++
+				}
+			}
+			want := coldBatch
+			if elapsed == punchFor {
+				want = 0 // repeated sends cannot extend the burst
+			}
+			if count != want {
+				t.Fatalf("after %v: %d cold transactions, want %d", elapsed, count, want)
+			}
+		}
+	})
+}

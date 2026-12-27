@@ -384,6 +384,7 @@ type peer struct {
 
 	relayCursor wire.Key
 	lastExplore time.Time
+	demandStart time.Time // rate-limit relay search when sending without a route
 
 	lastReflexive time.Time
 
@@ -643,7 +644,11 @@ func (n *Node) SendTunnel(to wire.Key, messages [][]byte) {
 	var addr netip.AddrPort
 	var relay *wire.Channel
 	if p := n.peers[to]; p != nil {
-		if now := time.Now(); now.Sub(p.heard) >= usePing {
+		now := time.Now()
+		if len(messages) > 0 && p.active.kind() == PathNone && now.Sub(p.demandStart) >= punchInterval {
+			p.demandStart = now
+		}
+		if now.Sub(p.heard) >= usePing {
 			n.check(p, now)
 		}
 		switch {

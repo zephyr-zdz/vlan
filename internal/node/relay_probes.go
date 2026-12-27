@@ -12,7 +12,7 @@ import (
 // has its own slot and schedule.
 const maxMemberPaths = 8
 
-// During a confirmed outage send up to eight first probes per half
+// During an outage or a demand burst send up to eight first probes per half
 // second. Their transactions live for probeExpiry even without a slot.
 const coldBatch = 8
 
@@ -64,7 +64,8 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 	rotate := wait == relayScan && p.active.kind() == PathDirect && best != nil &&
 		best.rtt < usePing && choices <= int(time.Minute/relayScan)
 	used := p.path(p.active)
-	cold := best == nil && used.alive(now) && used.down(now)
+	demand := p.active.kind() == PathNone && now.Sub(p.demandStart) < punchFor
+	cold := best == nil && (demand || used.alive(now) && used.down(now))
 	switch {
 	case cold:
 		interval, batch = usePing, coldBatch
