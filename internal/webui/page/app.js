@@ -34,6 +34,9 @@ const text = navigator.language.startsWith("zh") ? {
   closed: "界面程序已退出，请重新运行 vlan-ui。",
   services: "服务", self: (name) => `${name}（本机）`, exportHistory: "导出连接记录（隐去设备名）",
   names: {
+    "disabled": (p) => `本机未启用主机名管理，请用 ${p.ip}。`,
+    "pending": (p) => `主机名尚未确认，请用 ${p.ip}。`,
+    "failed": (p) => `hosts 文件更新失败，请用 ${p.ip}。`,
     "invalid": (p) => `“${p.name}”不能当作主机名使用，请用 ${p.ip}。`,
     "duplicate": (p) => `有另一台设备的名字和“${p.name}”只差大小写，请用 ${p.ip} 访问这台。`,
     "in-use": (p) => `hosts 文件里已经有 ${p.name.toLowerCase()}.vlan 的其他记录，请用 ${p.ip} 访问“${p.name}”。`,
@@ -76,6 +79,9 @@ const text = navigator.language.startsWith("zh") ? {
   closed: "The front end has exited. Run vlan-ui again.",
   services: "Services", self: (name) => `${name} (this device)`, exportHistory: "Export the history without names",
   names: {
+    "disabled": (p) => `Hosts management is disabled. Use ${p.ip}.`,
+    "pending": (p) => `The host name is pending confirmation. Use ${p.ip}.`,
+    "failed": (p) => `The hosts update failed. Use ${p.ip}.`,
     "invalid": (p) => `The name ${p.name} cannot be used in place of the IP. Use ${p.ip}.`,
     "duplicate": (p) => `The name of another device differs from ${p.name} only in case. To reach this one, use ${p.ip}.`,
     "in-use": (p) => `The hosts file has an entry of its own for ${p.name.toLowerCase()}.vlan. To reach the device ${p.name}, use ${p.ip}.`,
@@ -197,7 +203,7 @@ function connection(p) {
 
 // hostname returns the name that leads to a device, if there is one.
 function hostname(p) {
-  return !p.name_problem || p.name_problem === "short-used" ? p.name + ".vlan" : "";
+  return p.name_state === "confirmed" ? p.name + ".vlan" : "";
 }
 
 const past = (p) => history?.peers.find((h) => h.name === p.name);
@@ -344,7 +350,8 @@ function actions(p) {
   if (has(445)) all.push(windows ? copyButton(`\\\\${p.ip}`, text.copyShare) : h("a", { href: `smb://${p.ip}` }, text.files));
   if (has(5900) && mac) all.push(h("a", { href: `vnc://${p.ip}` }, text.screen));
   if (has(22)) all.push(copyButton(`ssh ${hostname(p) || p.ip}`, text.copySSH));
-  all.push(copyButton(hostname(p) || p.ip, text.copyAddress));
+  const address = hostname(p) || p.ip;
+  all.push(copyButton(address, `${text.copyAddress} · ${address}`));
   return h("div", { class: "actions" }, all);
 }
 
@@ -352,7 +359,7 @@ const exportLink = () => history && h("a", { href: "export" }, text.exportHistor
 
 function state(p) {
   const reason = explain(p);
-  const name = text.names[p.name_problem];
+  const name = text.names[p.name_problem] || text.names[p.name_state];
   return [
     h("p", { class: "state" }, lamp(colors[p.path]), h("span", null, h("b", null, connection(p)), reason && ` · ${reason}`)),
     name && h("p", { class: "state" }, lamp("warn"), h("span", null, name(p))),
