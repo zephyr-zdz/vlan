@@ -108,10 +108,13 @@ func (w Way) Lookup(ctx context.Context, network, host string) ([]netip.Addr, er
 }
 
 func (w Way) lookup(ctx context.Context, s system, network, host string) ([]netip.Addr, error) {
-	ips, err := s.lookup(ctx, network, host)
 	if _, literal := netip.ParseAddr(host); literal == nil || w.Bypass == "" {
-		return ips, err
+		return s.lookup(ctx, network, host)
 	}
+	// The DNS server of the VPN may be silent, which must not use up all the time.
+	first, cancel := context.WithTimeout(ctx, lookupTimeout)
+	ips, err := s.lookup(first, network, host)
+	cancel()
 	unmapped := func(ip netip.Addr) bool { return isInternal(ip.Unmap()) }
 	if err == nil && !slices.ContainsFunc(ips, unmapped) {
 		return ips, nil

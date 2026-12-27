@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -230,6 +231,27 @@ func TestServerIsLearned(t *testing.T) {
 	if way := m.after(0); way != (Way{}) || m.lastBound() != "" {
 		t.Errorf("after: %+v, bound %q", way, m.bound)
 	}
+}
+
+// TestLookupPastSilentServer has a VPN whose DNS server never answers.
+func TestLookupPastSilentServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := system{
+			lookup: func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+			lookupPast: func(ctx context.Context, _, _, _ string) ([]netip.Addr, error) {
+				return []netip.Addr{server}, ctx.Err()
+			},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // as the node has it
+		defer cancel()
+		got, err := Way{"utun7", "en0"}.lookup(ctx, s, "ip", "vps.example.com")
+		if err != nil || !slices.Equal(got, []netip.Addr{server}) {
+			t.Errorf("got %v, %v", got, err)
+		}
+	})
 }
 
 func TestPrimary(t *testing.T) {
