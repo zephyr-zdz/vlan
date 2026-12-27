@@ -75,6 +75,7 @@ func groups() []group {
 		{"Manage the devices, on the VPS", []command{
 			{name: "member list", summary: "list the devices of the virtual LAN", setup: memberListCommand, details: memberDetails},
 			{name: "member add", args: "NAME PUBLIC-KEY [IP]", maxArgs: 3, summary: "let a device in; picks a free IP by default", setup: memberAddCommand, details: memberDetails},
+			{name: "member rename", args: "OLD NEW", maxArgs: 2, summary: "rename a device and keep its key and IP", setup: memberRenameCommand, details: memberDetails},
 			{name: "member remove", args: "NAME", maxArgs: 1, summary: "remove a device", setup: memberRemoveCommand, details: memberDetails},
 		}},
 		{"Run in this terminal", []command{

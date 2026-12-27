@@ -279,6 +279,7 @@ go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
 | `vlan nc DEVICE PORT` | Connect to a TCP port of a device, for programs such as SSH on a node [without root rights](#on-linux-without-root-rights). |
 | `vlan logs` | Show the log of the service. `-f` keeps following it. |
 | `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within seconds. |
+| `sudo vlan member rename OLD NEW` | Rename a device on the VPS. Its key, IP and connections stay the same. |
 | `sudo vlan update` | Install the version that was published last. `-check` only looks for one. With [Homebrew](#with-homebrew), it installs the version from there instead. Not for programs that you have built yourself. |
 | `vlan service restart` | Read a configuration that you have edited. |
 | `vlan help COMMAND` | Explain a command. |

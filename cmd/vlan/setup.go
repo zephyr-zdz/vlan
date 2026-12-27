@@ -257,9 +257,6 @@ func memberAddCommand(flags *flag.FlagSet) runner {
 				"\"vlan init node\" and \"vlan status\" print the key on the device")
 		}
 		n := coord.NodeConfig{Name: args[0]}
-		if strings.ContainsFunc(n.Name, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
-			return fmt.Errorf("the name %q must not contain spaces", n.Name)
-		}
 		if err := n.PublicKey.UnmarshalText([]byte(args[1])); err != nil {
 			return err
 		}
@@ -272,10 +269,9 @@ func memberAddCommand(flags *flag.FlagSet) runner {
 			if other.PublicKey == n.PublicKey {
 				return fmt.Errorf("this key already belongs to %s, %v", other.Name, other.IP)
 			}
-			// Host names ignore case, so one of the two could not be reached by name.
-			if strings.EqualFold(other.Name, n.Name) {
-				return fmt.Errorf("the name %s is taken by %s, %v; choose another one", n.Name, other.Name, other.IP)
-			}
+		}
+		if err := m.checkName(n.Name, -1); err != nil {
+			return err
 		}
 		if len(args) == 3 {
 			if n.IP, err = netip.ParseAddr(args[2]); err != nil {
@@ -291,10 +287,60 @@ func memberAddCommand(flags *flag.FlagSet) runner {
 		if err := m.save(ctx, fmt.Sprintf("Added %s as %v", n.Name, n.IP), out); err != nil {
 			return err
 		}
-		if !hosts.Valid(n.Name) {
-			fmt.Fprintln(out, "\nThis name cannot be used in place of the IP, for example with ssh. For that it may\n"+
-				"only have the letters a to z, digits and hyphens.")
+		nameHint(out, n.Name)
+		return nil
+	}
+}
+
+// checkName skips the device being renamed, so changing only its case is fine.
+func (m *members) checkName(name string, skip int) error {
+	if strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
+		return fmt.Errorf("the name %q must not contain spaces", name)
+	}
+	for i, other := range m.config.Nodes {
+		// Host names ignore case, so one of the two could not be reached by name.
+		if i != skip && strings.EqualFold(other.Name, name) {
+			return fmt.Errorf("the name %s is taken by %s, %v; choose another one", name, other.Name, other.IP)
 		}
+	}
+	return nil
+}
+
+func nameHint(out io.Writer, name string) {
+	if !hosts.Valid(name) {
+		fmt.Fprintln(out, "\nThis name cannot be used in place of the IP, for example with ssh. For that it may\n"+
+			"only have the letters a to z, digits and hyphens.")
+	}
+}
+
+func memberRenameCommand(flags *flag.FlagSet) runner {
+	load := memberFlags(flags)
+	return func(ctx context.Context, args []string, out io.Writer) error {
+		if len(args) < 2 {
+			return errors.New("give the old and new names: vlan member rename OLD NEW")
+		}
+		old, name := args[0], args[1]
+		m, err := load(true)
+		if err != nil {
+			return err
+		}
+		defer m.release()
+		i := slices.IndexFunc(m.config.Nodes, func(n coord.NodeConfig) bool { return n.Name == old })
+		if i < 0 {
+			return fmt.Errorf("there is no device %q\nSee the names with: vlan member list", old)
+		}
+		if err := m.checkName(name, i); err != nil {
+			return err
+		}
+		if old == name {
+			fmt.Fprintf(out, "The device is already named %s.\n", old)
+			return nil
+		}
+		m.config.Nodes[i].Name = name
+		if err := m.save(ctx, fmt.Sprintf("Renamed %s to %s", old, name), out); err != nil {
+			return err
+		}
+		nameHint(out, name)
 		return nil
 	}
 }

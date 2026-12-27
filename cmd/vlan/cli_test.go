@@ -297,3 +297,53 @@ nas      10.77.0.5  unreachable   -        -     -
 		t.Errorf("a new device gets no help:\n%s", &out)
 	}
 }
+
+func TestMemberRename(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, err := cli(t, "init", "server"); err != "" {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"laptop", "desktop"} {
+		id, err := wire.NewIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cli(t, "member", "add", "-config", serverFile, name, id.Public().String()); err != "" {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	before, backup := read(serverFile), read(serverFile+".bak")
+	rename := func(args ...string) (string, string) {
+		return cli(t, append([]string{"member", "rename", "-config", serverFile}, args...)...)
+	}
+	for _, args := range [][]string{{"laptop"}, {"laptop", "desktop"}, {"laptop", "DESKTOP"}, {"laptop", "a b"}, {"laptop", strings.Repeat("a", 64)}, {"laptop", ""}} {
+		if _, err := rename(args...); err == "" {
+			t.Errorf("accepted %q", args)
+		}
+	}
+	if _, err := rename("missing", "new"); !strings.Contains(err, "vlan member list") {
+		t.Fatal(err)
+	}
+	if read(serverFile) != before || read(serverFile+".bak") != backup {
+		t.Fatal("failed rename changed the configuration or backup")
+	}
+	if out, err := rename("laptop", "Laptop"); err != "" || !strings.Contains(out, "Renamed laptop to Laptop") {
+		t.Fatal(out, err)
+	}
+	if read(serverFile) != strings.Replace(before, `"laptop"`, `"Laptop"`, 1) || read(serverFile+".bak") != before {
+		t.Fatal("unexpected change to configuration or backup")
+	}
+	if out, err := rename("Laptop", "dev_2"); err != "" || !strings.Contains(out, "cannot be used in place of the IP") {
+		t.Fatal(out, err)
+	}
+	if out, err := cli(t, "help", "member"); err != "" || !strings.Contains(out, "member rename OLD NEW") {
+		t.Fatal(out, err)
+	}
+}
