@@ -379,3 +379,67 @@ func TestServices(t *testing.T) {
 		check(0)
 	})
 }
+
+func TestRelayWithdrawal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var network simnet.Network
+		var delivered atomic.Int32
+		nodes := startWith(t, options{noRelay: 3, onTunnel: func(i int, _ []byte, from node.Source) {
+			if i == 1 && from.Origin != (wire.Key{}) {
+				delivered.Add(1)
+			}
+		}}, network.Host("203.0.113.1", simnet.Open), serverAddr,
+			network.Host(hostA.String(), simnet.Symmetric), network.Host(hostB.String(), simnet.Symmetric),
+			network.Host("198.51.100.3", simnet.FullCone), network.Host("198.51.100.4", simnet.FullCone))
+		time.Sleep(10 * time.Second)
+		dest := path(t, nodes[0], "n1").Key
+		via := path(t, nodes[0], "n2").Key
+		check := func(i int, want string) {
+			t.Helper()
+			if p := path(t, nodes[i], "n1"); p.Path != node.PathRelay || p.Via != want {
+				t.Fatalf("n%d to n1 via %s: got %+v", i, want, p)
+			}
+			message := make([]byte, 64)
+			message[0] = 4
+			delivered.Store(0)
+			nodes[i].SendTunnel(dest, [][]byte{message})
+			time.Sleep(100 * time.Millisecond)
+			if delivered.Load() != 1 {
+				t.Fatalf("no delivery from n%d via %s", i, want)
+			}
+		}
+		check(0, "n2")
+		node.SetNoRelay(nodes[3], false)
+		node.SetNoRelay(nodes[2], true)
+		time.Sleep(6 * time.Second)
+		check(0, "n3")
+		if offer, candidate := node.RelayCandidate(nodes[0], dest, via); offer == nil || *offer || candidate {
+			t.Fatal("refusing member still probed as a relay or missing refusal")
+		}
+
+		// Make the refusing member itself depend on n3.
+		laptop := netip.MustParseAddr("198.51.100.3")
+		network.SetDrop(func(from, to netip.AddrPort) bool {
+			return from.Addr() == laptop && to.Addr() == hostB || from.Addr() == hostB && to.Addr() == laptop
+		})
+		time.Sleep(15 * time.Second)
+		check(2, "n3")
+
+		// Sleep through the announcement lifetime, then resume with forwarding enabled.
+		network.SetDrop(func(from, to netip.AddrPort) bool { return from.Addr() == laptop || to.Addr() == laptop })
+		time.Sleep(15 * time.Second)
+		if offer, _ := node.RelayCandidate(nodes[0], dest, via); offer != nil {
+			t.Fatal("sleeping member retained refusal")
+		}
+		node.SetNoRelay(nodes[2], false)
+		network.SetDrop(nil)
+		time.Sleep(90 * time.Second)
+		if offer, candidate := node.RelayCandidate(nodes[0], dest, via); offer == nil || !*offer || !candidate {
+			t.Fatal("resumed member not probed")
+		}
+		backup := netip.MustParseAddr("198.51.100.4")
+		network.SetDrop(func(from, to netip.AddrPort) bool { return from.Addr() == backup || to.Addr() == backup })
+		time.Sleep(15 * time.Second)
+		check(0, "n2")
+	})
+}

@@ -374,6 +374,8 @@ type peer struct {
 	directAddr netip.AddrPort
 	direct     path
 	relays     map[wire.Key]*path
+	relayOffer *bool
+	relayProbe time.Time
 	active     route
 	punchStart time.Time
 	lastPunch  time.Time
@@ -896,13 +898,17 @@ func (n *Node) handleRelayed(via wire.Key, body []byte) {
 	}
 }
 
+// willingToRelay is the local policy for both forwarding paths and Pongs.
+// Call with n.mu held so future pauses and budgets can use the same decision.
+func (n *Node) willingToRelay() bool { return !n.cfg.NoRelay }
+
 // forward relays a packet from one peer to another. Both must be connected to
 // this node directly, so a packet crosses at most one peer and cannot loop.
 func (n *Node) forward(from *peer, body []byte, now time.Time) {
 	key, inner, ok := wire.ParseRelayBody(body)
 	sender, sealed := wire.Sender(inner)
 	to := n.peers[key]
-	if n.cfg.NoRelay || !ok || !sealed || sender != from.info.Key || to == nil || to == from || !to.direct.alive(now) {
+	if !n.willingToRelay() || !ok || !sealed || sender != from.info.Key || to == nil || to == from || !to.direct.alive(now) {
 		return
 	}
 	n.write(to.directAddr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(sender, inner)))
@@ -929,7 +935,7 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 	now := time.Now()
 	conn, other := n.conn, n.peers[key]
 	var next netip.AddrPort
-	if other != nil && other.direct.alive(now) {
+	if typ == wire.TypeRelay && other != nil && n.willingToRelay() && other.direct.alive(now) {
 		next = other.directAddr
 	}
 	if other != nil && typ == wire.TypeRelayed {
@@ -945,7 +951,7 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 		if n.cfg.OnTunnel != nil {
 			n.cfg.OnTunnel(message, Source{Origin: key})
 		}
-	case !n.cfg.NoRelay && sender != n.cfg.ServerKey && next.IsValid():
+	case sender != n.cfg.ServerKey && next.IsValid():
 		n.writeTo(conn, next, other.channel.SealTunnel(wire.TypeRelayed, sender, message))
 	}
 }
@@ -1008,14 +1014,19 @@ func (n *Node) remove(key wire.Key) {
 	p := n.peers[key]
 	delete(n.peers, key)
 	n.cfg.Log.Warn("peer removed from the network", "peer", p.info.Name, "ip", p.info.IP)
+	n.forgetRelay(key, time.Now())
+	n.notify()
+}
+
+// forgetRelay also cancels probes so late answers cannot revive a withdrawn path.
+func (n *Node) forgetRelay(key wire.Key, now time.Time) {
 	for _, other := range n.peers {
 		delete(other.relays, key)
 		maps.DeleteFunc(other.probes, func(_ uint64, sent probe) bool { return sent.route.via == key })
 		if other.active.via == key {
-			n.choose(other, time.Now())
+			n.choose(other, now)
 		}
 	}
-	n.notify()
 }
 
 func (n *Node) handlePeerInfo(info wire.Peer) {
@@ -1065,6 +1076,22 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 	n.maintain(p, now)
 }
 
+// relayWillingness returns nil for legacy peers and expired announcements.
+func (p *peer) relayWillingness(now time.Time) *bool {
+	if now.Sub(p.relayProbe) >= pathTimeout {
+		return nil
+	}
+	return p.relayOffer
+}
+
+func (p *peer) canRelay(now time.Time) bool {
+	if p == nil || !p.direct.alive(now) {
+		return false
+	}
+	offer := p.relayWillingness(now)
+	return offer == nil || *offer
+}
+
 // handlePeer processes a packet that a peer sealed and that arrived over from.
 func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 	p := n.peers[key]
@@ -1082,7 +1109,7 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		if json.Unmarshal(body, &ping) != nil {
 			return
 		}
-		pong := wire.Pong{Tx: ping.Tx, Version: n.cfg.Version, Country: n.country, OffersRev: wire.OffersRev(n.cfg.Offers)}
+		pong := wire.Pong{Tx: ping.Tx, Relay: new(n.willingToRelay()), Version: n.cfg.Version, Country: n.country, OffersRev: wire.OffersRev(n.cfg.Offers)}
 		if ping.Offers {
 			pong.Offers = n.cfg.Offers
 		}
@@ -1105,6 +1132,17 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 			return
 		}
 		delete(p.probes, pong.Tx)
+		if now.Sub(sent.sent) > probeExpiry {
+			return
+		}
+		// Order announcements by our probe clock, even across different paths.
+		if sent.sent.After(p.relayProbe) {
+			old := p.relayWillingness(now)
+			p.relayProbe, p.relayOffer = sent.sent, pong.Relay
+			if pong.Relay != nil && !*pong.Relay && (old == nil || *old) {
+				n.forgetRelay(key, now)
+			}
+		}
 		p.services, p.os = pong.Services, harmless(pong.OS)
 		p.version, p.country = harmless(pong.Version), harmless(pong.Country)
 		p.handleOffers(pong)
@@ -1262,7 +1300,7 @@ func (n *Node) choose(p *peer, now time.Time) {
 		direct = p.direct.cost()
 	}
 	for via, r := range p.relays {
-		if !usable(r) || via != n.cfg.ServerKey && !n.peers[via].direct.alive(now) {
+		if !usable(r) || via != n.cfg.ServerKey && !n.peers[via].canRelay(now) {
 			continue
 		}
 		cost := r.cost() + relayPenalty
@@ -1283,7 +1321,10 @@ func (n *Node) choose(p *peer, now time.Time) {
 	case direct != never:
 		next.addr = p.directAddr
 	case failing:
-		return // nothing better is known, so hope for the best until it times out
+		// Wait for proof of a better route, unless the first hop is gone.
+		if p.active.kind() != PathRelay || p.active.via == n.cfg.ServerKey || n.peers[p.active.via].canRelay(now) {
+			return
+		}
 	}
 	reason := n.changeReason(p, next, now)
 	before := Change{Time: now, Reason: reason}
@@ -1486,7 +1527,7 @@ func (n *Node) maintain(p *peer, now time.Time) {
 		n.pingRelay(p, n.cfg.ServerKey, serverWait, now)
 	}
 	for via, relay := range n.peers {
-		if relay != p && relay.direct.alive(now) {
+		if relay != p && relay.canRelay(now) {
 			n.pingRelay(p, via, scanWait, now)
 		}
 	}
