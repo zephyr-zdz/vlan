@@ -58,6 +58,11 @@ type Config struct {
 	Mailbox string
 }
 
+type observation struct {
+	addr netip.AddrPort
+	seen time.Time
+}
+
 type member struct {
 	NodeConfig
 	channel   *wire.Channel
@@ -69,7 +74,7 @@ type member struct {
 	local     []netip.AddrPort
 	// Track observations independently for IPv4 (0) and IPv6 (1). A slower
 	// registration on one family still tells us its own observed endpoint.
-	observed [2]netip.AddrPort
+	observed [2][2]observation // two public addresses per family, plus up to 12 local
 	lastTime [2]int64
 }
 
@@ -253,9 +258,11 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 		s.log.Debug("dropped stale registration", "node", m.Name, "from", src)
 		return
 	}
-	wasOnline, before := m.online(), m.endpoints()
+	// Compare with what peers heard at the last registration, so expiration
+	// of an old observation is announced exactly once.
+	wasOnline, before := m.online(), m.endpoints(m.lastSeen)
 	if !wasOnline {
-		m.observed = [2]netip.AddrPort{}
+		m.observed = [2][2]observation{}
 		m.relayAddr = netip.AddrPort{}
 		before = nil
 	}
@@ -269,7 +276,7 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	} else if m.relayAddr.IsValid() && m.relayAddr.Addr().Is6() == src.Addr().Is6() {
 		m.relayAddr, m.relaySeen = src, m.lastSeen
 	}
-	m.observed[family] = src
+	m.observe(family, src)
 	m.local = m.local[:0]
 	for _, e := range r.Endpoints {
 		if e = wire.Normalize(e); wire.UsableEndpoint(e) && len(m.local) < maxLocalEndpoints {
@@ -280,9 +287,10 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	s.send(conn, m, wire.TypeRegistered, wire.Registered{
 		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay, Members: s.keys, Mailbox: s.mailbox,
 	})
-	changed := !wasOnline || !slices.Equal(before, m.endpoints())
+	after := m.endpoints(m.lastSeen)
+	changed := !wasOnline || !slices.Equal(before, after)
 	if changed {
-		s.log.Info("node endpoints", "node", m.Name, "observed", src, "all", m.endpoints())
+		s.log.Info("node endpoints", "node", m.Name, "observed", src, "all", after)
 	}
 	for _, other := range s.members {
 		if other == m || !other.online() {
@@ -299,19 +307,39 @@ func (m *member) online() bool {
 	return !m.lastSeen.IsZero() && time.Since(m.lastSeen) < onlineFor
 }
 
-func (m *member) endpoints() []netip.AddrPort {
+// Keep the order stable when a NAT alternates between public addresses.
+// A new port on the same IP replaces its previous mapping in place.
+func (m *member) observe(family int, src netip.AddrPort) {
+	slots := &m.observed[family]
+	replace := &slots[0]
+	for i := range slots {
+		if slots[i].addr.Addr() == src.Addr() {
+			replace = &slots[i]
+			break
+		}
+		if slots[i].seen.Before(replace.seen) {
+			replace = &slots[i]
+		}
+	}
+	*replace = observation{src, m.lastSeen}
+}
+
+func (m *member) endpoints(at time.Time) []netip.AddrPort {
 	all := slices.Clone(m.local)
-	for _, e := range m.observed {
-		if e.IsValid() && !slices.Contains(all, e) {
-			all = append(all, e)
+	for _, family := range m.observed {
+		for _, e := range family {
+			if e.addr.IsValid() && at.Sub(e.seen) < onlineFor && !slices.Contains(all, e.addr) {
+				all = append(all, e.addr)
+			}
 		}
 	}
 	return all
 }
 
 func (m *member) record() wire.Peer {
+	now := time.Now()
 	return wire.Peer{
-		Time: time.Now().UnixNano(), Key: m.PublicKey, Name: m.Name, IP: m.IP, Endpoints: m.endpoints(),
+		Time: now.UnixNano(), Key: m.PublicKey, Name: m.Name, IP: m.IP, Endpoints: m.endpoints(now),
 	}
 }
 

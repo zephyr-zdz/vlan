@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -162,6 +163,57 @@ func TestIntroducesPeersAndRelays(t *testing.T) {
 	if len(conn.sent) != 0 {
 		t.Fatal("relayed although relaying is off")
 	}
+}
+
+func TestNATPoolObservations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, a, b, key := setup(t)
+		var conn recorder
+		s.handle(&conn, addrA, register(t, a, 1))
+		var seq int64
+		announce := func(src netip.AddrPort, changed bool) {
+			t.Helper()
+			time.Sleep(time.Millisecond)
+			seq++
+			conn.sent = nil
+			s.handle(&conn, src, register(t, b, seq))
+			if len(conn.sent) < 2 || conn.sent[0].to != src || conn.sent[1].to != src {
+				t.Fatal("registration replies must go to the current address")
+			}
+			if (len(conn.sent) == 3) != changed || len(conn.sent) > 3 {
+				t.Fatalf("registration %d: got %d packets, expected broadcast=%v", seq, len(conn.sent), changed)
+			}
+		}
+		want := func(addrs ...netip.AddrPort) {
+			t.Helper()
+			if got := s.members[key].record().Endpoints; !slices.Equal(got, addrs) {
+				t.Fatalf("got %v, want %v", got, addrs)
+			}
+		}
+		alt := netip.MustParseAddrPort("198.51.100.3:2")
+		v6 := netip.MustParseAddrPort("[2001:db8::2]:2")
+		announce(addrB, true)
+		announce(alt, true)
+		announce(v6, true)
+		for range 20 {
+			announce(addrB, false)
+			announce(alt, false)
+			want(addrB, alt, v6)
+		}
+		third := netip.MustParseAddrPort("198.51.100.4:2")
+		announce(third, true) // evict the least recently seen IPv4 address
+		want(third, alt, v6)
+		moved := netip.AddrPortFrom(third.Addr(), 88)
+		announce(moved, true)
+		want(moved, alt, v6)
+		time.Sleep(50 * time.Second)
+		s.handle(&conn, addrA, register(t, a, 2))
+		announce(moved, false)
+		time.Sleep(31 * time.Second)
+		want(moved)           // fresh records omit expired observations
+		announce(moved, true) // tell existing peers about the expiration once
+		announce(moved, false)
+	})
 }
 
 func TestDualStackRelay(t *testing.T) {
