@@ -205,3 +205,79 @@ func TestPauseOffline(t *testing.T) {
 		t.Fatal("request left behind")
 	}
 }
+
+func TestPauseRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows control requires the installed service ACL")
+	}
+	ledger, p := pauseFixture(t)
+	if err := os.Chmod(filepath.Dir(ledger), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	done := make(chan struct{})
+	var result error
+	go func() {
+		defer close(done)
+		result = servePause(ctx, ledger, p, func() node.Status {
+			// Force reply publication to fail after a successful save.
+			return node.Status{Relay: &node.RelayStatus{Reason: strings.Repeat("x", 4097)}}
+		})
+	}()
+	defer func() { cancel(); <-done }()
+	marker := ledger + ".control"
+	wait := func(previous nonce) nonce {
+		t.Helper()
+		for ctx.Err() == nil {
+			var reply pauseReply
+			if readPause(marker, &reply) && reply.Slot != previous {
+				return reply.Slot
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatal("no fresh slot")
+		return nonce{}
+	}
+	slot := wait(nonce{})
+	r := pauseRequest{Slot: slot, ID: freshNonce(), Issued: time.Now().UnixNano(), Action: "pause", Duration: time.Minute}
+	// Simulate a client dying after link but before removing the first name.
+	if err := publishPause(ledger+".temp", r, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(ledger+".temp", requestFile(ledger, slot)); err != nil {
+		t.Fatal(err)
+	}
+	r.Slot = wait(slot)
+	if !p.Status(true).Until.IsZero() {
+		t.Fatal("accepted an unfinished request")
+	}
+	r.ID, r.Issued = freshNonce(), time.Now().UnixNano()
+	if err := publishPause(requestFile(ledger, r.Slot), r, false); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if result != errControl || p.Status(true).Reason != "paused" {
+		t.Fatal("expected saved change with failed reply", result)
+	}
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatal("stale marker after failed reply")
+	}
+}
+
+func TestPauseSharing(t *testing.T) {
+	calls := 0
+	err := retrySharing(func() error {
+		calls++
+		if calls == 1 {
+			return os.ErrPermission
+		}
+		return nil
+	})
+	if runtime.GOOS == "windows" {
+		if calls != 2 || err != nil {
+			t.Fatal(calls, err)
+		}
+	} else if calls != 1 || err != os.ErrPermission {
+		t.Fatal(calls, err)
+	}
+}

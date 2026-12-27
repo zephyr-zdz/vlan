@@ -114,6 +114,11 @@ profile across machines or point multiple profiles at the same state name.
   from the future or older than five seconds. It replaces the reply
   after processing and rotates the slot, including on restart. Files
   left over by a crash cannot authorize commands in a later run.
+  An unreadable request occupies its slot for about five seconds before
+  the daemon rotates it. Orphaned files can remain on disk. A damaged
+  or incompatible marker disables control. Stop the node and inspect
+  the private directory before moving aside only the affected
+  `.relay.control` marker. Preserve the ledger and restart the node.
 - The client waits up to five seconds for a matching receipt. Success
   means the daemon synced the change and sampled the reported state.
   A timeout, lost reply, concurrent change or restart can leave the

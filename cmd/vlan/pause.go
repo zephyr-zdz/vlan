@@ -75,6 +75,22 @@ func readPause(path string, value any) bool {
 	return err == nil && bytes.Equal(encoded, data)
 }
 
+// Windows readers may briefly deny delete sharing. Retry the filesystem
+// operation only, never the policy change.
+func retrySharing(op func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := op()
+		if err == nil || runtime.GOOS != "windows" || attempt == 4 {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func removeControl(path string) error {
+	return retrySharing(func() error { return os.Remove(path) })
+}
+
 // Publish only a complete private file. The daemon alone replaces the
 // reply. Racing clients cannot replace an already published request.
 func publishPause(path string, value any, reply bool) error {
@@ -83,14 +99,19 @@ func publishPause(path string, value any, reply bool) error {
 		return errControl
 	}
 	data, err := json.Marshal(value)
-	if err != nil {
+	if err != nil || len(data) > 4096 {
 		return errControl
 	}
 	f, err := os.CreateTemp(dir, ".vlan-pause-")
 	if err != nil {
 		return errControl
 	}
-	defer os.Remove(f.Name())
+	cleanup := true
+	defer func() {
+		if cleanup {
+			removeControl(f.Name())
+		}
+	}()
 	_, err = f.Write(data)
 	if f.Close() != nil || err != nil || !privateBudgetFile(f.Name()) {
 		return errControl
@@ -100,17 +121,18 @@ func publishPause(path string, value any, reply bool) error {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) && (!readPause(path, &old) || old.Version != pauseVersion) {
 			return errControl
 		}
-		// A Windows reader can briefly hold the old reply without delete
-		// sharing. Retry replacement only, never the ledger operation.
-		for attempt := 0; ; attempt++ {
-			err = os.Rename(f.Name(), path)
-			if err == nil || runtime.GOOS != "windows" || attempt == 4 {
-				return err
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		err := retrySharing(func() error { return os.Rename(f.Name(), path) })
+		cleanup = err != nil
+		return err
 	}
-	return os.Link(f.Name(), path)
+	if err := os.Link(f.Name(), path); err != nil {
+		return err
+	}
+	cleanup = false
+	if removeControl(f.Name()) != nil {
+		return errControl
+	}
+	return nil
 }
 
 func applyPause(p *allowance.Policy, slot nonce, r pauseRequest, now time.Time) bool {
@@ -145,9 +167,10 @@ func servePause(ctx context.Context, ledger string, p *allowance.Policy, status 
 	defer func() {
 		var last pauseReply
 		if privateBudgetDir(filepath.Dir(ledger)) && readPause(marker, &last) && last.Slot == reply.Slot && last.Version == pauseVersion {
-			os.Remove(marker)
+			removeControl(marker)
 		}
 	}()
+	var unreadableSince time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -156,6 +179,7 @@ func servePause(ctx context.Context, ledger string, p *allowance.Policy, status 
 		}
 		path := requestFile(ledger, reply.Slot)
 		if _, err := os.Lstat(path); err != nil {
+			unreadableSince = time.Time{}
 			continue
 		}
 		if !privateBudgetDir(filepath.Dir(ledger)) || !privateBudgetFile(ledger) {
@@ -165,9 +189,18 @@ func servePause(ctx context.Context, ledger string, p *allowance.Policy, status 
 			return errControl
 		}
 		var req pauseRequest
-		if !readPause(path, &req) || ctx.Err() != nil {
-			continue
+		valid := readPause(path, &req)
+		if !valid {
+			// A crash between link and unlink can leave two names forever.
+			// Retire this slot without trusting or deleting the file.
+			if unreadableSince.IsZero() {
+				unreadableSince = time.Now()
+			}
+			if time.Since(unreadableSince) < requestLife {
+				continue
+			}
 		}
+		unreadableSince = time.Time{}
 		var current pauseReply
 		if !readPause(marker, &current) || current.Version != pauseVersion || current.Slot != reply.Slot {
 			return errControl
@@ -175,11 +208,16 @@ func servePause(ctx context.Context, ledger string, p *allowance.Policy, status 
 		if ctx.Err() != nil {
 			return nil
 		}
-		applied := applyPause(p, reply.Slot, req, time.Now())
-		reply = pauseReply{Version: pauseVersion, Slot: freshNonce(), Receipt: req.ID, Applied: applied, Relay: status().Relay}
-		if err := publishPause(marker, reply, true); err != nil {
+		next := pauseReply{Version: pauseVersion, Slot: freshNonce()}
+		if valid {
+			next.Receipt = req.ID
+			next.Applied = applyPause(p, reply.Slot, req, time.Now())
+			next.Relay = status().Relay
+		}
+		if err := publishPause(marker, next, true); err != nil {
 			return errControl
 		}
+		reply = next
 	}
 }
 
@@ -221,7 +259,7 @@ func relayChange(f *flag.FlagSet, action string) runner {
 		defer func() {
 			var own pauseRequest
 			if privateBudgetDir(filepath.Dir(ledger)) && readPause(path, &own) && own == req {
-				os.Remove(path)
+				removeControl(path)
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, requestLife)
