@@ -96,22 +96,35 @@ func MachineID(path string) string {
 // userSocket returns the socket for a node that an ordinary user runs. On Linux it is in a
 // directory that belongs to this machine, because some machines share the home directory.
 func userSocket() (string, error) {
+	var home string
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		home, _ = os.UserHomeDir()
+	}
+	return userSocketAt(home, RuntimeDir(), "/etc/machine-id")
+}
+
+func userSocketAt(home, dir, machineFile string) (string, error) {
 	// A standalone user node can start before login and outlive the runtime
 	// directory. Its installation is bound to this machine, even on shared homes.
-	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
-		if home, err := os.UserHomeDir(); err == nil {
-			dir := filepath.Join(home, ".config", "vlan")
-			if id, err := os.ReadFile(filepath.Join(dir, "daemon")); err == nil {
-				if len(id) == 0 || string(id) != MachineID("/etc/machine-id") {
-					return "", errors.New("cannot confirm that the standalone node belongs to this machine")
-				}
-				return filepath.Join(dir, "control.sock"), nil
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return "", err
+	if home != "" {
+		shared := filepath.Join(home, ".config", "vlan")
+		if id, err := os.ReadFile(filepath.Join(shared, "daemon")); err == nil {
+			machine := MachineID(machineFile)
+			if machine == "" || len(id) == 0 || string(id) == "uninitialized" {
+				return "", errors.New("cannot confirm that the standalone node belongs to this machine")
 			}
+			if string(id) == machine {
+				return filepath.Join(shared, "control.sock"), nil
+			}
+			// A different host can run its own node with a local runtime
+			// directory. Never fall back to the other host's socket.
+			if dir == "" || filepath.Join(dir, "vlan") == shared {
+				return "", errors.New("another machine owns the shared node; a local runtime directory is required")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
 	}
-	dir := RuntimeDir()
 	if dir == "" {
 		var err error
 		if dir, err = os.UserConfigDir(); err != nil {

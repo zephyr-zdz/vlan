@@ -177,6 +177,42 @@ func TestConnectNeedsNodeWithoutInterface(t *testing.T) {
 	}
 }
 
+func TestSharedHomeSocket(t *testing.T) {
+	home, local := t.TempDir(), t.TempDir()
+	dir := filepath.Join(home, ".config", "vlan")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	machine := filepath.Join(local, "machine-id")
+	localSocket := filepath.Join(local, "vlan", "control.sock")
+	sharedSocket := filepath.Join(dir, "control.sock")
+	if got, err := userSocketAt(home, local, machine); err != nil || got != localSocket {
+		t.Fatalf("no installation: %q, %v", got, err)
+	}
+	for _, tt := range []struct{ marker, host, runtimeDir, want string }{
+		{"a", "a", local, sharedSocket},
+		{"a", "a", "", sharedSocket},
+		{"a", "b", local, localSocket},
+		{"a", "b", "", ""},
+		{"a", "b", filepath.Dir(dir), ""},
+		{"", "", local, ""},
+		{"a", "", local, ""},
+		{"uninitialized", "a", local, ""},
+		{"a", "uninitialized", local, ""},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "daemon"), []byte(tt.marker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(machine, []byte(tt.host+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := userSocketAt(home, tt.runtimeDir, machine)
+		if got != tt.want || (err == nil) != (tt.want != "") {
+			t.Errorf("marker %q host %q directory %q: got %q, %v, want %q", tt.marker, tt.host, tt.runtimeDir, got, err, tt.want)
+		}
+	}
+}
+
 // The node of another user must not hide the one of this user.
 func TestChooseSocket(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
