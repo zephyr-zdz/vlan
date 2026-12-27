@@ -107,6 +107,10 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 	if found {
 		i++
 	}
+	// Reserve one slot for a cold answer. If all spares still have
+	// outstanding transactions, keep exploring outside the table but
+	// let those spares expire. A short lap must not pin them forever.
+	room := !cold || n.makeRelayRoom(p, warm, now)
 	left := batch
 next:
 	for range min(len(n.relayPool), maxMemberPaths+1) {
@@ -122,7 +126,7 @@ next:
 			continue
 		}
 		if r := p.relays[via]; r != nil {
-			if now.Sub(r.lastPing) < wait {
+			if !room || now.Sub(r.lastPing) < wait {
 				continue
 			}
 			n.pingRelay(p, via, wait, now)

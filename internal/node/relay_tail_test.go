@@ -13,15 +13,17 @@ import (
 // Use #89's real selector and responders, but isolate the destination from
 // every second hop. Open only the last relay in the actual cyclic order.
 func TestRelayLastHop(t *testing.T) {
-	for _, rtt := range []time.Duration{40 * time.Millisecond, 2800 * time.Millisecond} {
-		t.Run(rtt.String(), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { lastHop(t, rtt) })
-		})
+	for _, size := range []int{20, 70} {
+		for _, rtt := range []time.Duration{40 * time.Millisecond, 2800 * time.Millisecond} {
+			t.Run(fmt.Sprintf("%d/%s", size, rtt), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) { lastHop(t, size, rtt) })
+			})
+		}
 	}
 }
 
-func lastHop(t *testing.T, rtt time.Duration) {
-	m := newScaleMesh(t, 70)
+func lastHop(t *testing.T, size int, rtt time.Duration) {
+	m := newScaleMesh(t, size)
 	src, dst := scaleAddr(0), scaleAddr(1)
 	m.net.SetDrop(func(a, b netip.AddrPort) bool { return (a == dst || b == dst) && a != src && b != src })
 	time.Sleep(15250 * time.Millisecond)
@@ -30,11 +32,25 @@ func lastHop(t *testing.T, rtt time.Duration) {
 	target := m.key(1)
 	n.mu.Lock()
 	p := n.peers[target]
+	if size == 20 {
+		// Force the last hop outside the full table. The short rotation
+		// can otherwise refresh every occupied slot before one expires.
+		for _, via := range n.relayPool {
+			if via != target && p.relays[via] == nil {
+				p.relayCursor = via
+				break
+			}
+		}
+		if len(p.relays) != maxMemberPaths || p.relays[p.relayCursor] != nil {
+			n.mu.Unlock()
+			t.Fatal("expected a full table and untracked winner")
+		}
+	}
 	last := p.relayCursor
 	n.mu.Unlock()
 	var winner netip.AddrPort
 	channels := map[netip.AddrPort]*wire.Channel{}
-	for i := 2; i < 70; i++ {
+	for i := 2; i < size; i++ {
 		channels[scaleAddr(i)] = m.nodes[i].peers[m.key(0)].channel
 		if m.key(i) == last {
 			winner = scaleAddr(i)
@@ -89,7 +105,7 @@ func lastHop(t *testing.T, rtt time.Duration) {
 			r := p.relays[last]
 			proved := p.active.via == last && r.alive(time.Now()) && r.rtt == rtt
 			n.mu.Unlock()
-			if first != 68 || !proved {
+			if first != size-2 || !proved {
 				t.Fatalf("winner rank=%d proved=%t", first, proved)
 			}
 			t.Logf("delivery=%v distinct=%d probes=%d", time.Since(start), first, attempts)
