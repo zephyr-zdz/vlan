@@ -767,14 +767,18 @@ Implemented in M1:
   A binary search locates the start. Then at most nine entries are checked.
   A membership change does not reset the cursor. Sharing the list keeps relay discovery
   at O(N log N) per tick across N peers.
-- Besides the active path, keep one backup warm by probing the lowest measured
-  cost among usable member alternatives every 8 s. Retry an overdue refresh
-  once while the path is suspect. Try one more member every 8 s or, for
-  small pools, spread the alternatives across a minute (60 s divided
-  by the pool size less two, with a minimum divisor of one). Without a measured
+- With healthy direct UDP and a measured backup below 500 ms RTT, share
+  one probe between refresh and exploration when the eligible alternatives
+  fit in a minute at 8 s spacing. Rotate every 60 s divided by the number
+  of alternatives, capped at 10 s. A successful probe supplies fresh
+  backup evidence. If the alternative stays silent for 500 ms, refresh
+  the proven path when due.
+- Otherwise probe the lowest-cost usable backup every 8 s and explore one
+  other member every 60 s divided by the remaining alternatives, at least
+  8 s apart. Retry an overdue refresh once while suspect. Without a measured
   backup try one every 2 s. A missing, suspect, closely examined or lossy
   (over 2%) active path allows up to two exploration probes every 500 ms.
-  Only real probes contribute loss samples. Existing path quality and outage
+  Only actual probes contribute loss samples. Existing quality and outage
   proof rules also apply to new discoveries.
 - Retain at most eight member paths per destination, including active, spare
   and pending paths. Replace only spares whose transactions have expired,
