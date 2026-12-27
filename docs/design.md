@@ -607,6 +607,12 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   router has no public address itself. On Linux it also asks the default gateway directly,
   because a firewall such as ufw drops answers to the multicast. Only the URL of the
   device that answered is asked.
+- On a change of network the node registers again and rechecks working
+  direct paths and active relays without restarting the tunnel. Missing
+  direct paths start punching. The node drops old observations, unanswered
+  probes and pending registrations. A lookup or mailbox reply that started
+  on the old network cannot supply addresses for the new one. Membership
+  and the timestamps used to order messages survive the move.
 - Interfaces of other VPNs (ZeroTier, Tailscale, WireGuard and generic tunnels) are
   skipped, by name. A path through one would look direct but depend on it.
 - On macOS, a VPN or proxy that takes all traffic would also take that of the node
