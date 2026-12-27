@@ -112,13 +112,19 @@ func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 		var result pcpResult
 		if errors.As(err, &result) {
 			l.holdUntil = prior
-			if renewal && pcpRestarted(l.epoch, binary.BigEndian.Uint32(answer[8:]), received.Sub(l.observed)) {
+			if result == 1 || result == 4 || (renewal && pcpRestarted(l.epoch, reply.epoch, received.Sub(l.observed))) {
 				l.withdraw()
 			}
 		}
 		return pmpGrant{}, err
 	}
+	// A correlated success can grant more than we requested. Do not
+	// publish it, but exclude replacements for its actual lifetime.
 	l.holdUntil = received.Add(reply.lifetime)
+	if reply.lifetime > lease {
+		l.withdraw()
+		return pmpGrant{}, errPCPReply
+	}
 	if renewal && pcpRestarted(l.epoch, reply.epoch, received.Sub(l.observed)) {
 		l.withdraw()
 		return pmpGrant{}, errPCPEpoch
@@ -167,7 +173,13 @@ type pcpReply struct {
 }
 
 func (l *pcpLease) parse(b []byte) (pcpReply, error) {
-	if len(b) < 24 || len(b) > pcpMax || len(b)%4 != 0 || b[0] != 2 || b[1] != 128|pcpMap {
+	// A NAT-PMP-only gateway rejects PCP with its version-zero header.
+	if len(b) == 8 && b[0] == 0 && (b[1] == 128 || b[1] == 128|pcpMap) && binary.BigEndian.Uint16(b[2:]) == 1 {
+		return pcpReply{}, pcpResult(1)
+	}
+	// A version refusal can advertise the server's supported version.
+	if len(b) < 24 || len(b) > pcpMax || len(b)%4 != 0 || b[1] != 128|pcpMap ||
+		b[0] == 0 || (b[0] != 2 && b[3] != 1) {
 		return pcpReply{}, errPCPReply
 	}
 	// Unsupported version or opcode can carry just the common header.
@@ -182,22 +194,22 @@ func (l *pcpLease) parse(b []byte) (pcpReply, error) {
 		return pcpReply{}, errPCPReply
 	}
 	if b[3] != 0 {
-		return pcpReply{}, pcpResult(b[3])
+		return pcpReply{epoch: binary.BigEndian.Uint32(b[8:])}, pcpResult(b[3])
 	}
 	ip := netip.AddrFrom16([16]byte(b[44:]))
 	port := binary.BigEndian.Uint16(b[42:])
 	lifetime := time.Duration(binary.BigEndian.Uint32(b[4:])) * time.Second
-	if !ip.Is4In6() || port == 0 || lifetime == 0 || lifetime > lease {
+	if !ip.Is4In6() || port == 0 || lifetime == 0 {
 		return pcpReply{}, errPCPReply
 	}
 	return pcpReply{binary.BigEndian.Uint32(b[8:]), netip.AddrPortFrom(ip.Unmap(), port), lifetime}, nil
 }
 
-// No options are requested. Skip only optional codes with complete
-// four-byte headers, payloads and alignment padding.
+// The mandatory bit is for requests. Ignore unknown response options
+// after framing checks. Never accept an unsolicited THIRD_PARTY mapping.
 func pcpOptions(b []byte) bool {
 	for len(b) > 0 {
-		if len(b) < 4 || b[0] < 128 {
+		if len(b) < 4 || b[0] == 1 {
 			return false
 		}
 		n := 4 + int(binary.BigEndian.Uint16(b[2:]))

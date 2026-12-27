@@ -636,9 +636,11 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   renewal can preserve a valid candidate only until its confirmed expiry.
   An uncertain allocation blocks switching protocols for the requested
   hour. A matching refusal on the first attempt does not extend that hold.
-  A grant on a private WAN is never published. The backend sends no
-  deletes. Tests use synthetic packets and loopback only. They establish
-  neither hardware interoperability nor end-to-end reachability.
+  A confirmed grant longer than requested blocks replacement for its
+  actual lifetime. Neither such a grant nor a private WAN address is
+  published. The backend sends no deletes. Tests use synthetic packets
+  and loopback only. Hardware interoperability and end-to-end
+  reachability remain unverified.
 - On a change of network the node registers again and rechecks working
   direct paths and active relays without restarting the tunnel. Missing
   direct paths start punching. The node drops old observations, unanswered

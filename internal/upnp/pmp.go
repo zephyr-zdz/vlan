@@ -320,7 +320,8 @@ func gatewayUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, reques
 		}
 		n, err := conn.Read(buf[:])
 		if err == nil {
-			if attempt > 0 && n >= 4 && binary.BigEndian.Uint16(buf[2:]) != 0 {
+			// PCP reserves byte 2. Only NAT-PMP has a 16-bit result.
+			if attempt > 0 && n >= 4 && (buf[3] != 0 || (buf[0] == 0 && buf[2] != 0)) {
 				// A refusal of a retry cannot rule out earlier success.
 				return nil, errRetryRefused
 			}

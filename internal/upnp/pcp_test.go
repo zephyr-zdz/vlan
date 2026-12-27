@@ -88,7 +88,9 @@ func TestPCPGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l, f := newPCP(t)
 		n := pmpLAN()
-		f.change = func(b []byte) ([]byte, error) { return append(b, 128, 0, 0, 1, 1, 0, 0, 0, 255, 0, 0, 0), nil }
+		f.change = func(b []byte) ([]byte, error) {
+			return append(b, 128, 0, 0, 1, 1, 0, 0, 0, 99, 0, 0, 0, 255, 0, 0, 0), nil
+		}
 		first, err := l.refresh(t.Context(), n)
 		if err != nil || first.endpoint != f.external || f.suggestion.String() != "0.0.0.0:0" ||
 			time.Until(first.renewAt) != 4*time.Second || time.Until(first.expires) != 8*time.Second {
@@ -115,26 +117,28 @@ func TestPCPGrant(t *testing.T) {
 
 func TestPCPInvalid(t *testing.T) {
 	for name, change := range map[string]func([]byte) []byte{
-		"empty":          func(b []byte) []byte { return nil },
-		"header":         func(b []byte) []byte { return b[:24] },
-		"short":          func(b []byte) []byte { return b[:56] },
-		"oversize":       func(b []byte) []byte { return append(b, make([]byte, 1044)...) },
-		"version":        func(b []byte) []byte { b[0] = 1; return b },
-		"request":        func(b []byte) []byte { b[1] = 1; return b },
-		"opcode":         func(b []byte) []byte { b[1] = 130; return b },
-		"nonce":          func(b []byte) []byte { b[35]++; return b },
-		"tcp":            func(b []byte) []byte { b[36] = 6; return b },
-		"port":           func(b []byte) []byte { b[41]++; return b },
-		"assigned":       func(b []byte) []byte { clear(b[42:44]); return b },
-		"ipv6":           func(b []byte) []byte { b[44] = 32; return b },
-		"zero":           func(b []byte) []byte { clear(b[4:8]); return b },
-		"excess":         func(b []byte) []byte { binary.BigEndian.PutUint32(b[4:], 0xffffffff); return b },
-		"mandatory":      func(b []byte) []byte { return append(b, 1, 0, 0, 0) },
-		"alignment":      func(b []byte) []byte { return append(b, 128, 0, 0, 1, 7) },
-		"truncated":      func(b []byte) []byte { return append(b, 128, 0, 255, 255) },
-		"unknown result": func(b []byte) []byte { b[3] = 255; return b },
-		"wrong refusal":  func(b []byte) []byte { b[3] = 10; b[24]++; return b },
-		"short quota":    func(b []byte) []byte { b[3] = 10; return b[:24] },
+		"wrong legacy operation": func([]byte) []byte { return []byte{0, 130, 0, 1, 0, 0, 0, 50} },
+		"wrong legacy result":    func([]byte) []byte { return []byte{0, 129, 0, 2, 0, 0, 0, 50} },
+		"empty":                  func(b []byte) []byte { return nil },
+		"header":                 func(b []byte) []byte { return b[:24] },
+		"short":                  func(b []byte) []byte { return b[:56] },
+		"oversize":               func(b []byte) []byte { return append(b, make([]byte, 1044)...) },
+		"version":                func(b []byte) []byte { b[0] = 1; return b },
+		"request":                func(b []byte) []byte { b[1] = 1; return b },
+		"opcode":                 func(b []byte) []byte { b[1] = 130; return b },
+		"nonce":                  func(b []byte) []byte { b[35]++; return b },
+		"tcp":                    func(b []byte) []byte { b[36] = 6; return b },
+		"port":                   func(b []byte) []byte { b[41]++; return b },
+		"assigned":               func(b []byte) []byte { clear(b[42:44]); return b },
+		"ipv6":                   func(b []byte) []byte { b[44] = 32; return b },
+		"zero":                   func(b []byte) []byte { clear(b[4:8]); return b },
+		"excess":                 func(b []byte) []byte { binary.BigEndian.PutUint32(b[4:], 0xffffffff); return b },
+		"third party":            func(b []byte) []byte { return append(b, 1, 0, 0, 0) },
+		"alignment":              func(b []byte) []byte { return append(b, 128, 0, 0, 1, 7) },
+		"truncated":              func(b []byte) []byte { return append(b, 128, 0, 255, 255) },
+		"unknown result":         func(b []byte) []byte { b[3] = 255; return b },
+		"wrong refusal":          func(b []byte) []byte { b[3] = 10; b[24]++; return b },
+		"short quota":            func(b []byte) []byte { b[3] = 10; return b[:24] },
 	} {
 		t.Run(name, func(t *testing.T) {
 			l, f := newPCP(t)
@@ -147,6 +151,43 @@ func TestPCPInvalid(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPCPLegacyRefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, f := newPCP(t)
+		n := pmpLAN()
+		refuse := func([]byte) ([]byte, error) { return []byte{0, 129, 0, 1, 0, 0, 0, 54}, nil }
+		check := func(hold time.Time) {
+			t.Helper()
+			f.change = refuse
+			g, err := l.refresh(t.Context(), n)
+			if !errors.Is(err, pcpResult(1)) || g.endpoint.IsValid() || l.assigned.IsValid() ||
+				l.nonce != [12]byte{} || !l.holdUntil.Equal(hold) {
+				t.Fatal(g, err, l.holdUntil)
+			}
+		}
+		for _, header := range [][]byte{{0, 128, 0, 1, 0, 0, 0, 54}, {1, 129, 0, 1}, {3, 129, 0, 1}} {
+			f.change = func(b []byte) ([]byte, error) {
+				if len(header) == 8 {
+					return header, nil
+				}
+				copy(b, header)
+				return b[:24], nil
+			}
+			if _, err := l.refresh(t.Context(), n); !errors.Is(err, pcpResult(1)) || !l.holdUntil.IsZero() {
+				t.Fatal(header, err)
+			}
+		}
+		check(time.Time{})
+		f.change = nil
+		first, err := l.refresh(t.Context(), n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Until(first.renewAt))
+		check(first.expires)
+	})
 }
 
 func TestPCPRefusal(t *testing.T) {
@@ -163,6 +204,25 @@ func TestPCPRefusal(t *testing.T) {
 			t.Fatal(code, g, err)
 		}
 	}
+}
+
+func TestPCPLongGrant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, f := newPCP(t)
+		f.seconds = 7200
+		if g, err := l.refresh(t.Context(), pmpLAN()); err == nil || g.endpoint.IsValid() || time.Until(l.holdUntil) != 2*lease {
+			t.Fatal(g, err, l.holdUntil)
+		}
+		time.Sleep(lease)
+		if _, err := l.refresh(t.Context(), pmpLAN()); !errors.Is(err, errPCPHeld) || f.calls != 1 {
+			t.Fatal("early replacement", err)
+		}
+		time.Sleep(lease)
+		f.seconds = 60
+		if _, err := l.refresh(t.Context(), pmpLAN()); err != nil || f.calls != 2 {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestPCPUncertainCreation(t *testing.T) {
@@ -350,6 +410,8 @@ func TestPCPLoopback(t *testing.T) {
 					}
 					if mode == "retry refusal" {
 						answer[3] = 10
+					} else {
+						answer[2] = 1 // reserved in PCP, not the result code
 					}
 				}
 				_, err = conn.WriteToUDPAddrPort(answer, from)
