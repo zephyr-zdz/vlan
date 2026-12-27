@@ -102,6 +102,50 @@ Check that connected clients drop the relay from their peer lists. Devices
 using cached membership during an outage can still trust it until they
 reconnect. Stop the service with `systemctl --user stop vlan-relay.service`.
 
+## Read the local relay status
+
+On a build with relay reporting, run `vlan status -w` on the relay while
+exchanging packets between two clients. Compare the tunnel bytes before and
+after, alongside the clients' `via nas` rows. For scripts, `vlan status -json`
+reports the daemon's top-level `version` and an optional `relay` object.
+Older daemons, including the pinned example above, omit `relay`. Treat that
+as unknown. Use a CLI and daemon with reporting support to see the counters.
+
+`relay.ready` is a conservative local check. It requires a running, willing
+node and a recent coordinator acknowledgment. `relay.reason` explains it:
+
+| Reason | Meaning |
+| --- | --- |
+| `registered` | Ready locally. There might be no reachable pair or selected relay route. |
+| `disabled` | Local policy refuses forwarding (`no_relay`). |
+| `not_running` | The node loop is not running. |
+| `no_membership` | No usable registration, including expired saved membership. |
+| `cached_membership` | Using membership restored from disk, valid for up to seven days from confirmation. |
+| `unconfirmed` | The last live acknowledgment is at least 40 seconds old. |
+
+Only `registered` sets `ready`. During an outage existing forwarding can
+continue even when readiness is false. A removed node gets no explicit
+rejection, so its own status may stay ready until the acknowledgment timeout.
+Other nodes enforce removal when they receive the updated membership.
+
+- `control_bytes` and `tunnel_bytes` count complete successful outgoing UDP
+  payload writes for other members, including relay framing and excluding
+  IP and UDP headers. The first counts relayed control packets such as probes.
+  The second counts relayed WireGuard frames including handshakes and
+  keepalives. Neither counts this node's own traffic, direct exchanges,
+  failed writes or short writes. Successful writes do not prove receipt.
+- `active_sessions` counts distinct unordered member pairs with a forwarded
+  hop-authenticated WireGuard transport frame carrying more than an empty
+  keepalive in the past 60 seconds. The relay cannot verify the inner payload
+  or tell whether it was replayed. This measures recent activity, not open
+  connections. A pair can remain after switching to direct UDP. Removal of
+  either member from the local list drops the pair immediately. At most
+  1,024 pairs are tracked, evicting the least recently active first.
+
+The counters and pair index start empty on daemon restart. Only aggregates
+appear in `relay`. The usual peer list still identifies members. These metrics
+use the existing local status channel and are neither saved nor advertised.
+
 ## Prove forwarding without changing a firewall
 
 From a checkout containing this test with Go and dependencies already cached:
@@ -116,4 +160,6 @@ that both select `nas` and compares UDP payloads after real WireGuard delivery.
 Removing the running relay from membership must leave both clients unreachable
 and prevent delivery. Reapproving and restarting it with the same identity
 must restore delivery. Lifting the block must eventually restore direct UDP
-and another successful round trip.
+and another successful round trip without increasing the tunnel counter.
+The test also checks that control traffic alone creates no active session,
+that a round trip creates one pair, and that removing an endpoint clears it.

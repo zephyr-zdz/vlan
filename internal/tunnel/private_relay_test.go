@@ -20,9 +20,10 @@ func TestPrivateRelay(t *testing.T) {
 	t.Parallel()
 	var sim simnet.Network
 	a, b := addr("198.51.100.1"), addr("198.51.100.2")
-	sim.SetDrop(func(from, to netip.AddrPort) bool {
+	blockDirect := func(from, to netip.AddrPort) bool {
 		return from.Addr() == a && to.Addr() == b || from.Addr() == b && to.Addr() == a
-	})
+	}
+	sim.SetDrop(blockDirect)
 	log := slog.New(slog.DiscardHandler)
 	identity := func() *wire.Identity {
 		id, err := wire.NewIdentity()
@@ -62,9 +63,10 @@ func TestPrivateRelay(t *testing.T) {
 		conn := sim.Host(serverAddr.Addr().String(), simnet.Open)
 		return run(func(ctx context.Context) error { return s.Serve(ctx, conn) })
 	}
+	var nas *node.Node
 	startNode := func(i int, ip string, client *member) func() {
 		cfg := node.Config{
-			Identity: ids[i], ServerKey: server.Public(), Log: log,
+			Identity: ids[i], ServerKey: server.Public(), Log: log, Version: "test",
 			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{serverAddr}, nil },
 			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
 		}
@@ -78,11 +80,20 @@ func TestPrivateRelay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Check reset before the new relay can receive handshake retries.
+		if client == nil {
+			r := n.Status().Relay
+			if r == nil || r.Ready || r.ActiveSessions != 0 || r.TunnelBytes != 0 || r.ControlBytes != 0 {
+				t.Fatalf("unexpected initial relay status: %+v", r)
+			}
+		}
 		conn := sim.Host(ip, simnet.Open)
 		stop := run(func(ctx context.Context) error { return n.Run(ctx, conn) })
 		if client != nil {
 			client.node = n
 			run(func(ctx context.Context) error { return tun.Run(ctx, n) })
+		} else {
+			nas = n
 		}
 		return stop
 	}
@@ -120,25 +131,68 @@ func TestPrivateRelay(t *testing.T) {
 	exchange := func(kind node.PathKind, via, payload string) {
 		t.Helper()
 		waitForPair(kind, via)
+		before := nas.Status()
+		if before.Version != "test" || before.Relay == nil || !before.Relay.Ready {
+			t.Fatalf("relay not ready: %s %+v", before.Version, before.Relay)
+		}
+		if kind == node.PathRelay && before.Relay.ControlBytes == 0 {
+			t.Fatal("no forwarded probes")
+		}
 		request := udp(alice.ip, bob.ip, payload)
 		alice.fromOS <- request
 		bob.expect(t, request)
 		reply := udp(bob.ip, alice.ip, payload+" reply")
 		bob.fromOS <- reply
 		alice.expect(t, reply)
+		after := nas.Status().Relay
+		t.Logf("%s: %+v", payload, after)
+		if kind == node.PathRelay {
+			if after.TunnelBytes <= before.Relay.TunnelBytes || after.ActiveSessions != 1 {
+				t.Fatalf("missing relayed data: %+v", after)
+			}
+		} else if after.TunnelBytes != before.Relay.TunnelBytes {
+			t.Fatal("direct traffic counted as relayed")
+		}
+	}
+	waitForPair(node.PathRelay, "nas")
+	if r := nas.Status().Relay; r.ActiveSessions != 0 || r.ControlBytes == 0 {
+		t.Fatalf("want forwarded probes and no active sessions before data, got %+v", r)
 	}
 	exchange(node.PathRelay, "nas", "approved")
 	stopServer()
 	stopServer = serve(members[:2])
 	waitForPair(node.PathNone, "")
+	before := nas.Status().Relay.TunnelBytes
 	alice.fromOS <- udp(alice.ip, bob.ip, "removed")
 	bob.expectNothing(t)
+	if nas.Status().Relay.TunnelBytes != before {
+		t.Fatal("removed relay still forwarded tunnel traffic")
+	}
 
 	stopRelay()
 	stopServer()
-	serve(members)
+	stopServer = serve(members)
 	startNode(2, relay, nil)
 	exchange(node.PathRelay, "nas", "reapproved and restarted")
 	sim.SetDrop(nil)
 	exchange(node.PathDirect, "", "direct again")
+
+	// Direct recovery can outlast the idle timeout. Refresh the pair and
+	// verify it is active immediately before revoking an endpoint.
+	sim.SetDrop(blockDirect)
+	exchange(node.PathRelay, "nas", "before endpoint removal")
+	stopServer()
+	serve([]coord.NodeConfig{members[0], members[2]})
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		s := nas.Status()
+		if len(s.Peers) == 1 && s.Peers[0].Name == "alice" {
+			if s.Relay.ActiveSessions != 0 {
+				t.Fatal("removed member still counted")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("relay did not learn of member removal")
+		}
+	}
 }

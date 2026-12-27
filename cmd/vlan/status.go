@@ -148,12 +148,28 @@ func proxyText(s node.Status, style statusStyle) string {
 	return style.paint(yellow, s.Proxy+" takes all traffic, also that of vlan")
 }
 
+func writeRelayStatus(out io.Writer, relay *node.RelayStatus) {
+	if relay == nil { // Older daemons have no counters.
+		return
+	}
+	state := "not ready"
+	if relay.Ready {
+		state = "ready"
+	}
+	fmt.Fprintf(out, "Relay:      %s (%s), %d active sessions, forwarded %d tunnel bytes and %d control bytes\n",
+		state, relay.Reason, relay.ActiveSessions, relay.TunnelBytes, relay.ControlBytes)
+}
+
 func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 	server := style.paint(green, "connected")
 	if !s.Connected {
 		server = style.paint(red, "not connected")
 	}
 	if s.Name == "" {
+		if s.Relay != nil {
+			fmt.Fprintf(out, "Node:       %s\n", versionText(s.Version))
+			writeRelayStatus(out, s.Relay)
+		}
 		fmt.Fprintf(out, "Server:  %s\n", server)
 		if s.Proxy != "" {
 			fmt.Fprintf(out, "Proxy:   %s\n", proxyText(s, style))
@@ -178,10 +194,11 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 			fmt.Fprintf(out, "            Names and addresses are from %s.\n", s.Remembered.Local().Format("2006-01-02 15:04"))
 		}
 	}
+	writeRelayStatus(out, s.Relay)
 	if s.Userspace {
 		fmt.Fprintf(out, "Interface:  none, network %s; connect with: vlan nc DEVICE PORT\n", s.Network)
 	} else if s.Interface == "" {
-		fmt.Fprint(out, "Interface:  none, this device only relays for others\n")
+		fmt.Fprint(out, "Interface:  none, relay-only mode\n")
 	} else {
 		fmt.Fprintf(out, "Interface:  %s, network %s\n", s.Interface, s.Network)
 	}
