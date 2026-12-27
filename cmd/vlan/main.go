@@ -68,8 +68,8 @@ type nodeConfig struct {
 	// CaptureBroadcast sends general broadcasts to the virtual network.
 	CaptureBroadcast bool `json:"capture_broadcast,omitempty"`
 	NoHosts          bool `json:"no_hosts,omitempty"` // do not add names to the hosts file
-	// NoDiscovery neither tells other devices about the services of this one nor shows
-	// theirs here.
+	// NoDiscovery disables automatic announcements and local Bonjour display.
+	// Explicit offers and incoming peer status are independent of this switch.
 	NoDiscovery bool `json:"no_discovery,omitempty"`
 	// Services are listed on the other devices, whether they run or not. With Userspace
 	// they are also the only ones that the others can reach.
@@ -267,6 +267,9 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	}
 	if err := config.check(); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
+	}
+	if config.NoDiscovery && len(config.Services) > 0 {
+		log.Warn("no_discovery disables only automatic discovery. Other devices still see the configured services. Remove services to stop advertising them.")
 	}
 	socket := config.ControlSocket
 	if socket != "" {
