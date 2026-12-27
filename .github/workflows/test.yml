@@ -47,8 +47,24 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test -count=1 $(go list ./... | grep -v /scripts$)
+      - name: Go tests
         if: ${{ !cancelled() }}
+        run: |
+          packages=$(go list ./... | grep -v '/scripts$')
+          # The bash runner uses pipefail. Preserve the test exit status even
+          # when filtering JSON or writing the summary.
+          if go test -count=1 -json $packages | tee test-results.json | jq -jr 'select(.Output) | .Output'; then
+            exit 0
+          else
+            result=$?
+          fi
+          {
+            echo '### Windows Go test failures'
+            echo 'See the Go tests step for full output. If no test is listed, check compilation or runner errors.'
+            jq -r 'select(.Action == "fail" or .Action == "build-fail") |
+              "    " + (.Package // .ImportPath // "build") + " " + (.Test // "")' test-results.json
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$result"
       - name: Installer
         run: go test -count=1 -v ./scripts
         if: ${{ !cancelled() }}
