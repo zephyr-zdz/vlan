@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zephyr-zdz/vlan/internal/allowance"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
@@ -14,14 +15,15 @@ const (
 	maxRelaySessions = 1024
 )
 
-// RelayStatus is local to this run. Bytes include the outgoing relay frame
+// RelayStatus byte counters are local to this run. Bytes include the outgoing relay frame
 // but not UDP or IP headers. A successful write does not guarantee delivery.
 type RelayStatus struct {
-	Ready          bool   `json:"ready"`
-	Reason         string `json:"reason"`
-	ControlBytes   uint64 `json:"control_bytes"`
-	TunnelBytes    uint64 `json:"tunnel_bytes"`
-	ActiveSessions int    `json:"active_sessions"`
+	Allowance      *allowance.Status `json:"allowance,omitempty"`
+	Ready          bool              `json:"ready"`
+	Reason         string            `json:"reason"`
+	ControlBytes   uint64            `json:"control_bytes"`
+	TunnelBytes    uint64            `json:"tunnel_bytes"`
+	ActiveSessions int               `json:"active_sessions"`
 }
 
 type relayPair [2]wire.Key
@@ -102,13 +104,19 @@ func (r *relayStats) forwarded(epoch uint64, a, b wire.Key, size int, message []
 func (n *Node) relayStatus(now time.Time) *RelayStatus {
 	tunnel, active := n.relay.snapshot(now)
 	s := &RelayStatus{ControlBytes: n.relay.control, TunnelBytes: tunnel, ActiveSessions: active}
+	if n.cfg.Allowance != nil {
+		a := n.allowanceStatus(now)
+		s.Allowance = &a
+	}
 	switch {
-	case !n.willingToRelay():
+	case n.cfg.NoRelay:
 		s.Reason = "disabled"
-	case !n.running:
+	case !n.serving():
 		s.Reason = "not_running"
 	case n.self.Time == 0 || n.restored && now.Sub(n.confirmed) > keepFor:
 		s.Reason = "no_membership"
+	case s.Allowance != nil && s.Allowance.Reason != "ready":
+		s.Reason = s.Allowance.Reason
 	case n.restored:
 		s.Reason = "cached_membership"
 	case !n.connected(now):

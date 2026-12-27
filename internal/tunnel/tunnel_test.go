@@ -32,6 +32,11 @@ type member struct {
 
 func start(t testing.TB, server coord.Conn, addr netip.AddrPort, conns ...node.Conn) []member {
 	t.Helper()
+	return startConfigured(t, nil, server, addr, conns...)
+}
+
+func startConfigured(t testing.TB, configure func(int, *node.Config), server coord.Conn, addr netip.AddrPort, conns ...node.Conn) []member {
+	t.Helper()
 	log := slog.New(slog.DiscardHandler)
 	ctx, cancel := context.WithCancel(context.Background())
 	identity := func() *wire.Identity {
@@ -66,11 +71,15 @@ func start(t testing.TB, server coord.Conn, addr netip.AddrPort, conns ...node.C
 			}
 			return nil
 		}, log)
-		m.node, err = node.New(node.Config{
+		cfg := node.Config{
 			Identity: ids[i], ServerKey: serverID.Public(), Log: log, OnTunnel: tunnel.Deliver,
 			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{addr}, nil },
 			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
-		})
+		}
+		if configure != nil {
+			configure(i, &cfg)
+		}
+		m.node, err = node.New(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
