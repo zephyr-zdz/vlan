@@ -19,7 +19,7 @@ func trustedDir(path string, private bool) bool {
 		return false
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() {
+	if err != nil || !info.IsDir() || !budgetACL(path) {
 		return false
 	}
 	owner := info.Sys().(*syscall.Stat_t).Uid
@@ -36,5 +36,5 @@ func privateBudgetFile(path string) bool {
 		return false
 	}
 	stat := info.Sys().(*syscall.Stat_t)
-	return stat.Uid == uint32(os.Geteuid()) && stat.Nlink == 1
+	return stat.Uid == uint32(os.Geteuid()) && stat.Nlink == 1 && budgetACL(path)
 }

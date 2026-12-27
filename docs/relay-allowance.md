@@ -45,7 +45,8 @@ same `STATE_DIRECTORY` the service uses. The name follows the config
 stem. Keep one stable profile and directory per node. On Unix the owner
 must match the running account, with mode 0700 on the directory and
 0600 on the file. Use a physical path with trusted ancestors and no
-links. On Linux with the installed system service, use the installed
+links. On macOS extended ACL grants are rejected, including on ancestors.
+On Linux with the root system service, use the installed
 configuration and its existing private state directory:
 
 ```sh

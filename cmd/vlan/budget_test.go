@@ -51,11 +51,22 @@ func TestBudgetConfig(t *testing.T) {
 	}
 }
 
+// Temporary roots such as /var on macOS may be aliases. Only fixtures
+// resolve them. Production requires the original path to be trusted.
+func privateFixtureDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestBudgetLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the installed service directory is required on Windows")
 	}
-	dir := t.TempDir()
+	dir := privateFixtureDir(t)
 	t.Setenv("STATE_DIRECTORY", dir)
 	t.Chdir(dir)
 	must := func(err error) {
@@ -191,7 +202,7 @@ func TestBudgetDaemon(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a private Unix fixture")
 	}
-	dir := t.TempDir()
+	dir := privateFixtureDir(t)
 	t.Chdir(dir)
 	t.Setenv("STATE_DIRECTORY", "")
 	must := func(err error) {
