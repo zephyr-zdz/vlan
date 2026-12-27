@@ -281,8 +281,13 @@ virtual IP. WireGuard sees peers instead of addresses: the node picks the path f
 each message, so a path can change without a new handshake. A node accepts only
 packets addressed to itself; it is not a router.
 
-**MTU.** 1280 bytes. All headers together add at most 196 bytes, which fits
-underlays with an MTU of 1476 or more, PPPoE included.
+**MTU.** The virtual IPv4 network defaults to 1280 bytes. A full packet at this
+size can grow to 1476 bytes, which fits PPPoE. The optional `mtu` in `node.json`
+sets the same limit on a TUN interface or the userspace stack (576–1420 bytes).
+For other values allow up to 20 bytes for a broadcast wrapper, 15 for padding,
+32 for WireGuard, 84 for relay framing and 48 for UDP over IPv6. An MTU of 1080
+leaves room for these on a 1280-byte path. The setting is local to the sender
+and does not change control packets or negotiate an MTU with peers.
 
 **Broadcast and multicast.** WireGuard sends a packet to the one owner of its
 destination address. The node therefore wraps each broadcast or multicast in one

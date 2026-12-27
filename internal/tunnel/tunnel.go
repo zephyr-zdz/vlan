@@ -18,9 +18,9 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-// MTU of the virtual interface. On the way a packet grows by up to 196 bytes: 20 for
-// a broadcast wrapper, 12 of padding, 32 for WireGuard, 84 for a relay and 48 for
-// UDP over IPv6. The result still fits underlays such as PPPoE (1492).
+// MTU is the default for the virtual interface. At this size a full packet grows
+// by up to 196 bytes: 20 for a broadcast wrapper, 12 of padding, 32 for WireGuard,
+// 84 for a relay and 48 for UDP over IPv6. The result fits PPPoE (1492).
 const MTU = 1280
 
 // Tunnel connects one TUN device to one node.
