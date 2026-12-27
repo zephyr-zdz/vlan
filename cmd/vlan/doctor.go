@@ -216,7 +216,7 @@ func examineProxy(s node.Status) exam {
 		return exam{"proxy", examOK, "bypassed", fmt.Sprintf("%s takes all traffic, but vlan goes past it through %s", s.Proxy, s.Bypass), ""}
 	}
 	return exam{"proxy", examWarning, "used", "a VPN or proxy takes all traffic, also that of vlan: " + s.Proxy,
-		"Switch the VPN or proxy off, or remove no_bypass from node.json if it is there"}
+		"Check your VPN routing policy. Direct physical routing can reveal your public IP"}
 }
 
 func examineMembership(s node.Status) exam {

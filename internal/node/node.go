@@ -197,6 +197,8 @@ type Status struct {
 	// Bypass the physical one that the node uses instead. The node itself leaves both empty.
 	Proxy  string `json:"proxy,omitempty"`
 	Bypass string `json:"bypass,omitempty"`
+	// Older nodes may report Bypass without explicit consent.
+	BypassAllowed bool `json:"bypass_allowed,omitempty"`
 	// Remembered is when the server last confirmed the names and addresses, if that was
 	// before this node started.
 	Remembered time.Time    `json:"remembered,omitzero"`

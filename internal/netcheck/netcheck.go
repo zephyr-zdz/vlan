@@ -69,10 +69,9 @@ const (
 )
 
 // Run makes all checks. It takes up to five seconds.
-func Run(ctx context.Context) Report {
+func Run(ctx context.Context, way underlay.Way) Report {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	way := underlay.Find()
 	r := Report{Proxy: way.Proxy, Bypass: way.Bypass}
 	var group sync.WaitGroup
 	group.Go(func() { r.IPv4, r.NAT = checkIPv4(ctx, resolve(ctx, way, "ip4", stunServers), way.Bypass) })
