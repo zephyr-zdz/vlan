@@ -64,6 +64,8 @@ func groups() []group {
 			{name: "relay init", summary: "initialize the configured local relay budget once", setup: initBudgetCommand,
 				details: "Set relay_budget.network and relay_budget.bytes_per_utc_hour first (minimum 2132).\n" +
 					"Run as the node owner in the same private state directory. Never overwrites a ledger."},
+			{name: "relay pause", args: "DURATION", maxArgs: 1, summary: "pause forwarding for 1s to 24h", setup: pauseCommand, details: pauseDetails},
+			{name: "relay resume", summary: "clear a local pause without resetting the budget", setup: resumeCommand, details: pauseDetails},
 			{name: "service install", args: "[node|server]", maxArgs: 1, summary: "run in the background and start with the machine", setup: installCommand,
 				details: "Uses node.json or server.json in the current directory unless -config names a file.\n" +
 					"Run it again to update the program or to replace the configuration.\n" +

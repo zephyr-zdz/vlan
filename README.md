@@ -108,6 +108,10 @@ without root or a TUN device. In a fresh private directory, run
 operator verify and add the printed public key before running `vlan node`.
 The guide includes a pinned user service and a local forwarding test.
 
+On a running node with a [configured relay budget](docs/relay-allowance.md),
+the node owner can run `vlan relay pause 30m` and `vlan relay resume`.
+The node can still use other relays. Check `vlan status` for the result.
+
 ### On Linux without root rights
 
 With an account but no `sudo`, for example on a shared server, a node can do without a network

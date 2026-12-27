@@ -143,15 +143,20 @@ Other nodes enforce removal when they receive the updated membership.
   1,024 pairs are tracked, evicting the least recently active first.
 
 The counters and pair index start empty on daemon restart. Only aggregates
-appear in `relay`. The usual peer list still identifies members. These metrics
-use the existing local status channel and are neither saved nor advertised.
+appear in `relay`. The usual peer list still identifies members. These per-run metrics
+use the existing local status channel. An optional [hourly budget and
+pause](relay-allowance.md) uses a separate private ledger. Only the
+willingness bit goes to peers. On a build supporting those commands,
+check `relay.allowance.remaining` and `relay.paused_until`. A refusal
+makes other nodes reconsider the relay on fresh authenticated replies.
+The pinned older build above cannot enforce a budget or pause.
 
 ## Prove forwarding without changing a firewall
 
 From a checkout containing this test with Go and dependencies already cached:
 
 ```sh
-GOPROXY=off GOTOOLCHAIN=local go test ./internal/tunnel -run '^TestPrivateRelay$' -count=1 -v
+GOPROXY=off GOTOOLCHAIN=local go test ./internal/tunnel -run '^Test(PrivateRelay|MeteredRelayFailover)$' -count=1 -v
 ```
 
 The test blocks both directions between Alice and Bob in simnet and disables
@@ -163,3 +168,11 @@ must restore delivery. Lifting the block must eventually restore direct UDP
 and another successful round trip without increasing the tunnel counter.
 The test also checks that control traffic alone creates no active session,
 that a round trip creates one pair, and that removing an endpoint clears it.
+
+`TestMeteredRelayFailover` uses two possible relays with client-to-client
+UDP blocked and coordinator relay disabled. It checks that both clients
+switch to the spare after the primary pauses or runs out of usable bytes.
+It checks direct traffic to and from the primary, delivery again through
+the primary after resume and timer expiry, and refusal after resume when
+the allowance remains exhausted. See [selector measurements](relay-scaling.md)
+for the separate scale workload.

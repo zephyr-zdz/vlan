@@ -35,10 +35,9 @@ The counters cover this run. The local `relay.allowance` object includes
 `period` (`utc_hour`), `limit` and, when known, `remaining` in bytes.
 Remaining subtracts charged and pending bytes, floored at zero.
 It can include unusable credit below 2132. During storage failure or
-hour rollover the amount may be unknown. A recorded active pause shows
-`until` in UTC. Pauses block new transit until their deadline, independent
-of hourly rollover. Interactive pause and resume commands are follow-up
-work. Status and the UI have no write controls.
+hour rollover the amount may be unknown. During a pause,
+`relay.paused_until` and the existing `relay.allowance.until` give the
+same UTC deadline. Both are omitted after expiry.
 
 The ledger is `node.state.json.relay` beside `node.json`, or under the
 same `STATE_DIRECTORY` the service uses. The name follows the config
@@ -60,6 +59,71 @@ to SYSTEM and Administrators. In an elevated PowerShell session use
 `vlan relay init -config "$env:ProgramFiles\vlan\config\node.json"`
 and then `vlan service restart node`. Do not grant the status reader
 access to the ledger.
+
+## Pause and resume
+
+Use a verified CLI and daemon with `vlan help relay pause`. Start with an
+initialized budget as above. From the same private profile directory, run as
+the node owner while the daemon is running:
+
+```sh
+vlan relay pause 30m -config node.json
+vlan status -json
+vlan relay resume -config node.json
+vlan status
+```
+
+Use a duration from `1s` through `24h`, for example `1h30m`. A new pause
+replaces the deadline. No resume command is necessary at expiry. A pause
+stops new forwarding for others, including probes, and survives a restart
+or UTC hour change. Pending writes may finish. Local traffic can still
+use other relays. Resume clears only the pause, even if the hourly cap
+is exhausted. Check the printed reason. A successful resume can leave
+the relay unavailable due to its budget or membership. Neither command
+can override `no_relay` or grant access to removed peers.
+
+For the installed Linux root service, use the same state location as
+initialization, for example:
+
+```sh
+sudo env STATE_DIRECTORY=/var/lib/vlan vlan relay pause 30m -config /etc/vlan/node.json
+sudo env STATE_DIRECTORY=/var/lib/vlan vlan relay resume -config /etc/vlan/node.json
+```
+
+On Windows use the installed profile from elevated PowerShell, for example
+`vlan relay pause 30m -config "$env:ProgramFiles\vlan\config\node.json"`.
+Only SYSTEM and Administrators may access that directory. The filesystem
+must support hard links and same-directory replacement (for example NTFS).
+Use a private local filesystem on every platform. Never share a live
+profile across machines or point multiple profiles at the same state name.
+
+### Local control and confirmation
+
+- The command targets the running owner of the ledger selected by config
+  stem and state directory. Use the installed profile, not an edited copy.
+  Config changes require a restart. Without an active budget, older nodes
+  and nodes with `no_relay` have no command handler.
+- The status socket can be delegated to another user. That access alone
+  cannot change the relay. Status, the Web UI and network protocols have
+  no pause or resume endpoint. No additional listener is opened.
+- The daemon publishes a private `.control` file next to its locked ledger.
+  It contains a random one-use slot and the last receipt with aggregate
+  relay status, without peer identities, endpoints or keys. A client
+  publishes a complete private request by hard link. Only one request
+  can occupy a slot. The daemon checks every 250 ms and rejects requests
+  from the future or older than five seconds. It replaces the reply
+  after processing and rotates the slot, including on restart. Files
+  left over by a crash cannot authorize commands in a later run.
+- The client waits up to five seconds for a matching receipt. Success
+  means the daemon synced the change and sampled the reported state.
+  A timeout, lost reply, concurrent change or restart can leave the
+  result unconfirmed even if the write succeeded. Check live status
+  before retrying. A slow save may consume the entire pause. If storage
+  fails, the relay refuses transit. A control-file error alone does not
+  change an existing forwarding policy.
+- As with the ledger, processes with the owner's filesystem privileges
+  are trusted. Do not grant those rights to a status reader. Wall-clock
+  and crash-recovery limits below apply to the absolute pause deadline.
 
 ## Recovery
 
@@ -105,7 +169,7 @@ or IP and UDP overhead. Allow headroom on a metered connection.
   A slow refill leaves only already synced credit available. When that runs
   out, drop transit until a grant is durable. Rollover waits for pending
   writes. Their last completion wakes the worker again.
-- Future callers of `Pause` must verify local owner access.
+- Both `Pause` and `Resume` require local owner access.
   A duration from one second through 24 hours replaces the absolute deadline.
   New admissions stop during persistence. Existing reservations can settle.
   A successful response means the deadline was synced. A slow save can use
