@@ -374,9 +374,9 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	status := func() node.Status {
 		s := n.Status()
 		s.Interface, s.Userspace = name, stack != nil
+		s.BypassAllowed = config.bypassAllowed()
 		used := way.Way()
 		s.Proxy, s.Bypass = used.Proxy, used.Bypass
-		s.BypassAllowed = config.bypassAllowed()
 		if problems := nameProblems.Load(); problems != nil {
 			for i, p := range s.Peers {
 				s.Peers[i].NameProblem = string((*problems)[p.Name])
