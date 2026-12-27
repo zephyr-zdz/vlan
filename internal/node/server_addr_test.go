@@ -212,3 +212,34 @@ func TestMovedResolvesAgain(t *testing.T) {
 		}
 	})
 }
+
+// A slow refresh must not stall probes or relay selection on the existing network.
+func TestFailoverDuringLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var network simnet.Network
+		var block atomic.Bool
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		defer close(release)
+		nodes := startWith(t, options{serverRelays: true, resolve: func() []netip.AddrPort {
+			if block.Load() {
+				started <- struct{}{}
+				<-release
+			}
+			return []netip.AddrPort{serverAddr}
+		}}, network.Host("203.0.113.1", simnet.Open), serverAddr,
+			network.Host("198.51.100.1", simnet.PortRestricted), network.Host("198.51.100.2", simnet.PortRestricted))
+		time.Sleep(30 * time.Second)
+		wantPath(t, nodes[0], node.PathDirect)
+		block.Store(true)
+		nodes[0].Moved()
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("server lookup did not start")
+		}
+		network.SetDrop(func(from, to netip.AddrPort) bool { return from != serverAddr && to != serverAddr })
+		time.Sleep(4 * time.Second)
+		wantPath(t, nodes[0], node.PathRelay)
+	})
+}
