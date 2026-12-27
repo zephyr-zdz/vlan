@@ -610,6 +610,18 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   router has no public address itself. On Linux it also asks the default gateway directly,
   because a firewall such as ufw drops answers to the multicast. Only the URL of the
   device that answered is asked.
+- The NAT-PMP backend in `internal/upnp` has no runtime caller yet. The
+  node still uses only UPnP and `no_upnp` disables automatic mapping.
+  A single owner must keep the same lease state for the bound UDP port
+  across network changes. It supplies a trusted LAN interface, its IPv4
+  prefix, the Linux route table and a network generation. The backend
+  accepts one on-link private default gateway and checks its public IPv4
+  address before requesting a finite UDP mapping. A grant is a candidate
+  only. The owner must check the generation before publishing, renew by
+  half the granted lifetime or ten minutes, whichever comes first, and
+  withdraw expired candidates. A lost mapping reply blocks another
+  allocation for the requested hour. NAT-PMP cannot prove ownership for
+  deletion, so the backend leaves mappings to expire.
 - On a change of network the node registers again and rechecks working
   direct paths and active relays without restarting the tunnel. Missing
   direct paths start punching. The node drops old observations, unanswered

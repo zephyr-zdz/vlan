@@ -1,0 +1,239 @@
+package upnp
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// pmpNetwork is a snapshot supplied by the lease owner. The prefix must
+// belong to the node's selected LAN interface, not a tunnel or a peer.
+type pmpNetwork struct {
+	generation uint64
+	device     string
+	local      netip.Prefix
+	routes     string // /proc/net/route
+}
+
+type pmpPath struct {
+	generation uint64
+	device     string
+	local      netip.Prefix
+	gateway    netip.Addr
+}
+
+// Unlike SSDP discovery, a mapping request must have just one destination.
+// Require a single up default route via a private gateway on the same LAN.
+func (n pmpNetwork) path() (pmpPath, bool) {
+	local := n.local.Addr()
+	if !local.Is4() || !local.IsPrivate() || n.local.Bits() < 1 || n.local.Bits() > 30 || n.device == "lo" {
+		return pmpPath{}, false
+	}
+	var gateway netip.Addr
+	for line := range strings.Lines(n.routes) {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[1] != "00000000" {
+			continue
+		}
+		if len(f) < 8 || f[7] != "00000000" || f[0] != n.device || gateway.IsValid() {
+			return pmpPath{}, false
+		}
+		flags, err := strconv.ParseUint(f[3], 16, 32)
+		if err != nil || flags != 3 || len(f[2]) != 8 { // UP | GATEWAY
+			return pmpPath{}, false
+		}
+		found := gateways(line)
+		if len(found) != 1 {
+			return pmpPath{}, false
+		}
+		gateway = found[0]
+	}
+	if !n.local.Contains(gateway) || gateway == local {
+		return pmpPath{}, false
+	}
+	// Neither end may be the subnet or broadcast address.
+	mask := ^uint32(0) >> n.local.Bits()
+	for _, ip := range []netip.Addr{local, gateway} {
+		b := ip.As4()
+		if host := binary.BigEndian.Uint32(b[:]) & mask; host == 0 || host == mask {
+			return pmpPath{}, false
+		}
+	}
+	return pmpPath{n.generation, n.device, n.local, gateway}, true
+}
+
+// pmpLease belongs to one bound UDP port. Like Keeper.router, it is used
+// serially by the owner, never by the network-change callback. Keep the
+// same owner across moves and failures, including a lost mapping reply.
+type pmpLease struct {
+	port     uint16
+	exchange func(context.Context, netip.Addr, netip.AddrPort, []byte) ([]byte, error)
+
+	path     pmpPath
+	grant    pmpGrant
+	epoch    uint32
+	observed time.Time
+	// Do not try another mapping (including another protocol) before
+	// this time. NAT-PMP has no ownership nonce, so never send deletes.
+	holdUntil time.Time
+}
+
+type pmpGrant struct {
+	endpoint         netip.AddrPort
+	renewAt, expires time.Time
+}
+
+var (
+	errPMPPath  = errors.New("no unique local NAT-PMP gateway")
+	errPMPHeld  = errors.New("previous NAT-PMP mapping may still exist")
+	errPMPReply = errors.New("invalid NAT-PMP reply")
+)
+
+// refresh returns a candidate, not proof of reachability. The caller must
+// cancel on a move and check the generation again before publication.
+func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) {
+	if err := ctx.Err(); err != nil {
+		return pmpGrant{}, err
+	}
+	path, ok := n.path()
+	if !ok || l.port == 0 {
+		l.grant = pmpGrant{}
+		return pmpGrant{}, errPMPPath
+	}
+	if path != l.path || !time.Now().Before(l.grant.expires) {
+		l.grant = pmpGrant{}
+	}
+	if time.Now().Before(l.grant.renewAt) {
+		return l.grant, nil
+	}
+	if !l.grant.endpoint.IsValid() && time.Now().Before(l.holdUntil) {
+		return pmpGrant{}, errPMPHeld
+	}
+
+	previous := l.grant
+	l.grant = pmpGrant{}
+	exchange := l.exchange
+	if exchange == nil {
+		exchange = pmpUDP
+	}
+	to := netip.AddrPortFrom(path.gateway, 5351)
+	answer, err := exchange(ctx, path.local.Addr(), to, []byte{0, 0})
+	if err != nil {
+		return pmpGrant{}, err
+	}
+	epoch, err := pmpResponse(answer, 0, 12)
+	if err != nil {
+		return pmpGrant{}, err
+	}
+	ip := netip.AddrFrom4([4]byte(answer[8:]))
+	if !pmpPublic(ip) {
+		return pmpGrant{}, errSecondNAT
+	}
+	observed := time.Now()
+	var request [12]byte
+	request[1] = 1 // UDP
+	binary.BigEndian.PutUint16(request[4:], l.port)
+	if observed.Before(previous.expires) && !pmpRestarted(l.epoch, epoch, observed.Sub(l.observed)) {
+		binary.BigEndian.PutUint16(request[6:], previous.endpoint.Port())
+	}
+	binary.BigEndian.PutUint32(request[8:], uint32(lease/time.Second))
+	if err := ctx.Err(); err != nil {
+		return pmpGrant{}, err
+	}
+	start := time.Now()
+	answer, err = exchange(ctx, path.local.Addr(), to, request[:])
+	// Even cancellation or a malformed reply can follow a successful
+	// allocation. Count from receipt for exclusion, from send for use.
+	l.holdUntil = time.Now().Add(lease)
+	if err != nil {
+		return pmpGrant{}, err
+	}
+	mapped, err := pmpResponse(answer, 1, 16)
+	if err != nil {
+		return pmpGrant{}, err
+	}
+	external := binary.BigEndian.Uint16(answer[10:])
+	lifetime := time.Duration(binary.BigEndian.Uint32(answer[12:])) * time.Second
+	if lifetime > lease {
+		l.holdUntil = time.Now().Add(lifetime)
+	}
+	if binary.BigEndian.Uint16(answer[8:]) != l.port || external == 0 || lifetime == 0 ||
+		lifetime > lease || pmpRestarted(epoch, mapped, time.Since(observed)) || time.Since(start) >= lifetime/2 {
+		return pmpGrant{}, errPMPReply
+	}
+	if err := ctx.Err(); err != nil {
+		return pmpGrant{}, err
+	}
+	l.holdUntil = time.Now().Add(lifetime)
+	l.path, l.epoch, l.observed = path, mapped, time.Now()
+	l.grant = pmpGrant{netip.AddrPortFrom(ip, external), start.Add(min(renew, lifetime/2)), start.Add(lifetime)}
+	return l.grant, nil
+}
+
+// Detect a reset even if the new epoch has caught up to the old sample.
+// Allow for whole seconds, transport delay and a slow router clock.
+func pmpRestarted(old, next uint32, elapsed time.Duration) bool {
+	return next < old || time.Duration(next-old)*time.Second+2*time.Second < elapsed/8*7
+}
+
+func pmpPublic(ip netip.Addr) bool {
+	if !isPublic(ip) {
+		return false
+	}
+	for _, reserved := range []string{"0.0.0.0/8", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24",
+		"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4"} {
+		if netip.MustParsePrefix(reserved).Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func pmpResponse(b []byte, op byte, size int) (uint32, error) {
+	if len(b) < 8 || b[0] != 0 || b[1] != op|128 {
+		return 0, errPMPReply
+	}
+	if code := binary.BigEndian.Uint16(b[2:]); code != 0 {
+		return 0, fmt.Errorf("NAT-PMP result %d", code)
+	}
+	if len(b) != size {
+		return 0, errPMPReply
+	}
+	return binary.BigEndian.Uint32(b[4:]), nil
+}
+
+// Use a fresh connected IPv4 socket per request to filter other senders
+// and avoid consuming a delayed reply from the preceding exchange.
+func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	d := net.Dialer{LocalAddr: net.UDPAddrFromAddrPort(netip.AddrPortFrom(local, 0))}
+	conn, err := d.DialContext(ctx, "udp4", to.String())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err = conn.Write(request); err != nil {
+		return nil, err
+	}
+	var buf [17]byte // one extra byte to reject oversized datagrams
+	n, err := conn.Read(buf[:])
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return buf[:n], err
+}

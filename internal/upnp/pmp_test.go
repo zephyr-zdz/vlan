@@ -1,0 +1,252 @@
+package upnp
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func pmpLAN() pmpNetwork {
+	return pmpNetwork{
+		generation: 1, device: "eth0", local: netip.MustParsePrefix("192.168.1.2/24"),
+		routes: fmt.Sprintf("eth0 00000000 %08X 0003 0 0 100 00000000\n",
+			binary.NativeEndian.Uint32([]byte{192, 168, 1, 1})),
+	}
+}
+
+func TestPMPGateway(t *testing.T) {
+	n := pmpLAN()
+	if p, ok := n.path(); !ok || p.gateway.String() != "192.168.1.1" {
+		t.Fatal(p)
+	}
+	for _, routes := range []string{"", n.routes + n.routes, n.routes + "eth1 00000000",
+		strings.Replace(n.routes, "eth0", "eth1", 1),
+		strings.Replace(n.routes, "0003", "0001", 1),
+		strings.TrimSuffix(n.routes, "00000000\n") + "00FFFFFF",
+	} {
+		bad := n
+		bad.routes = routes
+		if _, ok := bad.path(); ok {
+			t.Errorf("accepted routes %q", routes)
+		}
+	}
+	for _, prefix := range []string{"192.168.1.1/24", "192.168.1.255/24", "192.168.1.0/24",
+		"192.168.2.1/24", "fd00::1/64", "8.8.8.8/1"} {
+		n.local = netip.MustParsePrefix(prefix)
+		if _, ok := n.path(); ok {
+			t.Errorf("accepted local %s", prefix)
+		}
+	}
+}
+
+type pmpFixture struct {
+	address, mapping []byte
+	queries          int
+	suggestions      []uint16
+	onMap            func() error
+}
+
+func newPMP() *pmpFixture {
+	return &pmpFixture{
+		address: []byte{0, 128, 0, 0, 0, 0, 0, 50, 8, 8, 8, 8},
+		mapping: []byte{0, 129, 0, 0, 0, 0, 0, 50, 0x12, 0x34, 0xab, 0xcd, 0, 0, 0, 8},
+	}
+}
+
+func (f *pmpFixture) owner(t *testing.T) *pmpLease {
+	return &pmpLease{port: 0x1234, exchange: func(ctx context.Context, local netip.Addr, to netip.AddrPort, b []byte) ([]byte, error) {
+		if ctx.Err() != nil || local.String() != "192.168.1.2" || to.String() != "192.168.1.1:5351" {
+			t.Fatalf("unexpected exchange %v %v %v", ctx.Err(), local, to)
+		}
+		if bytes.Equal(b, []byte{0, 0}) {
+			f.queries++
+			return f.address, nil
+		}
+		if len(b) != 12 || !bytes.Equal(b[:6], []byte{0, 1, 0, 0, 0x12, 0x34}) ||
+			!bytes.Equal(b[8:], []byte{0, 0, 14, 16}) {
+			t.Fatalf("unexpected request %x", b)
+		}
+		f.suggestions = append(f.suggestions, binary.BigEndian.Uint16(b[6:]))
+		if f.onMap != nil {
+			if err := f.onMap(); err != nil {
+				return nil, err
+			}
+		}
+		return f.mapping, nil
+	}}
+}
+
+func TestPMPRenew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, n := newPMP(), pmpLAN()
+		l := f.owner(t)
+		check := func(want uint16) {
+			t.Helper()
+			now := time.Now()
+			g, err := l.refresh(t.Context(), n)
+			if err != nil || g.endpoint.String() != "8.8.8.8:43981" || g.expires.Sub(now) != 8*time.Second ||
+				g.renewAt.Sub(now) != 4*time.Second || f.suggestions[len(f.suggestions)-1] != want {
+				t.Fatalf("grant %+v, suggestions %v, err %v", g, f.suggestions, err)
+			}
+			time.Sleep(3 * time.Second)
+			if again, err := l.refresh(t.Context(), n); err != nil || again != g {
+				t.Fatal(again, err)
+			}
+			time.Sleep(time.Second)
+		}
+		check(0)
+		f.address[7], f.mapping[7] = 54, 54
+		check(0xabcd)
+		f.address[7], f.mapping[7] = 1, 1 // gateway restarted before renewal
+		check(0)
+		if f.queries != 3 || len(f.suggestions) != 3 {
+			t.Fatal(f)
+		}
+		n.generation++ // same LAN addresses, different network
+		if g, err := l.refresh(t.Context(), n); !errors.Is(err, errPMPHeld) || g.endpoint.IsValid() {
+			t.Fatal(g, err)
+		}
+		time.Sleep(4 * time.Second)
+		check(0)
+		if len(f.suggestions) != 4 || !pmpRestarted(20, 21, 15*time.Second) {
+			t.Fatal(f)
+		}
+	})
+}
+
+func TestPMPAddress(t *testing.T) {
+	for _, ip := range []string{"10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.0.1", "224.0.0.1",
+		"198.18.0.1", "192.0.2.1", "203.0.113.1", "0.1.2.3", "240.0.0.1"} {
+		f := newPMP()
+		copy(f.address[8:], netip.MustParseAddr(ip).AsSlice())
+		if _, err := f.owner(t).refresh(t.Context(), pmpLAN()); !errors.Is(err, errSecondNAT) || len(f.suggestions) != 0 {
+			t.Fatal(ip, err)
+		}
+	}
+	for _, answer := range [][]byte{nil, {0, 128, 0, 1, 0, 0, 0, 0}, make([]byte, 12), append(newPMP().address, 0)} {
+		f := newPMP()
+		f.address = answer
+		if _, err := f.owner(t).refresh(t.Context(), pmpLAN()); err == nil || len(f.suggestions) != 0 {
+			t.Fatal(answer, err)
+		}
+	}
+}
+
+func TestPMPUncertain(t *testing.T) {
+	for name, change := range map[string]func(*pmpFixture){
+		"lost":        func(f *pmpFixture) { f.onMap = func() error { return context.DeadlineExceeded } },
+		"short":       func(f *pmpFixture) { f.mapping = f.mapping[:15] },
+		"long":        func(f *pmpFixture) { f.mapping = append(f.mapping, 0) },
+		"version":     func(f *pmpFixture) { f.mapping[0] = 1 },
+		"operation":   func(f *pmpFixture) { f.mapping[1] = 130 },
+		"unsupported": func(f *pmpFixture) { f.mapping[3] = 5 },
+		"internal":    func(f *pmpFixture) { f.mapping[9]++ },
+		"external":    func(f *pmpFixture) { clear(f.mapping[10:12]) },
+		"zero":        func(f *pmpFixture) { f.mapping[15] = 0 },
+		"excess":      func(f *pmpFixture) { f.mapping[14] = 16 },
+		"restart":     func(f *pmpFixture) { f.mapping[7] = 0 },
+		"late": func(f *pmpFixture) {
+			f.mapping[15] = 1
+			f.onMap = func() error { time.Sleep(600 * time.Millisecond); return nil }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, n := newPMP(), pmpLAN()
+				change(f)
+				l := f.owner(t)
+				if g, err := l.refresh(t.Context(), n); err == nil || g.endpoint.IsValid() {
+					t.Fatal(g, err)
+				}
+				time.Sleep(lease - time.Second)
+				n.generation++
+				if _, err := l.refresh(t.Context(), n); !errors.Is(err, errPMPHeld) || len(f.suggestions) != 1 {
+					t.Fatal(f, err)
+				}
+				time.Sleep(time.Until(l.holdUntil))
+				f.mapping, f.onMap = newPMP().mapping, nil
+				if _, err := l.refresh(t.Context(), n); err != nil || len(f.suggestions) != 2 {
+					t.Fatal(f, err)
+				}
+			})
+		})
+	}
+}
+
+func TestPMPCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	f := newPMP()
+	f.onMap = func() error { cancel(); return nil }
+	l := f.owner(t)
+	if g, err := l.refresh(ctx, pmpLAN()); !errors.Is(err, context.Canceled) || g.endpoint.IsValid() {
+		t.Fatal(g, err)
+	}
+	if _, err := l.refresh(ctx, pmpLAN()); !errors.Is(err, context.Canceled) || f.queries != 1 {
+		t.Fatal(err)
+	}
+	if _, err := l.refresh(t.Context(), pmpLAN()); !errors.Is(err, errPMPHeld) {
+		t.Fatal(err)
+	}
+}
+
+func TestPMPUDP(t *testing.T) {
+	for _, mode := range []string{"answer", "cancel", "deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			to := conn.LocalAddr().(*net.UDPAddr).AddrPort()
+			done := make(chan error, 1)
+			go func() {
+				var buf [16]byte
+				size, from, err := conn.ReadFromUDPAddrPort(buf[:])
+				if err == nil && !bytes.Equal(buf[:size], []byte{0, 0}) {
+					err = fmt.Errorf("unexpected request %x", buf[:size])
+				}
+				if err == nil {
+					switch mode {
+					case "answer":
+						_, err = conn.WriteToUDPAddrPort(newPMP().address, from)
+					case "cancel":
+						cancel()
+					}
+				}
+				done <- err
+			}()
+			got, err := pmpUDP(ctx, to.Addr(), to, []byte{0, 0})
+			if serverErr := <-done; serverErr != nil {
+				t.Fatal(serverErr)
+			}
+			switch mode {
+			case "answer":
+				if err != nil || !bytes.Equal(got, newPMP().address) {
+					t.Fatal(got, err)
+				}
+			case "cancel":
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			case "deadline":
+				var timeout net.Error
+				if !errors.As(err, &timeout) || !timeout.Timeout() {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
