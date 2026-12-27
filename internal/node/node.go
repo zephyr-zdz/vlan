@@ -98,9 +98,11 @@ const (
 	maxCandidates = 16
 	maxReflexive  = 4
 
-	// A relay replaces a working direct path only if it at least halves the cost
-	// and saves this much.
+	// For latency alone a relay must halve the cost and save this much.
 	relayGain = 50 * time.Millisecond
+	// A loss advantage is useful even if both routes have a high baseline RTT.
+	relayLossGain = 0.05
+	relaySaving   = 30 * time.Millisecond
 
 	// An address in the local network is used unless another one takes less than half the
 	// time, and this much less. Through a public address of the own router, packets would
@@ -1184,11 +1186,24 @@ func (n *Node) choose(p *peer, now time.Time) {
 	// So the loss counts against the direct path only if it goes on while the relay
 	// works.
 	present := direct
-	if relay != (wire.Key{}) && direct != never && !p.direct.lastLost.After(p.relays[relay].steady) {
-		present = p.direct.rtt
-	}
-	// After loss, the direct path has to be better than the relay without any discount.
+	cleaner := false
 	lasting := p.direct.rtt*3/4 + time.Duration(p.direct.longLoss*float64(lossPenalty))
+	if r := p.relays[relay]; r != nil && direct != never {
+		if !p.direct.lastLost.After(r.steady) {
+			present = p.direct.rtt
+		} else if r.lastPong.After(p.direct.lastLost) && !r.suspect(now) {
+			// Reserve this smaller margin for comparable latencies. A relay
+			// twice as slow should not win on a small burst of lost probes.
+			cleaner = r.rtt <= p.direct.rtt*5/4 && r.loss <= lossy &&
+				p.direct.longLoss >= recoverLoss && p.direct.loss-r.loss >= relayLossGain &&
+				direct-relayed >= relaySaving
+		}
+		// Use a smaller loss margin to stay on a working relay. Comparing a
+		// fraction of the entire RTT here would undo a long-distance switch.
+		if p.direct.longLoss-r.loss >= lossy {
+			lasting = p.direct.rtt + time.Duration(p.direct.longLoss*float64(lossPenalty))
+		}
+	}
 	next := route{}
 	switch {
 	case direct == never && relayed == never:
@@ -1197,7 +1212,7 @@ func (n *Node) choose(p *peer, now time.Time) {
 		}
 	case direct == never:
 		next.via = relay
-	case relayed < present/2 && present-relayed > relayGain,
+	case cleaner, relayed < present/2 && present-relayed > relayGain,
 		p.active.kind() == PathRelay && relayed < max(direct*3/4, lasting), // do not flap
 		relayed != never && p.provingDirect(now):
 		next.via = relay

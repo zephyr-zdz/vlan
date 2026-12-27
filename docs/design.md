@@ -659,11 +659,15 @@ Implemented in M1:
 - Each path has a cost: `rtt + loss * 1 s + (10 ms if relayed)`. Thus 1% loss
   weighs as much as 10 ms. RTT and loss are measured end to end with pings and
   smoothed. These weights are first guesses, to be tuned on real networks.
-- A node leaves a working direct path for a relay only if that at least halves the
-  cost and saves more than 50 ms. In practice this means roughly 7% loss or more,
-  or a large detour in the direct route. It returns once the relay's cost is no
-  longer at least 25% lower. If it left because of loss, the average loss over a longer
-  time counts for this, and without that discount.
+- A relay normally has to halve the cost and save more than 50 ms. When both
+  paths cross a long distance, avoiding loss can be worthwhile even if the
+  shared delay is too large to halve. A relay with at most 25% extra RTT and
+  at most 2% loss can win by saving 30 ms and five percentage points of loss.
+  The longer direct loss estimate must reach 1%, and the relay must have been
+  working before the last lost probe and answered since.
+- The direct path normally takes over again once the relay's cost is no longer
+  at least 25% lower. If its longer loss estimate still exceeds the relay's by
+  two percentage points, the full RTT counts against it until it recovers.
 - That average falls slowly, so there is a shortcut for a direct path that is good
   again: after 10 s without loss it is pinged every 200 ms, and 100 answers in a row
   clear its loss. The 10 s double, up to 5 minutes, if it soon has to be left again.
