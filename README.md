@@ -171,6 +171,11 @@ curl -fsSL https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/
 It asks for `sudo` for the installation alone. On the VPS it updates the server, but it
 cannot set up a new one.
 
+Updates skip uninstalled services even when their files remain. To restore a saved
+configuration and key, use the new device command with `restore-node` in place of
+`SERVER-KEY@vps.example.com`. On Linux, `restore-server` restores just the server.
+The Windows installer below also accepts `restore-node`.
+
 On Windows, use a PowerShell that runs as administrator. The first command updates, the
 second one sets up a new device. This has been tried on one machine so far.
 
