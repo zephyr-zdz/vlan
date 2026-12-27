@@ -714,9 +714,9 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
 - The direct path is pinged every 2 s, which also keeps the NAT mapping open. A node
   that sends data and hears nothing for 500 ms sends one more ping at once.
 - When an answer is overdue (200 ms plus twice the usual round-trip time), the node
-  pings the path, all relays every 200 ms, and other addresses of the peer every
-  500 ms. After 800 ms plus twice the round-trip time without any answer the path is
-  down.
+  pings the active path, the measured backup and the enabled coordinator relay
+  every 200 ms. It tries other addresses of the peer every 500 ms. After 800 ms
+  plus twice the round-trip time without any answer the path is down.
 - A path that is down is left only for one that has answered in the meantime and
   without a break for 300 ms. If everything stalls, as Wi-Fi sometimes does, all
   paths fail together and nothing changes. Without an alternative, the path is
@@ -781,8 +781,37 @@ Implemented in M1:
   minute, to measure the loss soon. Loss counts against the direct path only if it
   goes on while the relay works, since an idle relay did not take part in earlier
   trouble.
-- Relays not in use are compared once a minute, and every 2 s while the active
-  path loses more than 2% or is missing.
+- Each tick builds one sorted list of directly reachable members that can relay.
+  Each destination resumes just after its last explored key, initially its own.
+  A binary search locates the start. Then at most nine entries are checked.
+  A membership change does not reset the cursor. Sharing the list keeps relay discovery
+  at O(N log N) per tick across N peers.
+- With healthy direct UDP and a measured backup below 500 ms RTT, share
+  one probe between refresh and exploration when the eligible alternatives
+  fit in a minute at 8 s spacing. Rotate every 60 s divided by the number
+  of alternatives, capped at 10 s. A successful probe supplies fresh
+  backup evidence. If the alternative stays silent for 500 ms, refresh
+  the proven path when due.
+- Otherwise probe the lowest-cost usable backup every 8 s and explore one
+  other member every 60 s divided by the remaining alternatives, at least
+  8 s apart. Retry an overdue refresh once while suspect. Without a measured
+  backup try one every 2 s. A missing, suspect, closely examined or lossy
+  (over 2%) active path allows up to two exploration probes every 500 ms.
+  When the active path is down but still within its 12 s lifetime and
+  no measured member backup works, raise the batch to eight per 500 ms.
+  Initial discovery or sending with no route also allows this batch size
+  for 10 s once a minute while there is no measured member backup.
+  First attempts can wait as transactions outside the path table for
+  up to 3 s (at most 56, one per candidate). Admit authenticated replies
+  into free slots or reclaim expired spares. Removal, refusal or recheck cancels pending work.
+  Only actual probes contribute loss samples. Existing quality and outage
+  proof rules also apply to new discoveries.
+- Retain at most eight member paths per destination, including active, spare
+  and ordinary pending paths. Replace only spares whose transactions have expired,
+  preferring unavailable or unanswered paths, then the least recently probed.
+  Protect the active member and warm backup. If all
+  slots are busy, resume at the blocked member later. The coordinator has a
+  separate slot and schedule. See [measured trade-offs](relay-scaling.md).
 - The VPS relays only if `relay` is on in its configuration. It is then treated
   like any other relay. **With it off, two nodes that cannot be punched and share
   no third node that reaches both have no connection at all.** `vlan status` shows
