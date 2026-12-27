@@ -56,6 +56,8 @@ type Config struct {
 	Relay bool
 	// Mailbox is the URL of the mailbox that nodes use while this server is down.
 	Mailbox string
+	// GatewayTargets pins the only keys each gateway may query. Internal opt-in.
+	GatewayTargets map[wire.Key][]wire.Key `json:"-"`
 }
 
 type observation struct {
@@ -87,6 +89,7 @@ type Server struct {
 	keys    wire.Members // of all members
 	log     *slog.Logger
 
+	gateways    map[wire.Key]*gateway
 	lastUnknown time.Time // when an unknown node was last reported
 }
 
@@ -135,6 +138,9 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		names[n.Name], ips[n.IP] = true, true
 		s.members[n.PublicKey] = &member{NodeConfig: n, channel: channel}
 		s.keys = s.keys.With(n.PublicKey)
+	}
+	if err := s.configureGateways(config.GatewayTargets); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -206,6 +212,8 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 		if json.Unmarshal(body, &r) == nil {
 			s.register(conn, from, src, r)
 		}
+	case wire.TypeGatewayQuery:
+		s.gatewayQuery(conn, from, src, body)
 	case wire.TypeRelay:
 		if !s.relay {
 			return
@@ -284,9 +292,12 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 		}
 	}
 
-	s.send(conn, m, wire.TypeRegistered, wire.Registered{
+	packet := s.send(conn, m, wire.TypeRegistered, wire.Registered{
 		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay, Members: s.keys, Mailbox: s.mailbox,
 	})
+	if g := s.gateways[m.PublicKey]; g != nil {
+		g.register(family, src, m.lastSeen, packet)
+	}
 	after := m.endpoints(m.lastSeen)
 	changed := !wasOnline || !slices.Equal(before, after)
 	if changed {
@@ -343,17 +354,22 @@ func (m *member) record() wire.Peer {
 	}
 }
 
-func (s *Server) send(conn Conn, to *member, t wire.Type, message any) {
+func (s *Server) send(conn Conn, to *member, t wire.Type, message any) []byte {
 	packet, err := to.channel.SealJSON(t, message)
 	if err != nil {
 		s.log.Error("encode failed", "err", err)
-		return
+		return nil
 	}
-	s.write(conn, to.addr, packet)
+	if !s.write(conn, to.addr, packet) {
+		return nil
+	}
+	return packet
 }
 
-func (s *Server) write(conn Conn, to netip.AddrPort, packet []byte) {
-	if _, err := conn.WriteToUDPAddrPort(packet, to); err != nil {
+func (s *Server) write(conn Conn, to netip.AddrPort, packet []byte) bool {
+	n, err := conn.WriteToUDPAddrPort(packet, to)
+	if err != nil {
 		s.log.Debug("write failed", "to", to, "err", err)
 	}
+	return err == nil && n == len(packet)
 }
