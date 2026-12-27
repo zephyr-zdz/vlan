@@ -273,6 +273,14 @@ func (p *Policy) Pause(d time.Duration) error {
 	if d < time.Second || d > 24*time.Hour {
 		return ErrInvalid
 	}
+	return p.setPause(d)
+}
+
+// Resume clears only the local pause. It neither refreshes credit nor
+// makes any decision about membership or willingness.
+func (p *Policy) Resume() error { return p.setPause(0) }
+
+func (p *Policy) setPause(d time.Duration) error {
 	p.mu.Lock()
 	if p.closing {
 		p.mu.Unlock()
@@ -298,7 +306,14 @@ func (p *Policy) Pause(d time.Duration) error {
 		return ErrStorage
 	}
 	next := p.r
-	next.Until = now.Add(d).UnixNano()
+	// A refill may have delayed this change. Reject a clock step back.
+	if _, _, ok := p.clock(); !ok {
+		return ErrClock
+	}
+	next.Until = 0
+	if d != 0 {
+		next.Until = now.Add(d).UnixNano()
+	}
 	return p.commit(next)
 }
 

@@ -18,6 +18,7 @@ const (
 // RelayStatus byte counters are local to this run. Bytes include the outgoing relay frame
 // but not UDP or IP headers. A successful write does not guarantee delivery.
 type RelayStatus struct {
+	PausedUntil    time.Time         `json:"paused_until,omitzero"`
 	Allowance      *allowance.Status `json:"allowance,omitempty"`
 	Ready          bool              `json:"ready"`
 	Reason         string            `json:"reason"`
@@ -107,6 +108,7 @@ func (n *Node) relayStatus(now time.Time) *RelayStatus {
 	if n.cfg.Allowance != nil {
 		a := n.allowanceStatus(now)
 		s.Allowance = &a
+		s.PausedUntil = a.Until
 	}
 	switch {
 	case n.cfg.NoRelay:

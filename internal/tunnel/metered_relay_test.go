@@ -122,4 +122,44 @@ func testMeteredRelay(t *testing.T, reason string) {
 		t.Fatal(after, after.Allowance)
 	}
 	t.Logf("%s: primary forwarded %d tunnel + %d control bytes, backup added %d tunnel bytes", reason, s.TunnelBytes, s.ControlBytes, m[3].node.Status().Relay.TunnelBytes-before)
+	if reason == "limit" {
+		if err := policy.Pause(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := policy.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if reason == "limit" {
+		if got := m[2].node.Status().Relay; got.Ready || got.Reason != "limit" || got.Allowance.Charged != q.Charged {
+			t.Fatal(got)
+		}
+		return
+	}
+	// Withdraw the spare. Both clients must discover the primary's
+	// renewed willingness and actually use it again.
+	sim.SetDrop(func(from, to netip.AddrPort) bool {
+		return blockDirect(from, to) || from.Addr() == spare || to.Addr() == spare
+	})
+	wait("n2", "registered")
+	before = m[2].node.Status().Relay.TunnelBytes
+	send(1, 0)
+	added := m[2].node.Status().Relay.TunnelBytes - before
+	if added < 1200 {
+		t.Fatal("resumed primary did not forward data")
+	}
+	t.Logf("resumed primary added %d tunnel bytes", added)
+	// Let another pause expire on its own with the spare still offline.
+	if err := policy.Pause(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := m[2].node.Status().Relay; got.Ready || got.Reason != "paused" {
+		t.Fatal(got)
+	}
+	wait("n2", "registered")
+	before = m[2].node.Status().Relay.TunnelBytes
+	send(1, 0)
+	if m[2].node.Status().Relay.TunnelBytes < before+1200 {
+		t.Fatal("no forwarding after expiry")
+	}
 }
