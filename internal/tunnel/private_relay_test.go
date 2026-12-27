@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/coord"
 	"github.com/zephyr-zdz/vlan/internal/node"
@@ -92,20 +93,33 @@ func TestPrivateRelay(t *testing.T) {
 	const relay = "198.51.100.3"
 	stopRelay := startNode(2, relay, nil)
 
-	exchange := func(kind node.PathKind, via, payload string) {
+	// Check membership, path and relay in one snapshot per client. A
+	// transient loss of connectivity alone does not prove removal of nas.
+	waitForPair := func(kind node.PathKind, via string) {
 		t.Helper()
+		// Allow another minute-long punching cycle after lifting the block.
+		deadline := time.Now().Add(90 * time.Second)
 		check := func(from member, peer string) {
 			t.Helper()
-			from.waitForPath(t, peer, kind)
-			for _, p := range from.node.Status().Peers {
-				if p.Name == peer && p.Path == kind && p.Via == via {
-					return
+			for {
+				peers := from.node.Status().Peers
+				for _, p := range peers {
+					if p.Name == peer && p.Path == kind && p.Via == via && (kind != node.PathNone || len(peers) == 1) {
+						return
+					}
 				}
+				if time.Now().After(deadline) {
+					t.Fatalf("expected %s path to %s via %q, got %+v", kind, peer, via, peers)
+				}
+				time.Sleep(50 * time.Millisecond)
 			}
-			t.Fatalf("expected %s path to %s via %q", kind, peer, via)
 		}
 		check(alice, "bob")
 		check(bob, "alice")
+	}
+	exchange := func(kind node.PathKind, via, payload string) {
+		t.Helper()
+		waitForPair(kind, via)
 		request := udp(alice.ip, bob.ip, payload)
 		alice.fromOS <- request
 		bob.expect(t, request)
@@ -116,13 +130,7 @@ func TestPrivateRelay(t *testing.T) {
 	exchange(node.PathRelay, "nas", "approved")
 	stopServer()
 	stopServer = serve(members[:2])
-	alice.waitForPath(t, "bob", node.PathNone)
-	bob.waitForPath(t, "alice", node.PathNone)
-	for _, client := range []member{alice, bob} {
-		if peers := client.node.Status().Peers; len(peers) != 1 {
-			t.Fatalf("expected only the other client after removal, got %+v", peers)
-		}
-	}
+	waitForPair(node.PathNone, "")
 	alice.fromOS <- udp(alice.ip, bob.ip, "removed")
 	bob.expectNothing(t)
 
