@@ -342,3 +342,25 @@ func TestLeaseLongMove(t *testing.T) {
 		})
 	}
 }
+
+func TestLeaseSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newOwner(t, "pcp")
+		defer x.start(t)()
+		first, endpoint := x.LeaseSnapshot()
+		if first.Protocol != "pcp" || endpoint != x.pcp.external || time.Until(first.Expires) != 8*time.Second {
+			t.Fatal(first)
+		}
+		x.pcp.epoch += 4
+		x.tick(4 * time.Second)
+		renewed, endpoint := x.LeaseSnapshot()
+		if renewed.Expires.Sub(first.Expires) != 4*time.Second || endpoint != x.pcp.external || x.pcp.calls != 2 {
+			t.Fatal(renewed)
+		}
+		x.Moved()
+		s, a := x.LeaseSnapshot()
+		if a.IsValid() || s.Protocol != "" || !s.Expires.IsZero() {
+			t.Fatal("stale lease after move")
+		}
+	})
+}

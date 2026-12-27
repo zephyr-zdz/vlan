@@ -339,3 +339,29 @@ func TestCloseReassignedPort(t *testing.T) {
 		t.Fatalf("got %v, %v", err, r.ports)
 	}
 }
+
+func TestLegacyLeaseSnapshot(t *testing.T) {
+	r := newRouter(t)
+	found := r.find(t)
+	k := Keeper{Port: 6000, Log: slog.New(slog.DiscardHandler), Opened: func(netip.AddrPort) {},
+		Local: func() []netip.AddrPort { return []netip.AddrPort{netip.MustParseAddrPort("192.168.1.2:6000")} },
+		find:  func(context.Context) *Router { return found }}
+	before := time.Now()
+	if !k.update(t.Context()) {
+		t.Fatal("no lease")
+	}
+	s, a := k.LeaseSnapshot()
+	if s.Protocol != "upnp" || !a.IsValid() || s.Expires.Before(before.Add(lease)) || s.Expires.After(time.Now().Add(lease)) {
+		t.Fatal(s)
+	}
+	r.mu.Lock()
+	r.external = "100.64.0.1"
+	r.mu.Unlock()
+	if k.update(t.Context()) {
+		t.Fatal("second NAT")
+	}
+	s, a = k.LeaseSnapshot()
+	if a.IsValid() || !s.Expires.IsZero() || s.Reason != "no public address" {
+		t.Fatal(s)
+	}
+}

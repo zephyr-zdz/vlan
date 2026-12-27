@@ -29,7 +29,7 @@ type Keeper struct {
 	// Local returns the addresses of this machine, to notice a change of the network.
 	Local func() []netip.AddrPort
 	// Opened is told the public endpoint when it changes. It is invalid without
-	// one. The callback runs serially and must not call Moved or LeaseStatus.
+	// one. The callback runs serially and must not call back into Keeper.
 	Opened func(netip.AddrPort)
 	Log    *slog.Logger
 
@@ -63,6 +63,7 @@ func (k *Keeper) Moved() {
 		k.clearLease("network changed")
 		return
 	}
+	k.status = LeaseStatus{Reason: "network changed"}
 	k.publish(netip.AddrPort{}, "")
 }
 
@@ -161,7 +162,11 @@ func (k *Keeper) update(ctx context.Context) bool {
 	}
 	err := k.attempt(ctx)
 	if err != nil && ctx.Err() == nil {
-		k.set(netip.AddrPort{}, "")
+		reason := "protocol unavailable"
+		if errors.Is(err, errSecondNAT) {
+			reason = "no public address"
+		}
+		k.record(netip.AddrPort{}, "", LeaseStatus{Reason: reason})
 		if !k.warned {
 			k.Log.Info("the router does not open a port", "router", k.router.Name, "reason", err)
 		}
@@ -184,6 +189,7 @@ func (k *Keeper) attempt(ctx context.Context) error {
 	if k.last != 0 {
 		port = k.last
 	}
+	start := time.Now()
 	for range 4 {
 		if err = k.router.open(ctx, port, k.Port, lease); !errors.Is(err, errTaken) {
 			break
@@ -194,14 +200,19 @@ func (k *Keeper) attempt(ctx context.Context) error {
 		return err
 	}
 	k.warned, k.last = false, port
-	k.set(netip.AddrPortFrom(ip, port), k.router.Name)
+	k.record(netip.AddrPortFrom(ip, port), k.router.Name, LeaseStatus{Protocol: "upnp", Expires: start.Add(lease)})
 	return nil
 }
 
 func (k *Keeper) set(public netip.AddrPort, router string) {
+	k.record(public, router, LeaseStatus{Reason: "no eligible gateway"})
+}
+
+func (k *Keeper) record(public netip.AddrPort, router string, status LeaseStatus) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.active == k.generation {
+		k.status = status
 		k.publish(public, router)
 	}
 }
