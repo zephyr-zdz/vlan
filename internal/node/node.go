@@ -429,6 +429,7 @@ type Node struct {
 	unresolved   bool                         // the latest attempt failed
 	moved        bool                         // the addresses may not suit the way out any more
 	generation   uint64                       // changes on every move, even during a lookup
+	rechecks     []Recheck
 	stopLookup   context.CancelFunc
 	lastRegister time.Time
 	lastAck      time.Time
@@ -526,6 +527,11 @@ func (n *Node) SetMapped(public netip.AddrPort) {
 // and the others then soon see its new address. The address of the server is looked up
 // again, because one that a proxy made up works only through that proxy.
 func (n *Node) Moved() {
+	n.Recheck("")
+}
+
+// Recheck acts like Moved and records a recognized network monitor reason.
+func (n *Node) Recheck(reason string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.generation++
@@ -541,6 +547,10 @@ func (n *Node) Moved() {
 	// old probe says nothing about the new network. Make the next tick
 	// check each live direct path and the relay in use right away.
 	now := time.Now()
+	if knownRecheck(reason) {
+		n.rechecks = append(n.rechecks, Recheck{Time: now, Reason: reason})
+		n.trimRechecks(now.Add(-historyFor), now)
+	}
 	for _, p := range n.peers {
 		clear(p.probes)
 		p.direct.waiting, p.direct.lastPing = time.Time{}, time.Time{}
@@ -1388,6 +1398,10 @@ func (n *Node) choose(p *peer, now time.Time) {
 func (n *Node) tick(now time.Time) time.Duration {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	// The tick time predates the lock and may precede a new marker.
+	if len(n.rechecks) > 0 {
+		n.trimRechecks(now.Add(-historyFor), time.Now())
+	}
 	wait := registerInterval
 	if n.lastAck.Before(n.lastRegister) {
 		wait = registerRetry

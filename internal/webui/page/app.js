@@ -4,6 +4,9 @@ const windows = navigator.userAgent.includes("Windows");
 const mac = navigator.userAgent.includes("Mac OS");
 const text = navigator.language.startsWith("zh") ? {
   lang: "zh-CN",
+  rechecks: "路径复查",
+  recheckReasons: { route: "默认路由变更", link: "网络连接变更", wake: "设备唤醒或长时间暂停" },
+  unknownRecheck: "原因未知",
   views: { devices: "设备", lines: "线路", table: "表格" }, viewsLabel: "视图", find: "搜索设备或 IP", noMatch: "没有匹配的设备。", back: "‹ 所有设备",
   columns: { name: "设备", ip: "虚拟 IP", path: "连接", latency: "延迟", loss: "丢包", recent: "最近 10 分钟", endpoint: "对端地址", version: "版本" },
   thisDevice: "这台设备", attention: "需要留意", reachable: "可以访问", offline: "未连通",
@@ -50,6 +53,9 @@ const text = navigator.language.startsWith("zh") ? {
   },
 } : {
   lang: "en",
+  rechecks: "Path rechecks",
+  recheckReasons: { route: "Default route changed", link: "Network link changed", wake: "Wake or long pause" },
+  unknownRecheck: "Unknown reason",
   views: { devices: "Devices", lines: "Lines", table: "Table" }, viewsLabel: "View", find: "Find a device or IP", noMatch: "No device matches.", back: "‹ All devices",
   columns: { name: "Device", ip: "Virtual IP", path: "Connection", latency: "Latency", loss: "Loss", recent: "Last 10 minutes", endpoint: "Address", version: "Version" },
   thisDevice: "This device", attention: "Needs attention", reachable: "Reachable", offline: "Unreachable",
@@ -251,7 +257,21 @@ function glyph(path) {
 
 const start = () => Date.parse(history.to) - span;
 const x = (time) => Math.max(0, (1000 * (Date.parse(time) - start())) / span);
-const scale = () => h("div", { class: "scale" }, [historyMinutes, historyMinutes / 2].map((m) => h("span", null, text.ago(m))), h("span", null, text.now));
+// Show node-wide events once per time axis, even when no path changed.
+// The list also explains overlapping marks without requiring a pointer.
+function scale() {
+  const events = (history.rechecks || []).filter((r) => x(r.time) <= 1000 && Date.parse(r.time) >= start());
+  const label = ({ time, reason }) => {
+    const why = Object.hasOwn(text.recheckReasons, reason) ? text.recheckReasons[reason] : text.unknownRecheck;
+    return `${clock.format(new Date(time))} · ${why}`;
+  };
+  return h("div", { class: "scale" },
+    h("div", { class: "ticks" }, [historyMinutes, historyMinutes / 2].map((m) => h("span", null, text.ago(m))), h("span", null, text.now)),
+    events.length > 0 && h("svg", { class: "marks", viewBox: "0 0 1000 12", preserveAspectRatio: "none", "aria-hidden": "true" },
+      events.map((r) => h("line", { x1: x(r.time), x2: x(r.time), y1: 1, y2: 11 }, h("title", null, label(r))))),
+    events.length > 0 && h("div", { class: "rechecks", role: "region", "aria-label": text.rechecks, tabindex: 0 },
+      h("b", null, text.rechecks), events.reverse().map((r) => h("div", null, label(r)))));
+}
 
 // track draws the paths to a device over time. It always covers the same time, so that
 // those of all devices can be compared.
