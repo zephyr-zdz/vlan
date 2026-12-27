@@ -52,17 +52,34 @@ func InterfaceEndpoints(port uint16, overlay netip.Prefix) []netip.AddrPort {
 	return endpoints
 }
 
+// ParseServerAddress validates a server endpoint without requiring working DNS.
+func ParseServerAddress(address string) (string, uint16, error) {
+	host, service, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", 0, err
+	}
+	if host == "" || strings.ContainsAny(host, " /\\\t\r\n") {
+		return "", 0, fmt.Errorf("invalid host in server address %q", address)
+	}
+	if strings.HasPrefix(address, "[") {
+		if ip, err := netip.ParseAddr(host); err != nil || !ip.Is6() {
+			return "", 0, fmt.Errorf("invalid IPv6 address %q", host)
+		}
+	}
+	port, err := strconv.ParseUint(service, 10, 16)
+	if err != nil || port == 0 {
+		return "", 0, fmt.Errorf("invalid port in server address %q", address)
+	}
+	return host, uint16(port), nil
+}
+
 // ResolveServer looks up "host:port" and returns the first address of each
 // address family, so that the server can observe both NAT mappings. The function lookup is
 // like the method LookupNetIP of net.Resolver.
 func ResolveServer(ctx context.Context, address string, lookup func(ctx context.Context, network, host string) ([]netip.Addr, error)) ([]netip.AddrPort, error) {
-	host, service, err := net.SplitHostPort(address)
+	host, port, err := ParseServerAddress(address)
 	if err != nil {
 		return nil, err
-	}
-	port, err := strconv.ParseUint(service, 10, 16)
-	if err != nil || port == 0 {
-		return nil, fmt.Errorf("invalid port in server address %q", address)
 	}
 	ips, err := lookup(ctx, "ip", host)
 	if err != nil {
@@ -70,7 +87,7 @@ func ResolveServer(ctx context.Context, address string, lookup func(ctx context.
 	}
 	var v4, v6 []netip.AddrPort
 	for _, ip := range ips {
-		endpoint := netip.AddrPortFrom(ip.Unmap(), uint16(port))
+		endpoint := netip.AddrPortFrom(ip.Unmap(), port)
 		if endpoint.Addr().Is4() && v4 == nil {
 			v4 = append(v4, endpoint)
 		} else if endpoint.Addr().Is6() && v6 == nil {

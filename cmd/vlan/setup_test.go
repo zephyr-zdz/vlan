@@ -190,3 +190,32 @@ func TestServicesAreChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestServerAddressPreflight(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := keygen("node.key", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	id, err := wire.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, valid := range map[string]bool{
+		"offline.invalid:47700": true, "[2001:db8::1]:65535": true,
+		":47700": false, "127.0.0.1:99999": false, "host:0": false,
+		"host:ssh": false, "[:::]:123": false, "[::1:443": false, "bad host:80": false,
+	} {
+		_, _, err := parseServer(id.Public().String() + "@" + address)
+		if (err == nil) != valid {
+			t.Errorf("init %s: %v", address, err)
+		}
+		data := fmt.Sprintf(`{"private_key_file":"node.key","server":{"address":%q,"public_key":"%s"}}`, address, id.Public())
+		if err := os.WriteFile(nodeFile, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err = checkConfig(service.Node, nodeFile)
+		if (err == nil) != valid || err != nil && !strings.Contains(err.Error(), "server.address") {
+			t.Errorf("preflight %s: %v", address, err)
+		}
+	}
+}

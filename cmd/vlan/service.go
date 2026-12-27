@@ -227,6 +227,9 @@ func checkConfig(role service.Role, path string) error {
 		if config.Server.Address == "" || config.Server.PublicKey == (wire.Key{}) {
 			return fmt.Errorf("%s: the server needs an address and a public_key", path)
 		}
+		if _, _, err := node.ParseServerAddress(config.Server.Address); err != nil {
+			return fmt.Errorf("%s: server.address: %w", path, err)
+		}
 		_, err := loadIdentity(beside(path, config.PrivateKeyFile))
 		return err
 	}

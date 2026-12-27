@@ -18,6 +18,7 @@ import (
 
 	"github.com/zephyr-zdz/vlan/internal/coord"
 	"github.com/zephyr-zdz/vlan/internal/hosts"
+	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/service"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
@@ -108,15 +109,15 @@ func parseServer(text string) (key wire.Key, address string, err error) {
 	if err := key.UnmarshalText([]byte(keyText)); err != nil {
 		return key, "", err
 	}
-	if ip, err := netip.ParseAddr(strings.Trim(address, "[]")); err == nil {
-		return key, net.JoinHostPort(ip.String(), defaultPort), nil
+	if ip, err := netip.ParseAddr(address); err == nil {
+		address = net.JoinHostPort(ip.String(), defaultPort)
+	} else if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+		address += ":" + defaultPort
+	} else if !strings.Contains(address, ":") {
+		address = net.JoinHostPort(address, defaultPort)
 	}
-	if !strings.Contains(address, ":") {
-		return key, net.JoinHostPort(address, defaultPort), nil
-	}
-	host, port, err := net.SplitHostPort(address)
-	if err != nil || host == "" || port == "" {
-		return key, "", fmt.Errorf("%q is not an address such as vps.example.com or vps.example.com:%s", address, defaultPort)
+	if _, _, err := node.ParseServerAddress(address); err != nil {
+		return key, "", err
 	}
 	return key, address, nil
 }
