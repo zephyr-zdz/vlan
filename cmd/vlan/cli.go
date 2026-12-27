@@ -63,7 +63,8 @@ func groups() []group {
 				details: "Uses node.json or server.json in the current directory unless -config names a file.\n" +
 					"Run it again to update the program or to replace the configuration.\n" +
 					"With -user it needs no sudo. The node then has no network interface, so node.json needs\n" +
-					"\"userspace\": true. The other commands find such a service by themselves."},
+					"\"userspace\": true. Without user systemd, a supervisor restarts the node on failure.\n" +
+					"Use -reboot to also request a crontab entry in that case."},
 			{name: "update", summary: "install the newest version", setup: updateCommand,
 				details: "Downloads the program that was published last, checks it and restarts the services of\n" +
 					"this machine with it. Configuration and keys stay as they are.\n" +
@@ -331,13 +332,17 @@ func logsCommand(flags *flag.FlagSet) runner {
 
 func installCommand(flags *flag.FlagSet) runner {
 	config := flags.String("config", "", "configuration `FILE` to install")
+	reboot := flags.Bool("reboot", false, "with -user and no user systemd, add a crontab @reboot entry")
 	byUser := flags.Bool("user", false, "install a node for this user only, without root rights (Linux)")
 	return func(ctx context.Context, args []string, out io.Writer) error {
 		role, path, err := roleToInstall(args, *config)
 		if err != nil {
 			return err
 		}
-		return installService(ctx, role, path, *byUser, out)
+		if *reboot && (!*byUser || role != service.Node) {
+			return errors.New("-reboot requires a user node (-user)")
+		}
+		return installService(ctx, role, path, *byUser, *reboot, out)
 	}
 }
 

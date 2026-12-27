@@ -85,6 +85,19 @@ func chooseSocket(system, own string) string {
 // userSocket returns the socket for a node that an ordinary user runs. On Linux it is in a
 // directory that belongs to this machine, because some machines share the home directory.
 func userSocket() (string, error) {
+	// A standalone user node can start before login and outlive the runtime
+	// directory. Its installation is bound to this machine, even on shared homes.
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir := filepath.Join(home, ".config", "vlan")
+			if id, err := os.ReadFile(filepath.Join(dir, "daemon")); err == nil {
+				machine, _ := os.ReadFile("/etc/machine-id")
+				if string(id) == strings.TrimSpace(string(machine)) {
+					return filepath.Join(dir, "control.sock"), nil
+				}
+			}
+		}
+	}
 	dir := RuntimeDir()
 	if dir == "" {
 		var err error

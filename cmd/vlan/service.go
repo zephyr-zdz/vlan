@@ -22,7 +22,7 @@ import (
 
 const startTimeout = 15 * time.Second
 
-func installService(ctx context.Context, role service.Role, config string, byUser bool, out io.Writer) error {
+func installService(ctx context.Context, role service.Role, config string, byUser, reboot bool, out io.Writer) error {
 	if err := checkConfig(role, config); err != nil {
 		return err
 	}
@@ -45,7 +45,17 @@ func installService(ctx context.Context, role service.Role, config string, byUse
 		return err
 	}
 	starts := "It starts with the machine."
-	if byUser {
+	if byUser && service.Daemon() {
+		starts = "The built-in supervisor restarts the node on failure. Logout policies may stop it."
+		if reboot {
+			if cronErr := service.EnableReboot(); cronErr != nil {
+				return fmt.Errorf("the supervisor started, but automatic startup failed: %w", cronErr)
+			}
+			starts += " Added @reboot to your crontab."
+		} else {
+			starts += " To request automatic startup, install again with -user -reboot."
+		}
+	} else if byUser {
 		starts = "It starts with the machine, without a login."
 		if lingerErr := service.Linger(); lingerErr != nil {
 			starts = "It runs only while you are logged in, because this machine does not let you change that:\n" +

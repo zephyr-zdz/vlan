@@ -5,7 +5,7 @@
 // The service runs with high privileges, so the program, its configuration and its
 // key are copied to places that only administrators can write to.
 //
-// On Linux, the own systemd of an ordinary user can run a node instead. It has only the
+// On Linux, a user service or a built-in supervisor can run a node instead. It has only the
 // rights of that user, so everything is in the home directory.
 package service
 

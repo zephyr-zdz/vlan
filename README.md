@@ -122,9 +122,25 @@ curl -fLo vlan https://github.com/zephyr-zdz/vlan-releases/releases/latest/downl
 ./vlan service install node -user
 ```
 
-This puts the program in `~/.local/bin` and the rest in `~/.config/vlan`. The node also runs
-while you are not logged in, if the machine lets you turn that on; the command says so if not.
-All other commands work as described below, but without `sudo`, `vlan update` included.
+This puts the program in `~/.local/bin` and the rest in `~/.config/vlan`. With user systemd,
+the installer tries to keep the node running without a login and reports if this fails.
+
+If the installer cannot reach user systemd, it starts a built-in supervisor. It detaches
+from the terminal and restarts the node five seconds after it exits. Some hosts still
+stop all user processes at logout. To start at boot on a host that allows `crontab`
+and supports `@reboot`, add `-reboot` to the install command. This is optional.
+
+If an earlier install failed with a D-Bus error, stop any manually started node first.
+Use the new binary with the existing configuration to keep the registered identity:
+
+```bash
+./vlan service install node -user -config "$HOME/.config/vlan/node.json"
+```
+
+Use `vlan status`, `vlan logs -f`, `vlan service restart node` and `vlan update` without
+`sudo`. The supervisor keeps the current log and one older file in `~/.config/vlan`.
+`vlan service uninstall node` stops it and removes its managed cron entry, if any.
+The configuration and key remain.
 
 **To other devices**, connections go through `vlan nc DEVICE PORT`. For SSH, add this to
 `~/.ssh/config`, and then use names such as `lab-pc.vlan`:

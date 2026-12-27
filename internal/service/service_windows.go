@@ -291,3 +291,7 @@ func LogCommand(_ Role, follow bool) []string {
 	}
 	return []string{filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-Command", script}
 }
+
+// Daemon and EnableReboot are only for Linux user services.
+func Daemon() bool        { return false }
+func EnableReboot() error { return errNoUserService }
