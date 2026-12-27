@@ -89,16 +89,16 @@ func recordLong(grants map[pmpPath]time.Time, path pmpPath, now time.Time, lifet
 			delete(grants, old)
 		}
 	}
-	grants[path] = now.Add(lifetime)
+	if end := now.Add(lifetime); end.After(grants[path]) {
+		grants[path] = end
+	}
 	return grants
 }
 
 func (o *leaseOwner) blocked() time.Time {
 	until := o.pcp.blockedUntil(o.path)
-	for _, end := range []time.Time{o.pmp.holdUntil, o.pmp.longGrants[o.path]} {
-		if end.After(until) {
-			until = end
-		}
+	if end := o.pmp.blockedUntil(o.path); end.After(until) {
+		return end
 	}
 	return until
 }
@@ -229,6 +229,9 @@ func (k *Keeper) step(ctx context.Context, n pmpNetwork) time.Time {
 	if g.endpoint.IsValid() && time.Now().Before(g.expires) {
 		o.current = g
 		o.failures = 0
+		if o.index == 0 && err == nil {
+			o.reason = ""
+		}
 		reason := o.reason
 		if err != nil {
 			reason = "renewal delayed"

@@ -87,6 +87,13 @@ type pmpLease struct {
 	longGrants map[pmpPath]time.Time
 }
 
+func (l *pmpLease) blockedUntil(path pmpPath) time.Time {
+	if end := l.longGrants[path]; end.After(l.holdUntil) {
+		return end
+	}
+	return l.holdUntil
+}
+
 type pmpGrant struct {
 	endpoint         netip.AddrPort
 	renewAt, expires time.Time
@@ -148,7 +155,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if l.grant.endpoint.IsValid() && now.Before(l.grant.renewAt) {
 		return l.grant, nil
 	}
-	if !same && now.Before(l.holdUntil) {
+	if !same && now.Before(l.blockedUntil(path)) {
 		return pmpGrant{}, errPMPHeld
 	}
 
@@ -181,7 +188,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	var request [12]byte
 	request[1] = 1 // UDP
 	binary.BigEndian.PutUint16(request[4:], l.port)
-	if same && !observed.Before(previous.expires) && observed.Before(l.holdUntil) {
+	if same && !observed.Before(previous.expires) && observed.Before(l.blockedUntil(path)) {
 		return pmpGrant{}, errPMPHeld // renewal window closed during the address query
 	}
 	if !same || !observed.Before(previous.expires) || pmpRestarted(l.epoch, epoch, observed.Sub(l.observed)) {
@@ -221,6 +228,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	// A reset invalidates the earlier address sample, but the restarted
 	// gateway may already have created this mapping.
 	if lifetime > lease && external != 0 && binary.BigEndian.Uint16(answer[8:]) == l.port {
+		l.grant = pmpGrant{} // also revoke the prior renewal window
 		l.longGrants = recordLong(l.longGrants, path, time.Now(), lifetime)
 	}
 	// Uncorrelated replies cannot set an arbitrary exclusion interval.

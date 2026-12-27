@@ -228,6 +228,11 @@ func TestLeaseBudget(t *testing.T) {
 		if x.pmp.queries != 2 || x.pcp.calls != 2 {
 			t.Fatal("missing retry")
 		}
+		x.pmp.address[8] = 8
+		x.tick(retry)
+		if s := x.LeaseStatus(); s.Protocol != "nat-pmp" || s.Reason != "" {
+			t.Fatal("stale primary failure", s)
+		}
 	})
 }
 
