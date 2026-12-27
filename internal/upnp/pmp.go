@@ -71,6 +71,7 @@ func (n pmpNetwork) path() (pmpPath, bool) {
 // serially by the owner, never by the network-change callback. Keep the
 // same owner across moves and failures, including a lost mapping reply.
 type pmpLease struct {
+	valid    func(pmpNetwork) bool // owner rechecks the path after the address query
 	port     uint16
 	exchange func(context.Context, netip.Addr, netip.AddrPort, []byte) ([]byte, error)
 
@@ -82,7 +83,15 @@ type pmpLease struct {
 	observed   time.Time
 	// Do not try another mapping (including another protocol) before
 	// this time. NAT-PMP has no ownership nonce, so never send deletes.
-	holdUntil time.Time
+	holdUntil  time.Time
+	longGrants map[pmpPath]time.Time
+}
+
+func (l *pmpLease) blockedUntil(path pmpPath) time.Time {
+	if end := l.longGrants[path]; end.After(l.holdUntil) {
+		return end
+	}
+	return l.holdUntil
 }
 
 type pmpGrant struct {
@@ -146,7 +155,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if l.grant.endpoint.IsValid() && now.Before(l.grant.renewAt) {
 		return l.grant, nil
 	}
-	if !same && now.Before(l.holdUntil) {
+	if !same && now.Before(l.blockedUntil(path)) {
 		return pmpGrant{}, errPMPHeld
 	}
 
@@ -179,7 +188,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	var request [12]byte
 	request[1] = 1 // UDP
 	binary.BigEndian.PutUint16(request[4:], l.port)
-	if same && !observed.Before(previous.expires) && observed.Before(l.holdUntil) {
+	if same && !observed.Before(previous.expires) && observed.Before(l.blockedUntil(path)) {
 		return pmpGrant{}, errPMPHeld // renewal window closed during the address query
 	}
 	if !same || !observed.Before(previous.expires) || pmpRestarted(l.epoch, epoch, observed.Sub(l.observed)) {
@@ -194,6 +203,9 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	binary.BigEndian.PutUint32(request[8:], uint32(lease/time.Second))
 	if err := ctx.Err(); err != nil {
 		return pmpGrant{}, err
+	}
+	if l.valid != nil && !l.valid(n) {
+		return pmpGrant{}, errPMPPath
 	}
 	start := time.Now()
 	answer, err = exchange(ctx, path.local.Addr(), to, request[:])
@@ -213,7 +225,13 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	}
 	external := binary.BigEndian.Uint16(answer[10:])
 	lifetime := time.Duration(binary.BigEndian.Uint32(answer[12:])) * time.Second
-	// Invalid replies cannot set the exclusion interval (up to 136 years).
+	// A reset invalidates the earlier address sample, but the restarted
+	// gateway may already have created this mapping.
+	if lifetime > lease && external != 0 && binary.BigEndian.Uint16(answer[8:]) == l.port {
+		l.grant = pmpGrant{} // also revoke the prior renewal window
+		l.longGrants = recordLong(l.longGrants, path, time.Now(), lifetime)
+	}
+	// Uncorrelated replies cannot set an arbitrary exclusion interval.
 	if binary.BigEndian.Uint16(answer[8:]) != l.port || external == 0 || lifetime == 0 ||
 		lifetime > lease || pmpRestarted(epoch, mapped, time.Since(observed)) || time.Since(start) >= lifetime/2 {
 		return pmpGrant{}, errPMPReply

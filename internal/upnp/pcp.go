@@ -111,14 +111,14 @@ func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	// Only a correlated first-attempt refusal leaves the prior hold intact.
 	prior := l.holdUntil
 	l.holdUntil = received.Add(lease)
-	if ctx.Err() != nil {
-		return pmpGrant{}, ctx.Err()
-	}
 	if err != nil {
 		return l.grant.lost(ctx, previous, err)
 	}
 	reply, err := l.parse(answer)
 	if err != nil {
+		if ctx.Err() != nil {
+			return pmpGrant{}, ctx.Err()
+		}
 		var result pcpResult
 		if errors.As(err, &result) {
 			l.holdUntil = prior
@@ -131,19 +131,20 @@ func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	// A correlated success can grant more than we requested. Do not
 	// publish it, but exclude replacements for its actual lifetime.
 	if reply.lifetime > lease {
-		if l.longGrants == nil {
-			l.longGrants = make(map[pmpPath]time.Time)
-		}
-		for old, until := range l.longGrants {
-			if !received.Before(until) {
-				delete(l.longGrants, old)
-			}
-		}
-		l.longGrants[path] = received.Add(reply.lifetime)
+		l.longGrants = recordLong(l.longGrants, path, received, reply.lifetime)
 		l.withdraw()
 		return pmpGrant{}, errPCPReply
 	}
-	l.holdUntil = received.Add(reply.lifetime)
+	if ctx.Err() != nil {
+		return pmpGrant{}, ctx.Err()
+	}
+	// A failed renewal (e.g. a reset with a shorter reply) must
+	// not shorten the prior binding's exclusion window.
+	until := received.Add(reply.lifetime)
+	l.holdUntil = until
+	if prior.After(until) {
+		l.holdUntil = prior
+	}
 	if renewal && pcpRestarted(l.epoch, reply.epoch, received.Sub(l.observed)) {
 		l.withdraw()
 		return pmpGrant{}, errPCPEpoch
@@ -159,6 +160,8 @@ func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if ctx.Err() != nil {
 		return pmpGrant{}, ctx.Err()
 	}
+	// Only a validated success supersedes the prior binding lifetime.
+	l.holdUntil = until
 	l.path, l.internal, l.generation = path, l.port, n.generation
 	l.epoch, l.observed = reply.epoch, received
 	l.assigned = reply.endpoint

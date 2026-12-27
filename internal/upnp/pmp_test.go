@@ -307,6 +307,15 @@ func TestPMPUncertain(t *testing.T) {
 					t.Fatal(f, err)
 				}
 				time.Sleep(time.Second)
+				if name == "excess" {
+					// A matching grant outlasts the requested hour on this path.
+					ttl := time.Duration(binary.BigEndian.Uint32(f.mapping[12:])) * time.Second
+					time.Sleep(ttl - lease - time.Millisecond)
+					if _, err := l.refresh(t.Context(), n); !errors.Is(err, errPMPHeld) || len(f.suggestions) != 1 {
+						t.Fatal("lost oversized grant", err)
+					}
+					time.Sleep(time.Millisecond)
+				}
 				f.mapping, f.onMap = newPMP().mapping, nil
 				if _, err := l.refresh(t.Context(), n); err != nil || len(f.suggestions) != 2 {
 					t.Fatal(f, err)
