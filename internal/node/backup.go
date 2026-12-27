@@ -59,24 +59,28 @@ func (n *Node) state() (State, bool) {
 	return s, true
 }
 
-// save passes the state on if it changed. It must not run concurrently.
-func (n *Node) save() {
+// save passes the state on if it changed. It returns false if a retry is needed.
+// It must not run concurrently.
+func (n *Node) save() bool {
 	if n.cfg.Save == nil {
-		return
+		return true
 	}
 	n.mu.Lock()
 	s, ok := n.state()
 	n.mu.Unlock()
 	if !ok {
-		return
+		return true
 	}
 	last := n.saved
 	last.Time = s.Time
 	if s.Time.Sub(n.saved.Time) < saveRefresh && reflect.DeepEqual(s, last) {
-		return
+		return true
+	}
+	if !n.cfg.Save(s) {
+		return false
 	}
 	n.saved = s
-	n.cfg.Save(s)
+	return true
 }
 
 // restore puts the remembered state to use, unless it is unusable or too old.

@@ -21,19 +21,20 @@ import (
 
 // club is a network whose server can restart with other members.
 type club struct {
-	t       *testing.T
-	network simnet.Network
-	server  *wire.Identity
-	ids     []*wire.Identity
-	nodes   []*node.Node
-	halt    []context.CancelFunc // of the nodes
-	stop    context.CancelFunc   // of the server
-	running sync.WaitGroup
-	ips     []string // public addresses of the nodes
-	saved   []atomic.Pointer[node.State]
-	mailbox string // its URL
-	office  office
-	locate  func(url string) (string, error)
+	t           *testing.T
+	network     simnet.Network
+	server      *wire.Identity
+	ids         []*wire.Identity
+	nodes       []*node.Node
+	halt        []context.CancelFunc // of the nodes
+	stop        context.CancelFunc   // of the server
+	running     sync.WaitGroup
+	ips         []string // public addresses of the nodes
+	saved       []atomic.Pointer[node.State]
+	storageDown atomic.Bool
+	mailbox     string // its URL
+	office      office
+	locate      func(url string) (string, error)
 }
 
 func newClub(t *testing.T, nats ...simnet.NAT) *club {
@@ -71,8 +72,14 @@ func (c *club) start(i int, nat simnet.NAT) {
 		Exchange:       c.office.exchange,
 		ResolveSTUN:    func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{stunAddr}, nil },
 		Saved:          c.saved[i].Load(),
-		Save:           func(s node.State) { c.saved[i].Store(&s) },
-		Version:        fmt.Sprint("v1.0.", i),
+		Save: func(s node.State) bool {
+			if c.storageDown.Load() {
+				return false
+			}
+			c.saved[i].Store(&s)
+			return true
+		},
+		Version: fmt.Sprint("v1.0.", i),
 		Locate: func(_ context.Context, url string) (string, error) {
 			if c.locate == nil {
 				return "", errors.New("not in this test")

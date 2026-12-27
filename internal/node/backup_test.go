@@ -208,3 +208,35 @@ func TestIntroductionFitsInOnePacket(t *testing.T) {
 		t.Errorf("%d bytes, %v", len(packet), err)
 	}
 }
+
+func TestSaveAfterStorageRecovery(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shutdown=%v", shutdown), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newClub(t, simnet.Open, simnet.Open)
+				c.serve(0, 1)
+				time.Sleep(20 * time.Second)
+				if got := c.saved[0].Load(); got == nil || len(got.Peers) != 1 {
+					t.Fatalf("initial state: %v", got)
+				}
+				c.storageDown.Store(true)
+				c.serve(0)
+				time.Sleep(time.Minute)
+				c.want(0, paths{})
+				c.serverDown()
+				c.storageDown.Store(false)
+				if !shutdown {
+					time.Sleep(2 * time.Minute)
+					if got := c.saved[0].Load(); len(got.Peers) != 0 {
+						t.Fatal("periodic retry did not save removal")
+					}
+				}
+				c.start(0, simnet.Open)
+				time.Sleep(10 * time.Second)
+				if got := fmt.Sprint(c.nodes[0].Names()); got != "map[n0:10.77.0.2]" {
+					t.Fatalf("restored %s", got)
+				}
+			})
+		})
+	}
+}

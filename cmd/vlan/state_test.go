@@ -63,3 +63,25 @@ func TestStateSurvives(t *testing.T) {
 		t.Errorf("log: %s", &out)
 	}
 }
+
+func TestSaveRenameRetry(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	path := filepath.Join(t.TempDir(), "node.state.json")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	save := saveState(path, log)
+	state := node.State{Node: wire.Key{1}}
+	if save(state) {
+		t.Fatal("reported successful rename onto directory")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if !save(state) {
+		t.Fatal("save failed after recovery")
+	}
+	if got := loadState(path, log); got == nil || got.Node != state.Node {
+		t.Fatalf("got %v", got)
+	}
+}

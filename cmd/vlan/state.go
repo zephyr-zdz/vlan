@@ -42,9 +42,9 @@ func loadState(path string, log *slog.Logger) *node.State {
 
 // saveState returns a function that replaces the file as a whole. It reports only the
 // first of several errors in a row.
-func saveState(path string, log *slog.Logger) func(node.State) {
+func saveState(path string, log *slog.Logger) func(node.State) bool {
 	failed := false
-	return func(state node.State) {
+	return func(state node.State) bool {
 		text, err := json.MarshalIndent(state, "", "  ")
 		if err == nil {
 			// It tells where the devices are, which is nobody else's business.
@@ -57,5 +57,6 @@ func saveState(path string, log *slog.Logger) func(node.State) {
 			log.Warn("cannot save what this device should remember about the network", "err", err)
 		}
 		failed = err != nil
+		return !failed
 	}
 }
