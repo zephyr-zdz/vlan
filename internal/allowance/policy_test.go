@@ -100,6 +100,9 @@ func TestConcurrentAdmissionAndDrain(t *testing.T) {
 		t.Fatal("released with writes in flight")
 	}
 	deny(t, p, minFrame, "closed")
+	if p.Refresh() != ErrClosed || p.Pause(time.Minute) != ErrClosed {
+		t.Fatal("shutdown must be distinguishable from storage failure")
+	}
 	for done := range granted {
 		group.Go(func() { done(true) })
 	}
@@ -290,4 +293,36 @@ func TestFailedCleanClose(t *testing.T) {
 		t.Fatal(got)
 	}
 	must(t, p.Close())
+}
+
+func TestWallClockOnly(t *testing.T) {
+	// Start with a real time.Now sample, then control the clock locally.
+	sample := time.Now()
+	t.Logf("sample has a monotonic reading: %t", sample != sample.Round(0))
+	p := Policy{now: func() time.Time { return sample }}
+	got, _, ok := p.clock()
+	if !ok || got != got.Round(0) || p.last != p.last.Round(0) {
+		t.Fatal("retained monotonic time")
+	}
+	sample = sample.Add(-time.Nanosecond)
+	if _, _, ok := p.clock(); ok {
+		t.Fatal("accepted a backward wall clock step")
+	}
+}
+
+func TestMinimumFrame(t *testing.T) {
+	a, err := wire.NewIdentity()
+	must(t, err)
+	b, err := wire.NewIdentity()
+	must(t, err)
+	c, err := a.Channel(b.Public())
+	must(t, err)
+	keepalive := make([]byte, 32)
+	keepalive[0] = 4
+	tunnel := c.SealTunnel(wire.TypeRelayed, scope.Node, keepalive)
+	control := c.Seal(wire.TypeRelayed, wire.RelayBody(scope.Node, c.Seal(wire.TypePing, nil)))
+	t.Logf("empty transport %d bytes, wrapped empty control %d bytes", len(tunnel), len(control))
+	if len(tunnel) != minFrame || len(control) < minFrame {
+		t.Fatal("update the minimum outgoing relay payload size")
+	}
 }

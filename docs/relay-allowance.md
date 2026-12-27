@@ -20,7 +20,8 @@ No daemon, configuration, CLI, selector or protocol behavior changes here.
   function exactly once, true only for a full error-free write. This settles
   against the hour of admission even if the write finishes later.
 - A separate worker calls `Refresh` on startup and on coalesced `Requests`.
-  Stop it through the daemon context. Never wait for disk under the node lock.
+  Stop it through the daemon context. New refill and pause calls return
+  `ErrClosed` once closing starts. Never wait for disk under the node lock.
   A slow refill leaves only already synced credit available. When that runs
   out, drop transit until a grant is durable. Rollover waits for pending
   writes. Their last completion wakes the worker again.

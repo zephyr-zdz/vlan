@@ -15,7 +15,10 @@ const (
 	chunk    = 64 << 10
 )
 
-var ErrClock = errors.New("allowance clock unavailable")
+var (
+	ErrClock  = errors.New("allowance clock unavailable")
+	ErrClosed = errors.New("allowance closed")
+)
 
 // Policy has one owner for its lifetime. The slow mutex serializes storage
 // operations. Admission and completion take only mu, never across I/O.
@@ -63,7 +66,7 @@ func (p *Policy) request() {
 
 // clock runs under mu. A backward step cannot reopen an older hour.
 func (p *Policy) clock() (time.Time, int64, bool) {
-	now := p.now().UTC()
+	now := p.now().Round(0) // compare wall time even for samples from time.Now
 	hour := now.Unix() / 3600
 	if now.Unix() < 0 || hour > maxHour || now.Before(p.last) || hour < p.r.Hour {
 		return now, hour, false
@@ -183,7 +186,10 @@ func (p *Policy) Refresh() error {
 	defer p.slow.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.failed || p.closing {
+	if p.closing {
+		return ErrClosed
+	}
+	if p.failed {
 		return ErrStorage
 	}
 	now, hour, ok := p.clock()
@@ -215,7 +221,11 @@ func (p *Policy) Pause(d time.Duration) error {
 		return ErrInvalid
 	}
 	p.mu.Lock()
-	if p.pausing || p.closing {
+	if p.closing {
+		p.mu.Unlock()
+		return ErrClosed
+	}
+	if p.pausing {
 		p.mu.Unlock()
 		return ErrBusy
 	}
