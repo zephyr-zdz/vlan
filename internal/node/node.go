@@ -1147,6 +1147,38 @@ func (n *Node) better(p *peer, addr netip.AddrPort, rtt time.Duration) bool {
 	return rtt < p.direct.rtt*4/5 // a clear gain, so that similar addresses do not flap
 }
 
+// preferRelay compares one usable relay with a working direct path, before
+// comparing the eligible relays to one another.
+func (p *peer) preferRelay(r *path, direct, relayed time.Duration, now time.Time) bool {
+	// An idle relay did not take part in earlier trouble, such as a Wi-Fi
+	// stall. Only count loss that continued while this relay worked.
+	present := direct
+	if !p.direct.lastLost.After(r.steady) {
+		present = p.direct.rtt
+	} else if r.lastPong.After(p.direct.lastLost) && !r.suspect(now) &&
+		r.rtt <= p.direct.rtt*5/4 && r.loss <= lossy && direct-relayed >= relaySaving &&
+		p.direct.loss-r.loss >= relayLossGain && p.direct.longLoss-r.loss >= relayLossGain/2 {
+		// With comparable RTTs a clear loss advantage is enough, provided
+		// the slower average also shows it. Five missed probes from a clean
+		// start are still below that second threshold.
+		return true
+	}
+	if relayed < present/2 && present-relayed > relayGain {
+		return true
+	}
+	if p.active.kind() != PathRelay {
+		return false
+	}
+	// Use a smaller loss margin to stay on a working relay. Discounting
+	// the entire RTT here would undo a long-distance switch.
+	rtt := p.direct.rtt * 3 / 4
+	if p.direct.longLoss-r.loss >= lossy {
+		rtt = p.direct.rtt
+	}
+	lasting := rtt + time.Duration(p.direct.longLoss*float64(lossPenalty))
+	return relayed < max(direct*3/4, lasting) || p.provingDirect(now)
+}
+
 // choose selects the active route to a peer. The direct path wins unless it is
 // dead or clearly worse than the best relay. The cost of a path combines
 // round-trip time, loss and a penalty for relays.
@@ -1172,6 +1204,9 @@ func (n *Node) choose(p *peer, now time.Time) {
 			continue
 		}
 		cost := r.cost() + relayPenalty
+		if direct != never && !p.preferRelay(r, direct, cost, now) {
+			continue
+		}
 		if via == p.active.via {
 			cost = cost * 4 / 5 // stay with the current relay
 		}
@@ -1179,45 +1214,14 @@ func (n *Node) choose(p *peer, now time.Time) {
 			relay, relayed = via, cost
 		}
 	}
-	if relay != (wire.Key{}) {
-		relayed = p.relays[relay].cost() + relayPenalty
-	}
-	// Idle relays did not take part in earlier trouble, such as a Wi-Fi that stalled.
-	// So the loss counts against the direct path only if it goes on while the relay
-	// works.
-	present := direct
-	cleaner := false
-	lasting := p.direct.rtt*3/4 + time.Duration(p.direct.longLoss*float64(lossPenalty))
-	if r := p.relays[relay]; r != nil && direct != never {
-		if !p.direct.lastLost.After(r.steady) {
-			present = p.direct.rtt
-		} else if r.lastPong.After(p.direct.lastLost) && !r.suspect(now) {
-			// Reserve this smaller margin for comparable latencies. A relay
-			// twice as slow should not win on a small burst of lost probes.
-			cleaner = r.rtt <= p.direct.rtt*5/4 && r.loss <= lossy &&
-				p.direct.longLoss >= recoverLoss && p.direct.loss-r.loss >= relayLossGain &&
-				direct-relayed >= relaySaving
-		}
-		// Use a smaller loss margin to stay on a working relay. Comparing a
-		// fraction of the entire RTT here would undo a long-distance switch.
-		if p.direct.longLoss-r.loss >= lossy {
-			lasting = p.direct.rtt + time.Duration(p.direct.longLoss*float64(lossPenalty))
-		}
-	}
 	next := route{}
 	switch {
-	case direct == never && relayed == never:
-		if failing {
-			return // nothing better is known, so hope for the best until it times out
-		}
-	case direct == never:
+	case relayed != never:
 		next.via = relay
-	case cleaner, relayed < present/2 && present-relayed > relayGain,
-		p.active.kind() == PathRelay && relayed < max(direct*3/4, lasting), // do not flap
-		relayed != never && p.provingDirect(now):
-		next.via = relay
-	default:
+	case direct != never:
 		next.addr = p.directAddr
+	case failing:
+		return // nothing better is known, so hope for the best until it times out
 	}
 	reason := n.changeReason(p, next, now)
 	before := Change{Time: now, Reason: reason}
@@ -1235,6 +1239,11 @@ func (n *Node) choose(p *peer, now time.Time) {
 	}
 	if next == p.active {
 		return
+	}
+	if reason == ReasonLoss {
+		// A switch can happen between regular samples, hiding the entire
+		// loss episode from the history graph.
+		p.recordSample(used, now)
 	}
 	if !failing && p.active.kind() == PathDirect && next.kind() == PathRelay {
 		p.direct.longLoss = p.direct.loss

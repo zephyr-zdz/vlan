@@ -51,12 +51,17 @@ func TestLossAcrossRegions(t *testing.T) {
 				if p.active.kind() != PathDirect {
 					t.Fatal("switched without a recent reply from the relay")
 				}
-				r.lastPong, p.direct.longLoss = now, longSmoothing
-				n.choose(&p, now)
-				if p.active.kind() != PathDirect {
-					t.Fatal("switched on a short burst")
+				r.lastPong = now
+				steady := p.direct
+				p.direct.loss, p.direct.longLoss = 0, 0
+				for i := range 5 {
+					p.direct.lost(now.Add(time.Duration(i-5)*urgentPing), now)
+					n.choose(&p, now)
+					if p.active.kind() != PathDirect {
+						t.Fatalf("switched on a burst of %d lost probes", i+1)
+					}
 				}
-				p.direct.longLoss = tc.loss
+				p.direct = steady
 			}
 			for range 3 {
 				n.choose(&p, now)
@@ -77,5 +82,29 @@ func TestLossAcrossRegions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLossAcrossRegionsMultipleRelays(t *testing.T) {
+	now := time.Now()
+	server, other := wire.Key{1}, wire.Key{2}
+	n := Node{
+		cfg:   Config{ServerKey: server, Log: slog.New(slog.DiscardHandler)},
+		peers: map[wire.Key]*peer{other: {direct: path{lastPong: now}}},
+	}
+	addr := netip.MustParseAddrPort("192.0.2.1:1234")
+	p := peer{
+		directAddr: addr, active: route{addr: addr},
+		direct: path{rtt: 200 * time.Millisecond, loss: 0.10, longLoss: 0.10, lastPong: now, lastLost: now.Add(-time.Second)},
+		relays: map[wire.Key]*path{
+			server: {rtt: 150 * time.Millisecond, loss: 0.04, lastPong: now, steady: now.Add(-time.Minute)},
+			other:  {rtt: 210 * time.Millisecond, lastPong: now, steady: now.Add(-time.Minute)},
+		},
+	}
+	for range 3 {
+		n.choose(&p, now)
+		if p.active.via != other {
+			t.Fatal("the cheaper lossy relay hid the clean relay")
+		}
 	}
 }

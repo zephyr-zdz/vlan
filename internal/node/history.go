@@ -45,7 +45,8 @@ type Change struct {
 	Loss      float64       `json:"loss_before"`
 }
 
-// Sample is the quality of the path in use at some time.
+// Sample is the quality of the path in use at some time. A sample at a
+// loss-induced switch describes the path that was just left.
 type Sample struct {
 	Time time.Time     `json:"time"`
 	RTT  time.Duration `json:"rtt_ns"`
@@ -143,6 +144,10 @@ func (p *peer) sample(now time.Time) {
 	if now.Sub(p.sampledAt) < wait {
 		return
 	}
+	p.recordSample(used, now)
+}
+
+func (p *peer) recordSample(used *path, now time.Time) {
 	p.sampledAt = now
 	p.samples = append(p.samples, Sample{Time: now, RTT: used.rtt, Loss: used.loss})
 	p.forget(now)
