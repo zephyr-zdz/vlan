@@ -2,9 +2,12 @@
 *.key
 /server.json
 /node.json
+/server.json.bak
+/node.json.bak
 
 /bin/
 /dist/
 *.exe
 .DS_Store
 *.state.json
+*.state.json.new
