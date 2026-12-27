@@ -77,11 +77,15 @@ func TestMeteredTransit(t *testing.T) {
 			}
 			return len(p), nil
 		}}
+		must(n.cfg.Allowance.Pause(time.Minute))
 		n.cfg.NoRelay = true
+		must(n.cfg.Allowance.Resume())
 		check("disabled")
 		send()
 		n.cfg.NoRelay = false
 		n.restored, n.confirmed = true, time.Now().Add(-keepFor-time.Second)
+		must(n.cfg.Allowance.Pause(time.Minute))
+		must(n.cfg.Allowance.Resume())
 		check("no_membership")
 		send()
 		n.restored = false

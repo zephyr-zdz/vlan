@@ -119,9 +119,9 @@ func initBudgetCommand(flags *flag.FlagSet) runner {
 
 // Open once for this run, including when the node has no interface.
 // Never provision on startup. A failed open must still permit local traffic.
-func attachBudget(cfg *node.Config, state string, c nodeConfig) func() {
+func attachBudget(cfg *node.Config, state string, c nodeConfig) (string, func()) {
 	if c.NoRelay || c.RelayBudget.Bytes == 0 {
-		return func() {}
+		return "", func() {}
 	}
 	scope := budgetScope(state, cfg.Identity.Public(), c)
 	file, err := budgetPath(state, false)
@@ -131,10 +131,10 @@ func attachBudget(cfg *node.Config, state string, c nodeConfig) func() {
 	if err != nil {
 		cfg.Allowance = allowance.Unavailable(scope, c.RelayBudget.Bytes)
 		cfg.Log.Warn("relay budget unavailable, refusing transit", "err", err)
-		return func() {}
+		return "", func() {}
 	}
 	p, log := cfg.Allowance, cfg.Log
-	return func() {
+	return file, func() {
 		if err := p.Close(); err != nil {
 			log.Warn("cannot close relay budget", "err", err)
 		}

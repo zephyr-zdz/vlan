@@ -393,7 +393,7 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 			nodeSettings.Services = local.Ports
 		}
 	}
-	closeBudget := attachBudget(&nodeSettings, state, config)
+	ledger, closeBudget := attachBudget(&nodeSettings, state, config)
 	defer closeBudget()
 	n, err = node.New(nodeSettings)
 	if err != nil {
@@ -439,6 +439,15 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 		func() error { way.Run(ctx); return nil },
 		func() error { return control.Serve(ctx, listener, source) },
 		func() error { return n.Run(ctx, conn) },
+	}
+	if ledger != "" {
+		parts = append(parts, func() error {
+			if err := servePause(ctx, ledger, nodeSettings.Allowance, n.Status); err != nil {
+				log.Warn("local relay pause control unavailable")
+				<-ctx.Done() // a control failure must not stop the node
+			}
+			return nil
+		})
 	}
 	var withdraw func()
 	if keeper != nil {

@@ -31,10 +31,14 @@ func trustedDir(path string, private bool) bool {
 }
 
 func privateBudgetFile(path string) bool {
+	return privateFileFor(path, uint32(os.Geteuid()))
+}
+
+func privateFileFor(path string, uid uint32) bool {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
 		return false
 	}
 	stat := info.Sys().(*syscall.Stat_t)
-	return stat.Uid == uint32(os.Geteuid()) && stat.Nlink == 1 && budgetACL(path)
+	return stat.Uid == uid && stat.Nlink == 1 && budgetACL(path)
 }

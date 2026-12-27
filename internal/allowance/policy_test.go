@@ -377,3 +377,41 @@ func TestAdmissionFloor(t *testing.T) {
 	check("ready", 0, 0)
 	must(t, p.Close())
 }
+
+func TestResume(t *testing.T) {
+	path, now := fresh(t), start
+	p := open(t, path, &now, 4096)
+	must(t, p.Refresh())
+	take(t, p, 4096)(true)
+	must(t, p.Pause(time.Hour))
+	must(t, p.Close())
+	p = open(t, path, &now, 4096)
+	deny(t, p, minFrame, "paused")
+	now = now.Add(-time.Second)
+	if p.Status(true).Reason != "clock" || p.Resume() != ErrClock {
+		t.Fatal("clock rollback cleared pause")
+	}
+	now = start
+	deny(t, p, minFrame, "paused")
+	must(t, p.Resume())
+	must(t, p.Close())
+	p = open(t, path, &now, 4096)
+	deny(t, p, minFrame, "limit")
+	if s := p.Status(true); !s.Until.IsZero() || s.Charged != 4096 {
+		t.Fatal(s)
+	}
+	now = now.Add(time.Hour)
+	must(t, p.Refresh())
+	denyIneligible, reason := p.Admit(false, minFrame)
+	if denyIneligible != nil || reason != "ineligible" {
+		t.Fatal(reason)
+	}
+	must(t, p.Pause(time.Hour))
+	p.save = func(record) error { return ErrStorage }
+	if p.Resume() != ErrStorage || p.Close() != ErrStorage {
+		t.Fatal("lost resume failure")
+	}
+	p = open(t, path, &now, 4096)
+	deny(t, p, minFrame, "paused")
+	must(t, p.Close())
+}

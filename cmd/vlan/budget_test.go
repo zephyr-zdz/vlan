@@ -88,7 +88,7 @@ func TestBudgetLifecycle(t *testing.T) {
 	var logs bytes.Buffer
 	open := func() (*allowance.Policy, func()) {
 		cfg := node.Config{Identity: id, ServerKey: c.Server.PublicKey, NoRelay: c.NoRelay, Log: slog.New(slog.NewTextHandler(&logs, nil))}
-		closeBudget := attachBudget(&cfg, state, c)
+		_, closeBudget := attachBudget(&cfg, state, c)
 		return cfg.Allowance, closeBudget
 	}
 	unavailable := func() {
@@ -238,7 +238,7 @@ func TestBudgetDaemon(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	runOnce := func(reason string) {
+	runOnce := func(reason string, change ...string) {
 		t.Helper()
 		text, err := json.Marshal(c)
 		must(err)
@@ -266,18 +266,43 @@ func TestBudgetDaemon(t *testing.T) {
 			if s.Relay.Ready != (reason == "registered") || (a == nil) != c.NoRelay {
 				t.Fatal(s.Relay)
 			}
-			if a != nil && (a.Period != "utc_hour" || a.Limit != 8192 || (a.Remaining == nil) != (reason == "storage")) {
+			if a != nil && (a.Period != "utc_hour" || a.Limit != 8192 || reason != "paused" && (a.Remaining == nil) != (reason == "storage")) {
 				t.Fatal(a)
+			}
+			if reason == "registered" || reason == "paused" {
+				// The read-only socket and the private handler start independently.
+				var marker pauseReply
+				if !readPause(stateFile(nodeFile)+".relay.control", &marker) {
+					continue
+				}
+			}
+			if len(change) > 0 {
+				out, problem := cli(t, append([]string{"relay"}, change...)...)
+				if reason == "storage" || reason == "disabled" {
+					if problem == "" {
+						t.Fatal("accepted change while unavailable")
+					}
+				} else {
+					if problem != "" || !strings.Contains(out, "Relay change saved.") || strings.Contains(out, "Paused until:") != (change[0] == "pause") {
+						t.Fatal(out, problem)
+					}
+					s, err = control.Status(ctx, c.ControlSocket)
+					must(err)
+					if s.Relay.Allowance.Until.IsZero() != (change[0] == "resume") || !s.Relay.PausedUntil.Equal(s.Relay.Allowance.Until) {
+						t.Fatal("wrong live deadline")
+					}
+				}
 			}
 			return
 		}
 	}
-	runOnce("storage")
+	runOnce("storage", "pause", "1m")
 	if _, err := cli(t, "relay", "init"); err != "" {
 		t.Fatal(err)
 	}
-	runOnce("registered")
+	runOnce("registered", "pause", "30m")
+	runOnce("paused", "resume")
 	runOnce("registered") // previous Run released its lock
 	c.NoRelay = true
-	runOnce("disabled")
+	runOnce("disabled", "resume")
 }
