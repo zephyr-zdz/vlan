@@ -232,7 +232,7 @@ func WriteFile(path string, data []byte, mode os.FileMode) error {
 	if err := os.Chmod(temporary.Name(), mode); err != nil {
 		return err
 	}
-	return os.Rename(temporary.Name(), path)
+	return replaceFile(temporary.Name(), path)
 }
 
 func exists(path string) bool {
