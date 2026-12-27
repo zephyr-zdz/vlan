@@ -53,6 +53,9 @@ const (
 	TypeIntroduce                   // node to node: Introduce
 	TypeIntroduced                  // node to node: Introduced
 	TypeWhereabouts                 // node to node through a mailbox: Whereabouts
+
+	TypeGatewayQuery // gateway to server
+	TypeGatewayGrant // server to gateway
 )
 
 // Register announces a node and the local endpoints it can be reached on.
