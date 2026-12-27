@@ -168,6 +168,7 @@ EOF
 }
 
 # check_join finds obvious mistakes before the download. vlan checks the rest.
+# The first ] after ! is literal. Both brackets are allowed for IPv6 addresses.
 check_join() {
 	case $join in
 	-* | *@*@* | *[!][A-Za-z0-9+/=@.:_-]*) ;;
