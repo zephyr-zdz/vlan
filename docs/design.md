@@ -190,7 +190,8 @@ the service and show the command if the service is older. Installing and upgradi
 formula were tried with a separate copy of Homebrew on macOS 27, and `vlan update` from there
 only as far as `-check`.
 
-**Signatures.** The list of the published files (`SHA256SUMS`, with the installers and
+**Signatures.** For a complete local directory, see the [offline bundle check](release-bundle.md).
+The list of the published files (`SHA256SUMS`, with the installers and
 licences) is signed, and `vlan update` checks that (`SHA256SUMS.sig`) before it uses the list
 for anything. There is no option to skip this.
 
