@@ -4,6 +4,7 @@ package allowance
 
 import (
 	"errors"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ var (
 // Policy has one owner for its lifetime. The slow mutex serializes storage
 // operations. Admission and completion take only mu, never across I/O.
 type Policy struct {
+	network  netip.Prefix
 	slow, mu sync.Mutex
 	now      func() time.Time
 	save     func(record) error
@@ -49,9 +51,18 @@ func Open(path string, scope Scope, hourly *uint64) (*Policy, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Policy{now: time.Now, save: l.save, release: l.close, wake: make(chan struct{}, 1),
+	return &Policy{network: scope.Network, now: time.Now, save: l.save, release: l.close, wake: make(chan struct{}, 1),
 		r: r, limit: limit, charged: r.Reserved}, nil
 }
+
+// Unavailable keeps an opted-in node from reverting to unlimited transit
+// when its ledger cannot be opened. Recovery requires a new Open.
+func Unavailable(scope Scope, limit uint64) *Policy {
+	return &Policy{network: scope.Network, now: time.Now, limit: limit, failed: true, release: func() error { return nil }}
+}
+
+// Network is the approved prefix bound to this ledger.
+func (p *Policy) Network() netip.Prefix { return p.network }
 
 // OpenAtForTest starts the ledger clock at the given instant for cross-package
 // tests that must run network timers in real time.
@@ -90,13 +101,15 @@ func (p *Policy) clock() (time.Time, int64, bool) {
 // Status describes the stored UTC hour. Charged includes crash uncertainty,
 // Pending is admitted but unfinished, Reserved includes both and unused credit.
 type Status struct {
-	Reason   string    `json:"reason"`
-	Hour     int64     `json:"hour"`
-	Limit    uint64    `json:"limit"`
-	Charged  uint64    `json:"charged"`
-	Pending  uint64    `json:"pending"`
-	Reserved uint64    `json:"reserved"`
-	Until    time.Time `json:"until,omitzero"`
+	Period    string    `json:"period,omitempty"`
+	Remaining *uint64   `json:"remaining,omitempty"`
+	Reason    string    `json:"reason"`
+	Hour      int64     `json:"hour"`
+	Limit     uint64    `json:"limit"`
+	Charged   uint64    `json:"charged"`
+	Pending   uint64    `json:"pending"`
+	Reserved  uint64    `json:"reserved"`
+	Until     time.Time `json:"until,omitzero"`
 }
 
 func (p *Policy) Status(eligible bool) Status {
@@ -109,7 +122,17 @@ func (p *Policy) StatusFor(eligible bool, minimum int) Status {
 	defer p.mu.Unlock()
 	s := Status{Reason: p.reason(eligible, uint64(max(minimum, minFrame))), Hour: p.r.Hour, Limit: p.limit,
 		Charged: p.charged, Pending: p.pending, Reserved: p.r.Reserved}
-	if p.r.Until != 0 {
+	now := p.last
+	if !eligible || p.failed || p.closing || p.pausing {
+		now = p.now().Round(0) // reason returned before sampling the clock
+	}
+	if p.limit != 0 {
+		s.Period = "utc_hour"
+		if !p.failed && !p.closing && p.r.Hour != 0 && now.Unix()/3600 == p.r.Hour && !now.Before(p.last) && s.Reason != "clock" {
+			s.Remaining = new(p.limit - min(p.limit, p.charged+p.pending))
+		}
+	}
+	if p.r.Until != 0 && p.r.Until > now.UnixNano() {
 		s.Until = time.Unix(0, p.r.Until).UTC()
 	}
 	return s
