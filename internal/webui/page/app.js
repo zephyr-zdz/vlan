@@ -339,7 +339,8 @@ function actions(p) {
     const url = offerURL(o, p.ip);
     return url ? webLink(url, text.open(o.name)) : copyButton(`${p.ip}:${o.port}`, text.copyService(o.name));
   });
-  const has = (port) => status.interface && (p.services || []).includes(port);
+  // The node still names the services of a device that is gone.
+  const has = (port) => status.interface && p.path !== "none" && (p.services || []).includes(port);
   if (has(445)) all.push(windows ? copyButton(`\\\\${p.ip}`, text.copyShare) : h("a", { href: `smb://${p.ip}` }, text.files));
   if (has(5900) && mac) all.push(h("a", { href: `vnc://${p.ip}` }, text.screen));
   if (has(22)) all.push(copyButton(`ssh ${hostname(p) || p.ip}`, text.copySSH));
