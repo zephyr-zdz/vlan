@@ -155,3 +155,55 @@ views.devices = () => clipControls(chosenPeer());
   click("download");
   assert.deepEqual(downloads, ["vlan-timeline.json"]);
 });
+
+test("accept only compact v1, bounded before parsing and after decoding", () => {
+  const valid = JSON.stringify(expected);
+  assert.equal(JSON.stringify(timeline.parse(valid)), valid);
+  const invalid = [
+    "", "{}", "null", valid.slice(1), valid.replace("{", '{"version":1,'),
+    valid.replace("1250", "1e999"), valid.replace("1250", "1250.00000000000001"),
+    " ".repeat(timeline.maxBytes) + valid, '{"samples":' + "[".repeat(9000) + "]".repeat(9000) + "}",
+    ...[{ version: 2 }, { version: "1" }, { name: "private" }, { metadata: {} }, { initial: "<img>" },
+      { startUTC: "2026-02-30T00:00:00.000Z" }, { startUTC: 42 }, { durationMs: -1 },
+      { durationMs: 586000 }, { durationMs: 0 }, { durationMs: 1001 }, { markMs: 31000 }, { markMs: -1 },
+      { changes: [[0, "relay", "private"]] }, { changes: [[0, "javascript:bad"]] },
+      { changes: Array(101).fill([0, "none"]) }, { samples: Array(601).fill([1, 1, 1]) },
+      { samples: [[30001, 1, 1]] }, { samples: [[0, -1, 0]] }, { samples: [[0, 60001, 0]] },
+      { samples: [[1, 1, 0], [0, 1, 0]] }, { samples: [[0, true, 0]] }, { samples: [[0, 1, 10001]] },
+      { samples: [[0, null, -1]] }, { samples: [[0, 0, "0"]] }, { changes: null },
+    ].map((bad) => JSON.stringify({ ...expected, ...bad })),
+  ];
+  for (const value of invalid) assert.equal(timeline.parse(value), null, value.slice(0, 80));
+});
+
+// Synthetic one-way loss forces only A onto a relay. B's clock leads by
+// two seconds. Neither the missing observations nor a second switch exist.
+test("asymmetric outage through both real v1 projections and manual alignment", () => {
+  const trace = (side) => {
+    const skew = side ? 2000 : 0;
+    const start = now - 30000 + skew;
+    const changes = [{ time: at(skew - 31000), path: "direct" }];
+    const samples = [];
+    for (let t = 0; t <= 30000; t += 5000) {
+      const time = at(skew + t - 30000);
+      if (!side && t === 10000) changes.push({ time, path: "relay", via: "private" });
+      if (!side && t === 25000) changes.push({ time, path: "direct" });
+      if (side && t >= 10000 && t <= 20000) continue;
+      samples.push({ time, rtt_ns: side ? 12000000 : 42000000, loss: !side && t === 10000 ? 0.5 : 0 });
+    }
+    const file = timeline.clip({ changes, samples }, { at: start + 15000 }, { start, end: start + 30000 });
+    return timeline.parse(JSON.stringify(file));
+  };
+  const a = trace(0), b = trace(1);
+  assert.equal(timeline.compare(a, b, 0).sides[1].start, now - 28000);
+  const { rows, sides } = timeline.compare(a, b, -2);
+  assert.equal(sides[0].start, sides[1].start);
+  const events = rows.filter((r) => r.path);
+  assert.equal(JSON.stringify(events.map((r) => [r.side, r.time - now, r.path])),
+    '[[0,-20000,"relay"],[0,-5000,"direct"]]');
+  assert.equal(rows.filter((r) => r.side && r.time === now - 20000).length, 0);
+  assert.equal(rows.find((r) => r.loss).loss, 5000);
+  assert.equal(rows.find((r) => r.side && r.rtt).rtt, 12);
+  assert.equal(timeline.compare(a, b, 300).overlap, false);
+  for (const shift of [-301, 301, 0.1, NaN, "0"]) assert.equal(timeline.compare(a, b, shift), null);
+});

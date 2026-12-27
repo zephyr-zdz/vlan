@@ -601,7 +601,7 @@ const timeline = (() => {
     let previous = -Infinity;
     for (const c of row.changes) {
       const time = stamp(c?.time);
-      if (!(time >= previous) || !["direct", "relay", "none"].includes(c.path)) return null;
+      if (!(time >= previous) || !path(c.path)) return null;
       previous = time;
       if (time < start) initial = c.path;
       else if (time <= end) {
@@ -624,7 +624,63 @@ const timeline = (() => {
       markMs: mark.at - start, initial, changes, samples };
   }
 
-  return { maxSeconds, sameRoster, source, live, windowFor, clip };
+  // Only accept the compact, ASCII v1 emitted above. Its strings never
+  // contain brackets, braces or escapes. Bound nesting before JSON.parse.
+  const maxBytes = 32768;
+  const path = (value) => ["direct", "relay", "none"].includes(value);
+  const integer = (value, max) => Number.isInteger(value) && bounded(value, max);
+
+  function parse(raw) {
+    if (typeof raw !== "string" || raw.length > maxBytes || /[^\x09\x0a\x0d\x20-\x7e]/.test(raw)) return null;
+    const input = raw.trim();
+    if (!input.startsWith("{") || !input.endsWith("}") || /[{}]/.test(input.slice(1, -1))) return null;
+    if (input.replace(/"[A-Za-z0-9.:-]+"/g, "").includes('"')) return null;
+    let depth = 0;
+    for (const c of input) {
+      if (c === "[" && ++depth > 2) return null;
+      if (c === "]" && --depth < 0) return null;
+    }
+    let file;
+    try { file = JSON.parse(input); } catch { return null; }
+    const { version, startUTC, durationMs, markMs, initial, changes, samples } = file;
+    const start = stamp(startUTC);
+    if (version !== 1 || !Number.isFinite(start) || new Date(start).toISOString() !== startUTC ||
+        !integer(durationMs, maxSeconds * 1000) || !durationMs || durationMs % 1000 ||
+        !integer(markMs, durationMs) || markMs % 1000 || !(initial === null || path(initial))) return null;
+    const series = (rows, max, width, valid) => Array.isArray(rows) && rows.length <= max &&
+      rows.every((r, i) => Array.isArray(r) && r.length === width && integer(r[0], durationMs) &&
+        (!i || rows[i - 1][0] <= r[0]) && valid(r));
+    if (!series(changes, 100, 2, (r) => path(r[1])) ||
+        !series(samples, 600, 3, (r) => (r[1] === null || integer(r[1], 60000)) && integer(r[2], 10000)) ||
+        (!initial && !changes.length && !samples.length)) return null;
+    // Compare with a new allowlisted object to reject duplicate or extra
+    // keys and alternate numeric encodings (including rounded fractions).
+    const clean = { version, startUTC, durationMs, markMs, initial, changes, samples };
+    return JSON.stringify(clean) === input ? clean : null;
+  }
+
+  // Shift only the imported observations. Never pair nearest samples or
+  // infer a transition on the other side. Equal-time events keep their order.
+  function compare(local, remote, seconds) {
+    if (!Number.isInteger(seconds) || Math.abs(seconds) > 300) return null;
+    const rows = [];
+    const sides = [local, remote].map((file, side) => {
+      const start = stamp(file.startUTC) + (side ? seconds * 1000 : 0);
+      const end = start + file.durationMs;
+      const add = (ms, values) => rows.push({ time: start + ms, side, ...values });
+      if (file.initial) add(0, { initial: file.initial });
+      add(file.markMs, { mark: true });
+      for (const [ms, path] of file.changes) add(ms, { path });
+      for (const [ms, rtt, loss] of file.samples) add(ms, { rtt, loss });
+      return { start, end, file };
+    });
+    const [a, b] = sides;
+    rows.sort((a, b) => a.time - b.time);
+    return { sides, rows, start: Math.min(a.start, b.start), end: Math.max(a.end, b.end),
+      overlap: Math.max(a.start, b.start) < Math.min(a.end, b.end) };
+  }
+
+  return { maxSeconds, maxBytes, sameRoster, source, live, windowFor, clip, parse, compare };
 })();
 
 function selection(p) {
