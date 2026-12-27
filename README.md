@@ -186,8 +186,19 @@ device in on the VPS:
 curl -fsSL https://github.com/zephyr-zdz/vlan-releases/releases/latest/download/install.sh | sh -s -- SERVER-KEY@vps.example.com
 ```
 
-It asks for `sudo` for the installation alone. On the VPS it updates the server, but it
-cannot set up a new one.
+On a fresh Linux node, root and users with permission to run the installer
+through `sudo` get a system service. The installer checks permission for
+the downloaded command and may ask for a password. If `sudo` is missing
+or explicitly denies permission, the same command installs a
+[userspace node](#on-linux-without-root-rights) under your account.
+Use `vlan nc DEVICE PORT` to connect. Without user systemd, the built-in
+supervisor needs `/etc/machine-id` and logout policies may stop the node.
+
+A canceled password prompt, an inconclusive permission check or a failed
+install stops the script. It keeps existing services in their original
+scope. If both user and system services exist, use `vlan update` and
+`sudo vlan update` separately. On the VPS it can update an existing server.
+Creating a new server still requires `vlan init server`.
 
 Updates skip uninstalled services even when their files remain. To restore a saved
 configuration and key, use the new device command with `restore-node` in place of
