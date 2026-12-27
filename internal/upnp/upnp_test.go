@@ -145,7 +145,7 @@ func TestOpen(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 	for range 2 { // closing a closed port is no failure
-		if err := found.close(t.Context(), 5000); err != nil || len(r.ports) != 0 {
+		if err := found.close(t.Context(), 5000, 6000); err != nil || len(r.ports) != 0 {
 			t.Errorf("got %v, %v", err, r.ports)
 		}
 	}
@@ -211,5 +211,51 @@ func TestGateways(t *testing.T) {
 		"wlan0\t0032A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\n"
 	if got := fmt.Sprint(gateways(table)); got != "[192.168.50.1]" {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestKeeperFailedRediscovery(t *testing.T) {
+	first, second := newRouter(t), newRouter(t)
+	found := first.find(t)
+	k := Keeper{
+		Port: 6000, Log: slog.New(slog.DiscardHandler),
+		Local:  func() []netip.AddrPort { return []netip.AddrPort{netip.MustParseAddrPort("192.168.1.2:6000")} },
+		find:   func(context.Context) *Router { return found },
+		Opened: func(netip.AddrPort) {},
+	}
+	if !k.update(t.Context()) {
+		t.Fatal("initial mapping failed")
+	}
+	first.external = "100.64.0.9" // renewal fails, so discover another router
+	found = second.find(t)
+	second.external = "100.64.0.10"
+	second.ports["6000"] = "192.168.1.22:6000"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	k.Opened = func(p netip.AddrPort) {
+		if !p.IsValid() {
+			cancel()
+		}
+	}
+	k.Run(ctx)
+	if k.router != found || k.last != 0 {
+		t.Fatal("lease survived failed rediscovery")
+	}
+	second.mu.Lock()
+	defer second.mu.Unlock()
+	if second.ports["6000"] != "192.168.1.22:6000" {
+		t.Fatal("deleted an unrelated mapping")
+	}
+}
+
+func TestCloseReassignedPort(t *testing.T) {
+	r := newRouter(t)
+	found := r.find(t)
+	if err := found.open(t.Context(), 5000, 6000, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	r.ports["5000"] = "127.0.0.1:6001"
+	if err := found.close(t.Context(), 5000, 6000); !errors.Is(err, errTaken) || r.ports["5000"] != "127.0.0.1:6001" {
+		t.Fatalf("got %v, %v", err, r.ports)
 	}
 }
