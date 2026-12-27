@@ -80,3 +80,13 @@ CPU includes the entire simulation process. Parentheses show the min–max of th
 At 70 members, median TX bytes fell 62.9%, all-hop bytes 68.8%, idle process CPU 75.3% and fixed-tick CPU 83.5%. At 20 members the TX byte saving was 6.1%. At five members TX bytes **increased 35.5%** because refreshing one backup every eight seconds costs more than checking three alternatives once a minute. CPU ranges overlap at five members. These short runs include scheduler and GC noise. The p95 differences fit within one send interval.
 
 The 60 s idle window samples part of a rotation. A healthy 70-member mesh with one stable backup and 67 alternatives can take about 536 s to visit them all. A newly faster route can therefore wait longer for discovery. The failover sample measures delivery with many viable relays and does not establish a bound for a single working relay hidden among silent alternatives. See [relay selection](design.md#8-relaying-through-other-nodes) for the accelerated search and storage limits.
+
+### Retry and eviction follow-up
+
+The initial bounded results above predate the overdue backup retry and the preference for evicting unavailable spares. The following repeat uses the same baseline and command with the revised candidate (set `CANDIDATE=perf/bounded-relay-probes`, GitHub `refs/pull/92/head`). Verify the scheduler with `git rev-parse "${CANDIDATE}:internal/node/relay_probes.go"` against blob `10c24985ef33c18928474a4e5c818e18ef6e819c`. All nine runs delivered 20/20 with p95 1.210285 s. These are three repetitions per size, with the same noise limitations.
+
+| Members | TX packets / bytes | RX packets / bytes | All hops packets / bytes | TX packets/s / bytes/s | Idle CPU ms (range) | Wall ms | 200 ticks CPU ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 157 / 18104 | 157 / 20145 | 388 / 52758 | 2.62 / 301.73 | 1.269 (1.241–1.611) | 1.270 | 0.386 |
+| 20 | 874 / 110230 | 874 / 121592 | 2356 / 350920 | 14.57 / 1837.17 | 7.304 (7.243–7.541) | 7.323 | 2.261 |
+| 70 | 3174 / 400330 | 3174 / 441592 | 8556 / 1274456 | 52.90 / 6672.17 | 28.284 (27.865–28.578) | 28.290 | 8.403 |

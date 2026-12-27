@@ -102,6 +102,31 @@ func TestRelayProbePressure(t *testing.T) {
 	}
 }
 
+func TestRelayProbeRetry(t *testing.T) {
+	n, p, hop, _ := relayFixture(t)
+	now := time.Now()
+	p.direct.lastPing = now
+	warm := &path{lastPing: now.Add(-relayScan), lastPong: now.Add(-relayScan), rtt: 10 * time.Millisecond}
+	p.relays[hop.info.Key] = warm
+	n.maintain(p, now) // lose the scheduled refresh
+	retry := now.Add(usePing)
+	n.maintain(p, retry)
+	if len(p.probes) != 2 || warm.lastPing != retry {
+		t.Fatal("overdue backup was not retried")
+	}
+	for tx, sent := range p.probes {
+		if sent.sent == retry {
+			n.confirm(p, sent, retry.Add(warm.rtt))
+			delete(p.probes, tx)
+		}
+	}
+	after := now.Add(pathTimeout - relayScan + time.Second)
+	n.maintain(p, after)
+	if !warm.alive(after) || p.relays[hop.info.Key] != warm {
+		t.Fatal("one lost refresh expired the backup")
+	}
+}
+
 func TestRelayProbeProtection(t *testing.T) {
 	n, p := probeMesh(t)
 	now := time.Now()
@@ -112,6 +137,9 @@ func TestRelayProbeProtection(t *testing.T) {
 	for i := 3; i < 3+maxMemberPaths; i++ {
 		p.relays[wire.Key{byte(i)}] = &path{lastPing: now.Add(-time.Minute), lastPong: now, rtt: time.Duration(i) * time.Millisecond}
 	}
+	// A newer unanswered attempt should go before older live spares.
+	unanswered := wire.Key{9}
+	p.relays[unanswered] = &path{lastPing: now.Add(-4 * time.Second)}
 	p.relays[warm].loss = 0.001
 	p.relayCursor = wire.Key{10}
 	n.peers[wire.Key{11}].relayOffer, n.peers[wire.Key{11}].relayProbe = new(false), now
@@ -121,6 +149,9 @@ func TestRelayProbeProtection(t *testing.T) {
 	n.choose(p, now)
 	if p.active.via != active || p.relays[warm] == nil || p.relays[wire.Key{13}] == nil || len(p.relays) != maxMemberPaths {
 		t.Fatal("lost active path or backup, or trusted a stale snapshot")
+	}
+	if p.relays[unanswered] != nil {
+		t.Fatal("kept an unanswered attempt over a live spare")
 	}
 	if p.relays[warm].loss != 0.001 {
 		t.Fatal("unscheduled time counted as loss")

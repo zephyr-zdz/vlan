@@ -750,16 +750,18 @@ Implemented in M1:
   A membership change does not reset the cursor. Sharing the list keeps relay discovery
   at O(N log N) per tick across N peers.
 - Besides the active path, keep one backup warm by probing the lowest measured
-  cost among usable member alternatives every 8 s. Try one more member every
-  8 s or, for small pools, spread the alternatives across a minute (60 s divided
+  cost among usable member alternatives every 8 s. Retry an overdue refresh
+  once while the path is suspect. Try one more member every 8 s or, for
+  small pools, spread the alternatives across a minute (60 s divided
   by the pool size less two, with a minimum divisor of one). Without a measured
   backup try one every 2 s. A missing, suspect, closely examined or lossy
   (over 2%) active path allows up to two exploration probes every 500 ms.
   Only real probes contribute loss samples. Existing path quality and outage
   proof rules also apply to new discoveries.
 - Retain at most eight member paths per destination, including active, spare
-  and pending paths. Replace the least recently probed spare only after its
-  transactions expire. Protect the active member and warm backup. If all
+  and pending paths. Replace only spares whose transactions have expired,
+  preferring unavailable or unanswered paths, then the least recently probed.
+  Protect the active member and warm backup. If all
   slots are busy, resume at the blocked member later. The coordinator has a
   separate slot and schedule. See [measured trade-offs](relay-scaling.md).
 - The VPS relays only if `relay` is on in its configuration. It is then treated

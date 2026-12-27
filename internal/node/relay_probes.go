@@ -43,9 +43,18 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 		}
 	}
 	if best != nil {
-		n.pingRelay(p, warm, wait, now)
+		// One missed refresh would otherwise outlast pathTimeout. Retry
+		// once when overdue without shortening the exploration interval.
+		refresh := wait
+		if best.suspect(now) && best.waiting == best.lastPing {
+			refresh = urgentPing
+		}
+		n.pingRelay(p, warm, refresh, now)
 	}
 
+	if n.relayPool == nil { // before the first tick
+		n.refreshRelayPool(now)
+	}
 	// On a small healthy mesh, spread the remaining first hops across
 	// a minute. A missing backup or a troubled route needs faster search.
 	spares := max(1, len(n.relayPool)-2) // discount destination and backup
@@ -57,9 +66,6 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 	}
 	if now.Sub(p.lastExplore) < interval {
 		return
-	}
-	if n.relayPool == nil { // before the first tick
-		n.refreshRelayPool(now)
 	}
 	// Start just after the destination to spread the first probes. A lap
 	// can skip the destination and at most maxMemberPaths tracked routes.
@@ -88,7 +94,7 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 			if now.Sub(r.lastPing) < wait {
 				continue
 			}
-		} else if !p.makeRelayRoom(n.cfg.ServerKey, warm, now) {
+		} else if !n.makeRelayRoom(p, warm, now) {
 			p.relayCursor = previous // retry this member when a slot clears
 			break
 		}
@@ -102,8 +108,10 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 }
 
 // Keep recent loss history even after a probe expires. Under pressure only
-// replace the oldest spare whose transactions maintain has already expired.
-func (p *peer) makeRelayRoom(server, warm wire.Key, now time.Time) bool {
+// consider spares whose transactions maintain has expired. Prefer replacing
+// unavailable or unanswered paths, then the least recently probed.
+func (n *Node) makeRelayRoom(p *peer, warm wire.Key, now time.Time) bool {
+	server := n.cfg.ServerKey
 	count := len(p.relays)
 	if p.relays[server] != nil {
 		count--
@@ -113,12 +121,14 @@ func (p *peer) makeRelayRoom(server, warm wire.Key, now time.Time) bool {
 	}
 	var oldest *path
 	var victim wire.Key
+	var unavailable bool
 	for via, r := range p.relays {
 		if via == server || via == p.active.via || via == warm || now.Sub(r.lastPing) <= probeExpiry {
 			continue
 		}
-		if oldest == nil || r.lastPing.Before(oldest.lastPing) {
-			oldest, victim = r, via
+		dead := !r.alive(now) || r.down(now) || !n.peers[via].canRelay(now)
+		if oldest == nil || dead && !unavailable || dead == unavailable && r.lastPing.Before(oldest.lastPing) {
+			oldest, victim, unavailable = r, via, dead
 		}
 	}
 	if oldest == nil {

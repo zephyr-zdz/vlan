@@ -78,8 +78,8 @@ const (
 	maxHold    = time.Minute
 	forgetHold = 5 * time.Minute
 
-	// Relays that are not in use are probed at these intervals, or as often as
-	// the path in use while that is lossy or missing.
+	// Normal refresh intervals for the coordinator and one measured backup.
+	// Exploration has a separate per-destination schedule in probeMembers.
 	serverScan = 5 * time.Second
 	relayScan  = 8 * time.Second // refresh before pathTimeout
 	lossy      = 0.02
