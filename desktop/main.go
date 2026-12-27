@@ -5,6 +5,7 @@ package main
 import (
 	"flag"
 	"log"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/protocol"
@@ -34,7 +35,20 @@ func main() {
 		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "VLAN", URL: "/", StateKey: "main",
 			Width: 1000, Height: 760, MinWidth: 480, MinHeight: 320,
-			Hidden: true, BackgroundColor: "light-dark(#f6f7f9, #15171a)", // as in style.css
+			TitleBarStyle: mygo.TitleBarHidden, TrafficLightPosition: &mygo.Point{X: 20, Y: 20}, // over the page's own bar
+			Hidden: true, BackgroundColor: "light-dark(#ffffff, #1b1e24)", // as in style.css
+		})
+		// File shares and screens belong to other apps. WebKit does not pass these links on.
+		window.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+			if !strings.HasPrefix(e.URL, "smb://") && !strings.HasPrefix(e.URL, "vnc://") {
+				return
+			}
+			e.PreventDefault()
+			go func() {
+				if err := mygo.Shell.OpenExternal(e.URL); err != nil {
+					log.Print("cannot open the link: ", err)
+				}
+			}()
 		})
 		window.OnReadyToShow(window.Show)
 		window.Page().OnDownloadDone(func(d *mygo.Download) {
