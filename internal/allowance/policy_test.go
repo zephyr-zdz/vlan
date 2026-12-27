@@ -326,3 +326,44 @@ func TestMinimumFrame(t *testing.T) {
 		t.Fatal("update the minimum outgoing relay payload size")
 	}
 }
+
+func TestAdmissionFloor(t *testing.T) {
+	now := start
+	p := open(t, fresh(t), &now, 4096)
+	must(t, p.Refresh())
+	const floor = 2132
+	finish, why := p.AdmitFor(true, 3096, floor)
+	if finish == nil {
+		t.Fatal(why)
+	}
+	check := func(reason string, charged, pending uint64) {
+		t.Helper()
+		s := p.StatusFor(true, floor)
+		if s.Reason != reason || s.Charged != charged || s.Pending != pending {
+			t.Fatalf("want %s, got %+v", reason, s)
+		}
+	}
+	check("limit", 0, 3096)
+	finish(false)
+	check("ready", 0, 0)
+	for _, size := range []int{1964, 1132} {
+		done, why := p.AdmitFor(true, size, floor)
+		if done == nil {
+			t.Fatal(why)
+		}
+		done(true)
+	}
+	check("limit", 3096, 0)
+	for _, size := range []int{1300, minFrame} {
+		if done, why := p.AdmitFor(true, size, floor); done != nil || why != "limit" {
+			t.Fatal(size, why)
+		}
+	}
+	now = start.Add(-time.Second)
+	check("clock", 3096, 0)
+	now = start.Add(time.Minute)
+	check("reserving", 3096, 0)
+	must(t, p.Refresh())
+	check("ready", 0, 0)
+	must(t, p.Close())
+}

@@ -54,7 +54,7 @@ func Open(path string, scope Scope, hourly *uint64) (*Policy, error) {
 }
 
 // Requests coalesces refill requests for a caller-owned worker. Call Refresh
-// once at startup and on each notification, outside the node lock.
+// on each notification outside the node lock. StatusFor can prime a cold grant.
 func (p *Policy) Requests() <-chan struct{} { return p.wake }
 
 func (p *Policy) request() {
@@ -78,16 +78,24 @@ func (p *Policy) clock() (time.Time, int64, bool) {
 // Status describes the stored UTC hour. Charged includes crash uncertainty,
 // Pending is admitted but unfinished, Reserved includes both and unused credit.
 type Status struct {
-	Reason                            string
-	Hour                              int64
-	Limit, Charged, Pending, Reserved uint64
-	Until                             time.Time
+	Reason   string    `json:"reason"`
+	Hour     int64     `json:"hour"`
+	Limit    uint64    `json:"limit"`
+	Charged  uint64    `json:"charged"`
+	Pending  uint64    `json:"pending"`
+	Reserved uint64    `json:"reserved"`
+	Until    time.Time `json:"until,omitzero"`
 }
 
 func (p *Policy) Status(eligible bool) Status {
+	return p.StatusFor(eligible, minFrame)
+}
+
+// StatusFor checks whether the requested minimum payload still fits.
+func (p *Policy) StatusFor(eligible bool, minimum int) Status {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := Status{Reason: p.reason(eligible, minFrame), Hour: p.r.Hour, Limit: p.limit,
+	s := Status{Reason: p.reason(eligible, uint64(max(minimum, minFrame))), Hour: p.r.Hour, Limit: p.limit,
 		Charged: p.charged, Pending: p.pending, Reserved: p.r.Reserved}
 	if p.r.Until != 0 {
 		s.Until = time.Unix(0, p.r.Until).UTC()
@@ -112,8 +120,12 @@ func (p *Policy) reason(eligible bool, size uint64) string {
 		return "clock"
 	case now.UnixNano() < p.r.Until:
 		return "paused"
+	case size > wire.MaxPacket:
+		return "size"
 	case p.limit == 0:
 		return "ready"
+	case size > p.limit:
+		return "limit"
 	case hour != p.r.Hour:
 		p.request()
 		return "reserving"
@@ -134,13 +146,19 @@ func unlimited(bool) {}
 // A nil completion denies transit. Otherwise call it once, true only for a
 // full successful write. No disk I/O occurs here or in the completion.
 func (p *Policy) Admit(eligible bool, size int) (finish func(bool), reason string) {
+	return p.AdmitFor(eligible, size, minFrame)
+}
+
+// AdmitFor checks the same floor as StatusFor atomically with admission,
+// but reserves and charges only the outgoing payload size.
+func (p *Policy) AdmitFor(eligible bool, size, minimum int) (finish func(bool), reason string) {
 	if size < minFrame || size > wire.MaxPacket {
 		return nil, "size"
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	n := uint64(size)
-	if reason := p.reason(eligible, n); reason != "ready" {
+	if reason := p.reason(eligible, uint64(max(size, minimum))); reason != "ready" {
 		return nil, reason
 	}
 	if p.limit == 0 {
