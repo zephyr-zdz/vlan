@@ -7,6 +7,7 @@ const text = navigator.language.startsWith("zh") ? {
   views: { devices: "设备", lines: "线路", table: "表格" }, viewsLabel: "视图", find: "搜索设备或 IP", noMatch: "没有匹配的设备。", back: "‹ 所有设备",
   columns: { name: "设备", ip: "虚拟 IP", path: "连接", latency: "延迟", loss: "丢包", recent: "最近 10 分钟", endpoint: "对端地址", version: "版本" },
   thisDevice: "这台设备", attention: "需要留意", reachable: "可以访问", offline: "未连通",
+  route: "流量路径", systemRoute: "系统路由", physical: (s) => `经 ${s.bypass}，绕过 ${s.proxy}（公网 IP 可见）`,
   networking: "网络", relayed: "经过转发", devices: "所有设备", details: "详细信息", changes: "变化", hostname: "主机名", public: "公网地址",
   legend: "实心是直连，空心是转发，点线是断开，缺口是丢包。",
   open: (name) => `打开 ${name}`, files: "打开文件", copyShare: "复制共享路径", screen: "共享屏幕", copySSH: "复制 SSH 命令", copyAddress: "复制地址", copyService: (name) => `复制 ${name} 的地址`, copyIP: "复制虚拟 IP",
@@ -49,6 +50,7 @@ const text = navigator.language.startsWith("zh") ? {
   views: { devices: "Devices", lines: "Lines", table: "Table" }, viewsLabel: "View", find: "Find a device or IP", noMatch: "No device matches.", back: "‹ All devices",
   columns: { name: "Device", ip: "Virtual IP", path: "Connection", latency: "Latency", loss: "Loss", recent: "Last 10 minutes", endpoint: "Address", version: "Version" },
   thisDevice: "This device", attention: "Needs attention", reachable: "Reachable", offline: "Unreachable",
+  route: "Route", systemRoute: "System route", physical: (s) => `Via ${s.bypass} outside ${s.proxy} (public IP visible)`,
   networking: "Network", relayed: "via a relay", devices: "All devices", details: "Details", changes: "Changes", hostname: "Host name", public: "Public address",
   legend: "Solid is direct, hollow is relayed, dotted is unreachable, notches are loss.",
   open: (name) => `Open ${name}`, files: "Open files", copyShare: "Copy share path", screen: "Share screen", copySSH: "Copy SSH command", copyAddress: "Copy address", copyService: (name) => `Copy address of ${name}`, copyIP: "Copy virtual IP",
@@ -316,6 +318,7 @@ const peerFacts = (p) => facts([
 ]);
 
 const ownFacts = () => facts([
+  [text.route, status.bypass ? text.physical(status) : [text.systemRoute, status.proxy].filter(Boolean).join(" · ")],
   [text.columns.ip, status.ip, true], [text.network, status.network],
   [text.interface, status.interface || (status.userspace ? text.userspace : text.noInterface)],
   [text.observed, status.observed.map((a) => (a.startsWith("[") || !status.behind_nat ? a : `${a} (${text.nat})`)).join(", ") || "–"],

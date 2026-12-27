@@ -76,13 +76,16 @@ type nodeConfig struct {
 	Services []wire.Offer `json:"services,omitempty"`
 	// NoUPnP does not ask the router to open a port.
 	NoUPnP bool `json:"no_upnp,omitempty"`
-	// NoBypass lets a VPN or proxy that takes all traffic have that of the node too.
-	NoBypass bool `json:"no_bypass,omitempty"`
-	Server   struct {
+	// Older configurations never count as consent, even with no_bypass set to false.
+	AllowBypass bool `json:"allow_bypass,omitempty"`
+	NoBypass    bool `json:"no_bypass,omitempty"`
+	Server      struct {
 		Address   string   `json:"address"`
 		PublicKey wire.Key `json:"public_key"`
 	} `json:"server"`
 }
+
+func (c nodeConfig) bypassAllowed() bool { return c.AllowBypass && !c.NoBypass }
 
 // check finds mistakes in the services, and fields that contradict each other.
 func (c nodeConfig) check() error {
@@ -280,7 +283,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	}
 	defer conn.Close()
 	port := conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
-	way := &underlay.Keeper{Conn: conn, Off: config.NoBypass, Log: log}
+	way := &underlay.Keeper{Conn: conn, Off: !config.bypassAllowed(), Log: log}
 	state := stateFile(path)
 	nodeSettings := node.Config{
 		Identity:  id,
@@ -373,6 +376,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		s.Interface, s.Userspace = name, stack != nil
 		used := way.Way()
 		s.Proxy, s.Bypass = used.Proxy, used.Bypass
+		s.BypassAllowed = config.bypassAllowed()
 		if problems := nameProblems.Load(); problems != nil {
 			for i, p := range s.Peers {
 				s.Peers[i].NameProblem = string((*problems)[p.Name])

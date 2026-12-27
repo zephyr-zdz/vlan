@@ -6,14 +6,33 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
+	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/netcheck"
+	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/underlay"
 )
 
 func netcheckCommand(flags *flag.FlagSet) runner {
 	asJSON := flags.Bool("json", false, "print JSON, for scripts")
 	return func(ctx context.Context, _ []string, out io.Writer) error {
-		report := netcheck.Run(ctx)
+		way := underlay.Find()
+		if way.Bypass != "" {
+			var status node.Status
+			if socket, err := control.ClientSocket(); err == nil {
+				if s, err := control.Status(ctx, socket); err == nil {
+					status = s
+				}
+			}
+			way = diagnosticRoute(way, status)
+		}
+		if way.Bypass != "" {
+			fmt.Fprintf(os.Stderr, "Checking through %s outside %s. Cloudflare can see your physical public IP.\n", way.Bypass, way.Proxy)
+		} else {
+			fmt.Fprintln(os.Stderr, "Checking through the system route. Cloudflare can see its public IP.")
+		}
+		report := netcheck.Run(ctx, way)
 		if *asJSON {
 			encoder := json.NewEncoder(out)
 			encoder.SetIndent("", "  ")
@@ -22,6 +41,14 @@ func netcheckCommand(flags *flag.FlagSet) runner {
 		writeReport(out, report)
 		return nil
 	}
+}
+
+// Do not infer consent from an older node or a stale route.
+func diagnosticRoute(way underlay.Way, status node.Status) underlay.Way {
+	if !status.BypassAllowed || way.Proxy != status.Proxy || way.Bypass != status.Bypass {
+		way.Bypass = ""
+	}
+	return way
 }
 
 func writeReport(out io.Writer, r netcheck.Report) {

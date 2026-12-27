@@ -584,7 +584,7 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
 - On macOS, a VPN or proxy that takes all traffic would also take that of the node
   (`internal/underlay`). Shadowrocket, for example, gave the socket another public port and
   let no IPv6 through. So every 5 s the node looks up the routes to the server and to a
-  public address, which sends nothing. If one leads to a tunnel, by name, it binds its
+  public address, which sends nothing. Only with explicit `allow_bypass`, if one leads to a tunnel, it binds its
   socket to the first physical interface that the system prefers (`IPV6_BOUND_IF`, which
   also counts for IPv4). The socket keeps its port. Without such a program it is never bound,
   because a bound socket reaches only the networks of that one interface.
