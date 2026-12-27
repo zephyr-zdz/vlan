@@ -76,7 +76,8 @@ type nodeConfig struct {
 	// they are also the only ones that the others can reach.
 	Services []wire.Offer `json:"services,omitempty"`
 	// NoUPnP does not ask the router to open a port.
-	NoUPnP bool `json:"no_upnp,omitempty"`
+	NoUPnP          bool     `json:"no_upnp,omitempty"`
+	RouterProtocols []string `json:"router_protocols,omitzero"`
 	// Older configurations never count as consent, even with no_bypass set to false.
 	AllowBypass bool `json:"allow_bypass,omitempty"`
 	NoBypass    bool `json:"no_bypass,omitempty"`
@@ -97,6 +98,9 @@ func (c nodeConfig) mtu() int {
 
 // check finds mistakes in the services, and fields that contradict each other.
 func (c nodeConfig) check() error {
+	if err := c.checkRouter(); err != nil {
+		return err
+	}
 	if c.MTU != nil && c.NoInterface {
 		return errors.New("mtu: a relay with no_interface has no tunnel of its own")
 	}
@@ -281,10 +285,13 @@ func recheckPaths(n *node.Node, withdraw func(), reason underlay.NetworkChange) 
 	n.Recheck(string(reason))
 }
 
-func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger) error {
+func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger, order []string) error {
 	config := nodeConfig{Listen: ":0"}
 	if err := loadConfig(path, &config); err != nil {
 		return err
+	}
+	if err := config.selectRouter(order); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	id, err := loadIdentity(beside(path, config.PrivateKeyFile))
 	if err != nil {
@@ -384,6 +391,13 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	if err != nil {
 		return err
 	}
+	bound := conn.LocalAddr().(*net.UDPAddr).AddrPort()
+	keeper, err := config.router(bound,
+		func() []netip.AddrPort { return node.InterfaceEndpoints(port, n.Status().Network) },
+		func() upnp.LAN { return routerLAN(bound.Addr(), name, n.Network()) }, n.SetMapped, log)
+	if err != nil {
+		return err
+	}
 	monitor := underlay.NewMonitor(name)
 	way.Changed = monitor.Moved
 	way.Reached = func() bool {
@@ -402,6 +416,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	status := func() node.Status {
 		s := n.Status()
 		s.Interface, s.Userspace = name, stack != nil
+		config.describeRouter(&s, keeper)
 		s.BypassAllowed = config.bypassAllowed()
 		used := way.Way()
 		s.Proxy, s.Bypass = used.Proxy, used.Bypass
@@ -418,11 +433,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		func() error { return n.Run(ctx, conn) },
 	}
 	var withdraw func()
-	if !config.NoUPnP {
-		keeper := &upnp.Keeper{
-			Port: port, Opened: n.SetMapped, Log: log,
-			Local: func() []netip.AddrPort { return node.InterfaceEndpoints(port, n.Status().Network) },
-		}
+	if keeper != nil {
 		withdraw = keeper.Moved
 		parts = append(parts, func() error { keeper.Run(ctx); return nil })
 	}

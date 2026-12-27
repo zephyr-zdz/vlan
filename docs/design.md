@@ -600,7 +600,7 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
 
 - Candidates: local interface addresses, server-observed addresses, the source
   addresses of authenticated pings (peer-reflexive), and a port that the router opened.
-- That port comes from UPnP (`internal/upnp`). It is for UDP and leads to the socket of the
+- By default that port comes from UPnP (`internal/upnp`). It is for UDP and leads to the socket of the
   node, if possible under the same number. The lease is one hour and is renewed every 10
   minutes. The node looks for a router again when its IPv4 addresses or the way
   out change, or after 15 minutes without success. A network change withdraws
@@ -610,15 +610,14 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   router has no public address itself. On Linux it also asks the default gateway directly,
   because a firewall such as ufw drops answers to the multicast. Only the URL of the
   device that answered is asked.
-- The node still uses only the original UPnP Keeper. `no_upnp` disables
-  automatic mapping. There is no new configuration key or CLI option.
-  The internal `NewLeaseKeeper` adapter is for a future explicit choice
-  **instead of** this default. Pass the effective opt-out (including
-  `no_upnp`), a bound UDP port, an ordered nonempty list of unique
-  `pcp` and/or `nat-pmp` names, a trusted LAN snapshot and the node's
-  mapped-endpoint callback. Disabled or invalid inputs fail closed.
-  Never start another mapper on error. UPnP cannot join this fallback
-  list until its writes have equivalent exclusion tracking.
+- `no_upnp` disables all automatic mapping. An omitted `router_protocols`
+  preserves the UPnP Keeper, an empty list disables it and an explicit
+  list of PCP and/or NAT-PMP selects one NewLeaseKeeper instead. Never
+  start another mapper on error. UPnP cannot join this fallback list
+  until its writes have equivalent exclusion tracking. The Linux adapter
+  reads the default route, checks a physical device via sysfs and requires
+  one private IPv4 address compatible with the socket, outside the overlay.
+  A competing route to the gateway or missing direct route disqualifies it.
 - Use one owner for the socket's lifetime. Its snapshot must identify
   the selected physical interface, local IPv4 prefix and Linux route
   table together. Supply an empty snapshot on ambiguity. Only a single
@@ -644,9 +643,10 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   expiry without one, with fixed reasons and no addresses. It does not
   probe a gateway. A public mapping does not establish reachability.
   Direct punching and relay selection are independent. Tests use fake
-  clocks, synthetic packets and loopback. Hardware interoperability,
-  CLI/status integration and comparative connection rates and latency
-  on shared fixtures remain future work.
+  clocks, synthetic packets and loopback. Status and netcheck take a
+  local control snapshot. Only legacy UPnP populates the old mapped field.
+  Hardware interoperability and comparative connection rates and latency
+  on shared fixtures remain unverified.
 - On a change of network the node registers again and rechecks working
   direct paths and active relays without restarting the tunnel. Missing
   direct paths start punching. The node drops old observations, unanswered

@@ -417,16 +417,39 @@ Uninstalling has not been tested on Windows yet.
 | `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
 | `node.json` | `no_discovery` | Disable automatic announcements and local Bonjour display. **Explicit `services` are still advertised**, and peer listings still arrive. Default `false`. |
 | `node.json` | `services` | Services that the other devices list; see [below](#list-your-own-services). Default: none. |
-| `node.json` | `no_upnp` | Do not ask the router to open a port. Default `false`. |
+| `node.json` | `no_upnp` | Disable all automatic router mappings. Default `false`. |
+| `node.json` | `router_protocols` | Ordered mapping choices. Default `["upnp"]`. An empty array disables mapping. |
 | `node.json` | `allow_bypass` | Allow sending outside the system VPN or proxy, exposing your physical public IP; see [below](#with-a-vpn-or-proxy). macOS only. Default `false`. |
 | `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else `vlan/control.sock` in `$XDG_RUNTIME_DIR` on Linux or in the user's configuration directory. |
 
-A node asks the router of the local network, with UPnP, to open one UDP port that leads to
-it. That helps devices whose NAT is hard to get through. The port only leads to the node,
-which ignores everything that is not from a member or the server. The router closes it when
-the node stops, or at most an hour after a crash. `vlan status` shows whether it worked,
-and `no_upnp` turns it off. NAT-PMP and routers that open ports only for good are not
-supported.
+By default the node asks UPnP for one UDP port leading to its socket.
+It requests an hour and tries to remove the mapping on shutdown.
+Set `"no_upnp": true` to disable **all** automatic mappings, including PCP
+and NAT-PMP. A nonempty protocol list conflicts with this opt-out.
+
+For example, use `"router_protocols": ["pcp", "nat-pmp"]` on Linux to try
+PCP first. Reverse the order or list either one alone. Use exact lowercase
+names once each. UPnP must stand alone because its writes have different
+ownership rules. The same choice is available to `vlan init node` (saved)
+and `vlan node` (this run only) with `-router-protocols pcp,nat-pmp`,
+`-router-protocols upnp` or `-router-protocols off`. A run may disable
+mapping but cannot replace an explicit configuration with other protocols.
+
+PCP and NAT-PMP require a unique private IPv4 gateway and a matching
+physical Linux interface. If those checks fail the node continues without
+a mapping. It renews the working protocol and waits out a possible lease
+before switching. A lost write can delay fallback for an hour. The node
+leaves these mappings to expire. A restart loses the in-memory record,
+so avoid overlapping instances and wait for old leases before switching.
+
+`vlan status` and `vlan netcheck` include a `mapping` snapshot in their
+`-json` output. Add `-mapping-only` to either command for a local read
+without addresses, keys, router queries or internet checks. Use `-socket FILE`
+for a custom control socket. The state is `unknown` for an older or absent
+node, `disabled`, `no_lease` or `candidate`. A candidate includes the protocol
+and UTC expiry. The UPnP expiry is an estimate from the requested lifetime.
+A mapping does not prove that peers can connect. Direct and relay paths
+remain independent. Full netcheck still runs its usual network diagnostics.
 
 If two machines cannot connect directly, no third machine reaches both, and the
 VPS does not relay, they have no connection. `vlan status` then shows

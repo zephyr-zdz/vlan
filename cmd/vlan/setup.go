@@ -62,7 +62,8 @@ Next:
 }
 
 func initNodeCommand(flags *flag.FlagSet) runner {
-	relayOnly := flags.Bool("relay-only", false, "relay for approved peers without a network interface or UPnP")
+	protocols := routerFlag(flags)
+	relayOnly := flags.Bool("relay-only", false, "relay for approved peers without an interface or automatic port mapping")
 	userspace := flags.Bool("userspace", false, "do without a network interface and root rights; see: vlan help nc")
 	return func(_ context.Context, args []string, out io.Writer) error {
 		if len(args) == 0 {
@@ -77,6 +78,9 @@ func initNodeCommand(flags *flag.FlagSet) runner {
 			NoInterface: *relayOnly, NoUPnP: *relayOnly,
 		}
 		var err error
+		if err := config.selectRouter(*protocols); err != nil {
+			return err
+		}
 		if config.Server.PublicKey, config.Server.Address, err = parseServer(args[0]); err != nil {
 			return err
 		}

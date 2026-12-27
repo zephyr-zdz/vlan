@@ -277,7 +277,9 @@ func runCommand(flags *flag.FlagSet, role service.Role) runner {
 	verbose := flags.Bool("v", false, "log more details")
 	logTo := flags.String("log", "", "log to `FILE` instead of the terminal")
 	socketUser := -1
+	var protocols *[]string
 	if role == service.Node {
+		protocols = routerFlag(flags)
 		if uid, err := strconv.Atoi(os.Getenv("SUDO_UID")); err == nil {
 			socketUser = uid
 		}
@@ -312,7 +314,7 @@ func runCommand(flags *flag.FlagSet, role service.Role) runner {
 		if role == service.Server {
 			err = runServer(ctx, *config, log)
 		} else {
-			err = runNode(ctx, *config, socketUser, log)
+			err = runNode(ctx, *config, socketUser, log, *protocols)
 		}
 		if err != nil && *logTo != "" {
 			log.Error("stopped", "err", err)

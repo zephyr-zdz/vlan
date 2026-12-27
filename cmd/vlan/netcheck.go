@@ -15,8 +15,16 @@ import (
 )
 
 func netcheckCommand(flags *flag.FlagSet) runner {
+	socket := flags.String("socket", "", "node control socket `FILE` for -mapping-only")
+	only := flags.Bool("mapping-only", false, "read only the local router lease, without network checks")
 	asJSON := flags.Bool("json", false, "print JSON, for scripts")
 	return func(ctx context.Context, _ []string, out io.Writer) error {
+		if *only {
+			return writeMapping(out, localMapping(ctx, *socket), *asJSON)
+		}
+		if *socket != "" {
+			return fmt.Errorf("-socket requires -mapping-only")
+		}
 		way := underlay.Find()
 		if way.Bypass != "" {
 			var status node.Status
@@ -33,13 +41,17 @@ func netcheckCommand(flags *flag.FlagSet) runner {
 			fmt.Fprintln(os.Stderr, "Checking through the system route. Cloudflare can see its public IP.")
 		}
 		report := netcheck.Run(ctx, way)
+		mapping := localMapping(ctx, "")
 		if *asJSON {
 			encoder := json.NewEncoder(out)
 			encoder.SetIndent("", "  ")
-			return encoder.Encode(report)
+			return encoder.Encode(struct {
+				netcheck.Report
+				Mapping node.RouterMapping `json:"mapping"`
+			}{report, mapping})
 		}
 		writeReport(out, report)
-		return nil
+		return writeMapping(out, mapping, false)
 	}
 }
 

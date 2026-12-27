@@ -20,6 +20,7 @@ import (
 )
 
 func statusCommand(flags *flag.FlagSet) runner {
+	only := flags.Bool("mapping-only", false, "read only the local router lease, without addresses or keys")
 	asJSON := flags.Bool("json", false, "print JSON, for scripts")
 	watch := flags.Bool("w", false, "update every second until Ctrl-C")
 	verbose := flags.Bool("v", false, "also show addresses, keys and services")
@@ -27,6 +28,12 @@ func statusCommand(flags *flag.FlagSet) runner {
 	return func(ctx context.Context, _ []string, out io.Writer) error {
 		if *watch && *asJSON {
 			return errors.New("-w and -json do not go together")
+		}
+		if *only {
+			if *watch || *verbose {
+				return errors.New("-mapping-only cannot be combined with -w or -v")
+			}
+			return writeMapping(out, localMapping(ctx, *socket), *asJSON)
 		}
 		path := *socket
 		if path == "" {
@@ -42,6 +49,7 @@ func statusCommand(flags *flag.FlagSet) runner {
 			}
 			encoder := json.NewEncoder(out)
 			encoder.SetIndent("", "  ")
+			status.Mapping = safeMapping(status.Mapping)
 			return encoder.Encode(status)
 		}
 		style := statusStyle{color: useColor(out), verbose: *verbose}
@@ -171,6 +179,7 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 			writeRelayStatus(out, s.Relay)
 		}
 		fmt.Fprintf(out, "Server:  %s\n", server)
+		writeMapping(out, s.Mapping, false)
 		if s.Proxy != "" {
 			fmt.Fprintf(out, "Proxy:   %s\n", proxyText(s, style))
 		}
@@ -206,9 +215,7 @@ func writeStatus(out io.Writer, s node.Status, style statusStyle) {
 		fmt.Fprintf(out, "Proxy:      %s\n", proxyText(s, style))
 	}
 	fmt.Fprintf(out, "Public IP:  %s\n", publicText(s))
-	if s.Mapped.IsValid() {
-		fmt.Fprintf(out, "UPnP:       the router opened port %d\n", s.Mapped.Port())
-	}
+	writeMapping(out, s.Mapping, false)
 	if s.Country != "" {
 		fmt.Fprintf(out, "Region:     %s\n", s.Country)
 	}

@@ -234,6 +234,7 @@ func TestWriteStatus(t *testing.T) {
 Server:     connected
 Interface:  utun5, network 10.77.0.0/24
 Public IP:  192.0.2.9 (behind NAT)
+Mapping:    unknown
 Region:     JP
 
 DEVICE   IP         CONNECTION    LATENCY  LOSS  VERSION
