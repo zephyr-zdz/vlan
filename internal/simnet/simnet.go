@@ -111,6 +111,18 @@ func (h *Host) accepts(port uint16, from netip.AddrPort) bool {
 	return mapped && (h.nat == Open || h.nat == FullCone || allowed[from])
 }
 
+// Rebind discards the NAT mappings. Subsequent traffic uses fresh ports,
+// without restarting the node or changing its local socket.
+func (h *Host) Rebind() {
+	h.network.mu.Lock()
+	defer h.network.mu.Unlock()
+	clear(h.mappings)
+	clear(h.allowed)
+	if h.nat == Open {
+		h.mapPort(netip.AddrPort{})
+	}
+}
+
 // WriteToUDPAddrPort sends a datagram through the host's NAT.
 func (h *Host) WriteToUDPAddrPort(data []byte, to netip.AddrPort) (int, error) {
 	n := h.network
