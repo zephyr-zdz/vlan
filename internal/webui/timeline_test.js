@@ -47,6 +47,9 @@ test("UTC offsets, missing RTT, bounded file and empty intervals", () => {
   assert.deepEqual(JSON.parse(JSON.stringify(file.samples)), [[30000, null, 10000]]);
   const full = { changes: Array(100).fill(row.changes[1]), samples: Array(600).fill(sample(0)) };
   assert.ok(JSON.stringify(timeline.clip(full, mark, range)).length < 16384);
+  full.changes.unshift(row.changes[0]);
+  full.samples.unshift({ ...sample(-31000), rtt_ns: 61000000000 });
+  assert.equal(timeline.clip(full, mark, range).samples.length, 600);
   full.changes.push(row.changes[1]);
   assert.equal(timeline.clip(full, mark, range), null);
   assert.equal(timeline.clip({ changes: [], samples: [sample(1)] }, mark, range), null);
@@ -57,17 +60,21 @@ test("inclusive wall and monotonic TTL, clock jumps and explicit bounds", () => 
   for (const [wall, elapsed] of [[600001, 1], [1, 600001], [-1, 1], [1, -1]]) {
     assert.equal(timeline.live(mark, peer, now + wall, elapsed), false);
   }
-  assert.ok(timeline.windowFor(mark, 600, 0, history, now));
-  for (const [before, after] of [[0, 0], [601, 0], [-1, 2], [10, 1], [NaN, 0], [1.5, 0]]) {
+  // A full selection must still fit after polling and identity confirmation.
+  assert.ok(timeline.windowFor(mark, 585, 0, history, now + 15000));
+  assert.ok(timeline.windowFor(mark, 0, 585, { ...history, to: at(585000) }, now + 600000));
+  assert.equal(timeline.windowFor(mark, 585, 0, history, now + 15001), null);
+  for (const [before, after] of [[0, 0], [586, 0], [300, 300], [-1, 2], [10, 1], [NaN, 0], [1.5, 0]]) {
     assert.equal(timeline.windowFor(mark, before, after, history, now), null);
   }
-  assert.equal(timeline.windowFor(mark, 600, 0, history, now + 1), null);
 });
 
 test("no matching through expired, missing, ambiguous or replaced history", () => {
   const other = { ...peer, key: "fixture-b" };
   assert.ok(timeline.source(status, history, peer, now));
   assert.ok(!timeline.live(mark, other, now, 0));
+  assert.ok(!timeline.live(mark, { ...peer, name: "renamed" }, now, 0));
+  assert.ok(!timeline.source({ ...status, peers: [peer, other] }, history, peer, now));
   assert.ok(!timeline.sameRoster(status, { ...status, peers: [other] }));
   assert.ok(!timeline.sameRoster(status, { ...status, peers: [] }));
   assert.ok(!timeline.source({ peers: [peer] }, history, peer, now));
@@ -77,29 +84,45 @@ test("no matching through expired, missing, ambiguous or replaced history", () =
   }
 });
 
-for (const language of ["en", "zh-CN"]) test(language + " page creates only an explicit local download", () => {
+const clients = [["en", "http:"], ["zh-CN", "http:"], ["en", "mygo:"]];
+for (const [language, protocol] of clients) test(language + " " + protocol + " download policy", () => {
   const handlers = {}, downloads = [];
   const element = () => ({
-    setAttribute() {}, append() {}, addEventListener() {},
+    dataset: {}, children: [], setAttribute() {}, append() {}, addEventListener() {},
     click() { downloads.push(this.download); },
   });
-  let blob;
+  let blob, focus;
   const context = vm.createContext({
-    navigator: { language, userAgent: "" }, matchMedia: () => ({}),
-    document: { querySelector: () => null, createElement: element, getElementById: element, documentElement: element(),
+    location: { protocol }, navigator: { language, userAgent: "" }, matchMedia: () => ({}),
+    document: { querySelector: (selector) => ({ focus() { focus = selector; } }), createElement: element, getElementById: element, documentElement: element(),
       addEventListener(type, fn) { (handlers[type] ??= []).push(fn); } },
-    window: element(), performance: { now: () => 0 }, Date: class extends Date { static now() { return now; } },
+    window: { addEventListener(type, fn) { handlers[type] = fn; } }, performance: { now: () => 0 }, Date: class extends Date { static now() { return now; } },
     URL: { createObjectURL(b) { blob = b; return "blob:fixture"; }, revokeObjectURL() {} },
     Blob: class { constructor(parts) { this.data = JSON.parse(parts[0]); } },
     setTimeout(fn) { fn(); }, fixture: { status, history, peer },
   });
   // Leave out the normal polling loop. Neither fetch nor storage is available.
   vm.runInContext(app.replace("refresh().then(refreshHistory);", "") +
-    "\nrender = () => clipControls(fixture.peer); status = fixture.status; confirmedHistory = history = fixture.history; chosen = fixture.peer.key;", context);
+    `
+views.devices = () => clipControls(chosenPeer());
+    update = setServer = setNotice = () => {};
+    status = fixture.status; history = fixture.history; chosen = fixture.peer.key;`, context);
   const click = (clip) => handlers.click[0]({ target: { dataset: { clip } } });
+  vm.runInContext("show(status, history)", context);
+  click("mark");
+  assert.equal(vm.runInContext("mark", context), null); // history belongs to an earlier roster
+  vm.runInContext("historyRoster = roster; show(status, history)", context);
   click("mark");
   assert.equal(blob, undefined);
   assert.equal(downloads.length, 0);
+  if (protocol === "mygo:") {
+    click("download");
+    assert.equal(vm.runInContext("mark", context), null);
+    assert.equal(blob, undefined);
+    return;
+  }
+  assert.equal(focus, "[data-bound=before]");
+  handlers.keydown[0]({ key: "ArrowDown", target: { dataset: { bound: "before" } } });
   const before = (valueAsNumber) => handlers.input[0]({ target: { dataset: { bound: "before" }, valueAsNumber } });
   before(601);
   click("download");
@@ -107,10 +130,17 @@ for (const language of ["en", "zh-CN"]) test(language + " page creates only an e
   before(30);
   click("download");
   assert.deepEqual(blob.data, expected);
-  vm.runInContext("invalidateHistory()", context);
-  click("download");
-  assert.equal(vm.runInContext("mark === null && confirmedHistory === null", context), true);
   click("clearMark");
+  assert.equal(focus, "[data-clip=mark]");
+  click("mark");
+  vm.runInContext("mark.at -= 600001; render()", context);
+  assert.equal(vm.runInContext("mark", context), null);
+  click("mark");
+  vm.runInContext("show({ ...status, peers: [] }, history)", context);
+  click("download");
+  assert.equal(vm.runInContext("mark === null && confirmedHistory === null && history === fixture.history", context), true);
+  handlers.pagehide();
+  assert.equal(vm.runInContext("history", context), null);
   click("download");
   assert.deepEqual(downloads, ["vlan-timeline.json"]);
 });

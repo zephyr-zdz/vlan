@@ -742,12 +742,15 @@ or Wi-Fi names are recorded. Each check must also fall within the last ten
 minutes of wall time, even after sleep or a clock adjustment. The timeline
 marks each check once per time axis, even if all peers kept their paths.
 
-**Local bookmark and selected download (#33).** In Devices, select one peer,
-choose Mark now, then set whole seconds before and after it (1–600 s total).
+**Local bookmark and selected download (#33).** In the vlan-ui browser
+page, open Devices, select one peer and choose Mark now. Set whole seconds
+before and after it (1–585 s total, reserving 15 s for polling and confirmation).
 Wait for the entire interval to appear in history. The page shows UTC bounds
 without assuming that the two clocks agree. Only Download anonymous JSON
 creates a file. The UTC time and traffic quality can still be recognizable.
-The existing full history export is separate.
+The existing full history export is separate. The native app points to
+the browser for selected downloads because its custom scheme may not
+support the download attribute.
 
 One mark lives in page memory for at most ten minutes by both wall and
 elapsed time, checked on render and download. Changing selection or membership,

@@ -4,9 +4,10 @@ const windows = navigator.userAgent.includes("Windows");
 const mac = navigator.userAgent.includes("Mac OS");
 const text = navigator.language.startsWith("zh") ? {
   lang: "zh-CN",
-  clip: "标记与导出", mark: "标记现在", clearMark: "清除标记", download: "下载匿名 JSON",
+  browserOnly: "请在浏览器中打开 vlan-ui 来标记并下载所选时段。",
+  clip: "标记与导出", mark: "立即标记", clearMark: "清除标记", download: "下载匿名 JSON",
   before: "标记前（秒）", after: "标记后（秒）", marked: "标记时间", unavailable: "暂无可用的近期历史。",
-  limits: "前后合计 1 至 600 秒。请缩短范围或等待历史更新。",
+  limits: "前后合计 1 至 585 秒。请缩短范围或等待历史更新。",
   privacy: "只保留本页当前设备的一个标记，最多 10 分钟。设备列表变化或切换设备会清除。仅手动下载所选时段的 UTC 起点、标记、路径类型、往返延迟和丢包，无设备名。时钟可能有偏差，缺测不补值。",
   rechecks: "路径复查",
   recheckReasons: { route: "默认路由变更", link: "网络连接变更", wake: "设备唤醒或长时间暂停" },
@@ -57,9 +58,10 @@ const text = navigator.language.startsWith("zh") ? {
   },
 } : {
   lang: "en",
+  browserOnly: "Open vlan-ui in a browser to mark and download a selected window.",
   clip: "Mark and export", mark: "Mark now", clearMark: "Clear mark", download: "Download anonymous JSON",
   before: "Seconds before", after: "Seconds after", marked: "Marked at", unavailable: "No recent history available.",
-  limits: "Choose 1–600 seconds total. Shorten the range or wait for history to update.",
+  limits: "Choose 1–585 seconds total. Shorten the range or wait for history to update.",
   privacy: "One mark stays in this page for up to 10 minutes. Switching peers or a membership change clears it. Download only the selected UTC window, mark, path types, RTT and loss without names. Clocks may differ. Missing measurements stay missing.",
   rechecks: "Path rechecks",
   recheckReasons: { route: "Default route changed", link: "Network link changed", wake: "Wake or long pause" },
@@ -194,6 +196,8 @@ let status = null;
 let history = null; // also null if the node is too old to have one
 let view = "devices";
 let roster = 0;
+let historyRoster = -1;
+const browserDownload = ["http:", "https:"].includes(location.protocol);
 let confirmedHistory = null; // bracket each export snapshot with matching status polls
 let mark = null;
 let chosen = ""; // the key of a device, or nothing for this one
@@ -549,6 +553,8 @@ function overview() {
 // Local to one page. Never serialize the history, the selection or the DOM.
 const timeline = (() => {
   const ttl = 600000;
+  const maxAge = 15000;
+  const maxSeconds = (ttl - maxAge) / 1000; // leave time to poll and confirm the end
   const bounded = (n, max) => Number.isFinite(n) && n >= 0 && n <= max;
   const stamp = (s) => typeof s === "string" && s.length <= 35 &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/.test(s) ? Date.parse(s) : NaN;
@@ -562,7 +568,7 @@ const timeline = (() => {
 
   function source(status, history, peer, now) {
     if (!status?.key || !peer?.key || !peer.name || !Array.isArray(history?.peers) ||
-        !bounded(now - stamp(history.to), 15000) || !(stamp(history.from) <= stamp(history.to))) return null;
+        !bounded(now - stamp(history.to), maxAge) || !(stamp(history.from) <= stamp(history.to))) return null;
     const matches = status.peers.filter((p) => p.name === peer.name || p.key === peer.key);
     const rows = history.peers.filter((p) => p?.name === peer.name);
     return matches.length === 1 && matches[0] === peer && rows.length === 1 ? rows[0] : null;
@@ -575,8 +581,8 @@ const timeline = (() => {
 
   // Exact, inclusive millisecond bounds. Never silently shorten a selection.
   function windowFor(mark, before, after, history, now) {
-    if (![before, after].every((n) => Number.isInteger(n) && bounded(n, 600)) ||
-        before + after < 1 || before + after > 600) return null;
+    if (![before, after].every((n) => Number.isInteger(n) && bounded(n, maxSeconds)) ||
+        before + after < 1 || before + after > maxSeconds) return null;
     const start = mark.at - before * 1000;
     const end = mark.at + after * 1000;
     if (!(start >= stamp(history.from) && start >= now - ttl && end <= stamp(history.to))) return null;
@@ -587,7 +593,7 @@ const timeline = (() => {
   // equal-time changes. A carried path is state, not a switch at offset zero.
   function clip(row, mark, range) {
     if (!range || !Array.isArray(row?.changes) || !Array.isArray(row.samples) ||
-        row.changes.length > 100 || row.samples.length > 600) return null;
+        row.changes.length > 1000 || row.samples.length > 6000) return null;
     const { start, end } = range;
     const changes = [], samples = [];
     let initial = null;
@@ -597,14 +603,18 @@ const timeline = (() => {
       if (!(time >= previous) || !["direct", "relay", "none"].includes(c.path)) return null;
       previous = time;
       if (time < start) initial = c.path;
-      else if (time <= end) changes.push([time - start, c.path]);
+      else if (time <= end) {
+        if (changes.length >= 100) return null;
+        changes.push([time - start, c.path]);
+      }
     }
     previous = -Infinity;
     for (const s of row.samples) {
       const time = stamp(s?.time);
-      if (!(time >= previous) || !bounded(s.rtt_ns, 60000000000) || !bounded(s.loss, 1)) return null;
+      if (!(time >= previous)) return null;
       previous = time;
       if (time >= start && time <= end) {
+        if (samples.length >= 600 || !bounded(s.rtt_ns, 60000000000) || !bounded(s.loss, 1)) return null;
         samples.push([time - start, s.rtt_ns ? Math.round(s.rtt_ns / 1e6) : null, Math.round(s.loss * 10000)]);
       }
     }
@@ -613,7 +623,7 @@ const timeline = (() => {
       markMs: mark.at - start, initial, changes, samples };
   }
 
-  return { sameRoster, source, live, windowFor, clip };
+  return { maxSeconds, sameRoster, source, live, windowFor, clip };
 })();
 
 function selection(p) {
@@ -624,9 +634,10 @@ function selection(p) {
 }
 
 function clipControls(p) {
+  if (!browserDownload) return h("p", { class: "muted" }, text.browserOnly);
   const ready = timeline.source(status, confirmedHistory, p, Date.now());
   const file = selection(p);
-  const field = (key) => h("label", null, text[key], h("input", { type: "number", min: 0, max: 600,
+  const field = (key) => h("label", null, text[key], h("input", { type: "number", min: 0, max: timeline.maxSeconds,
     step: 1, required: true, autocomplete: "off", "data-bound": key, value: Number.isFinite(mark[key]) ? mark[key] : "" }));
   const button = (action, disabled) => h("button", { type: "button", "data-clip": action, disabled }, text[action]);
   return h("div", { class: "clip" },
@@ -648,7 +659,7 @@ document.addEventListener("input", (e) => {
 
 document.addEventListener("click", (e) => {
   const action = e.target.dataset.clip;
-  if (!action || !status) return;
+  if (!browserDownload || !action || !status) return;
   const p = chosenPeer();
   const now = Date.now();
   if (action === "mark" && timeline.source(status, confirmedHistory, p, now)) {
@@ -709,8 +720,8 @@ function setNotice(message, commands = [], after = "") {
 
 function show(s, snapshot) {
   const member = s.name !== "";
-  if (!member || !timeline.sameRoster(status, s)) invalidateHistory();
-  else if (snapshot === history) confirmedHistory = snapshot;
+  if (!member || !timeline.sameRoster(status, s)) invalidateSelection();
+  else if (historyRoster === roster && snapshot === history) confirmedHistory = snapshot;
   status = member ? s : null;
   setServer(s.connected ? text.connected : text.disconnected, s.connected ? "good" : "bad");
   setText($("name"), member ? s.name : text.waiting);
@@ -719,6 +730,7 @@ function show(s, snapshot) {
   $("ip").dataset.copy = s.ip;
   $("ip").title = text.copyTitle(s.ip);
   if (!member) {
+    history = null;
     $("content").replaceChildren();
     setNotice(text.join, [`sudo vlan member add ${s.suggested_name} ${s.key}`], text.joinElse);
     return;
@@ -731,8 +743,8 @@ function show(s, snapshot) {
 }
 
 function showProblem(message, commands, label = text.stopped, color = "bad") {
-  invalidateHistory();
-  status = null;
+  invalidateSelection();
+  status = history = null;
   $("content").replaceChildren();
   setText($("name"), "VLAN");
   $("ip").hidden = true;
@@ -764,13 +776,14 @@ async function refresh() {
   setTimeout(refresh, 2000);
 }
 
-function invalidateHistory() {
+function invalidateSelection() {
   roster++;
-  history = confirmedHistory = mark = null;
+  confirmedHistory = mark = null;
 }
 
 window.addEventListener("pagehide", () => {
-  invalidateHistory();
+  invalidateSelection();
+  history = null;
   render();
 });
 
@@ -780,7 +793,10 @@ async function refreshHistory() {
       const generation = roster;
       const response = await fetch("history");
       const next = response.ok ? await response.json() : null; // an older node has none
-      if (generation === roster) history = next;
+      if (generation === roster) {
+        history = next;
+        historyRoster = generation;
+      }
     } catch {
       history = null;
     }
