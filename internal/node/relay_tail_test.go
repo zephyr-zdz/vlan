@@ -3,7 +3,6 @@ package node
 import (
 	"fmt"
 	"net/netip"
-	"os"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,9 +13,6 @@ import (
 // Use #89's real selector and responders, but isolate the destination from
 // every second hop. Open only the last relay in the actual cyclic order.
 func TestRelayLastHop(t *testing.T) {
-	if os.Getenv("VLAN_RELAY_SCALE") != "1" {
-		t.Skip("opt in with VLAN_RELAY_SCALE=1")
-	}
 	for _, rtt := range []time.Duration{40 * time.Millisecond, 2800 * time.Millisecond} {
 		t.Run(rtt.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { lastHop(t, rtt) })
@@ -81,7 +77,7 @@ func lastHop(t *testing.T, rtt time.Duration) {
 	start := time.Now()
 	msg := make([]byte, 64)
 	msg[0], msg[4] = 4, 37
-	for time.Since(start) < 40*time.Second {
+	for time.Since(start) < 6*time.Second+rtt*3/2 {
 		n.SendTunnel(target, [][]byte{msg})
 		select {
 		case tag := <-m.delivered:
@@ -122,10 +118,19 @@ func lastHop(t *testing.T, rtt time.Duration) {
 		}
 		n.mu.Lock()
 		ok := len(p.relays) <= maxMemberPaths
+		pending := map[wire.Key]bool{}
 		for _, sent := range p.probes {
-			if sent.route.kind() == PathRelay && p.relays[sent.route.via] == nil {
+			if sent.cold {
+				if pending[sent.route.via] || p.relays[sent.route.via] != nil {
+					ok = false
+				}
+				pending[sent.route.via] = true
+			} else if sent.route.kind() == PathRelay && p.relays[sent.route.via] == nil {
 				ok = false
 			}
+		}
+		if len(pending) > coldBatch*(1+int(probeExpiry/usePing)) {
+			ok = false
 		}
 		n.mu.Unlock()
 		if !ok {
@@ -181,4 +186,50 @@ func TestSmallRelayBudget(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A fresh outage probe can wait outside the path table until the destination
+// answers. Its transaction must survive later batches and expire normally.
+func TestRelayColdAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, p, hop, sender := relayFixture(t)
+		for i := 3; i < 70; i++ {
+			key := wire.Key{byte(i)}
+			n.peers[key] = &peer{info: wire.Peer{Key: key}, directAddr: scaleAddr(i), channel: hop.channel}
+		}
+		start := time.Now()
+		refreshHops(n, start)
+		p.direct.waiting = start.Add(-time.Second)
+		p.direct.lastPing = start
+		n.probeMembers(p, urgentPing, start)
+		if len(p.probes) != coldBatch || len(p.relays) != 0 {
+			t.Fatal("expected an outage batch without path allocations")
+		}
+		var tx uint64
+		var over route
+		for tx = range p.probes {
+			over = p.probes[tx].route
+			break
+		}
+		for range 5 {
+			time.Sleep(usePing)
+			n.maintain(p, time.Now())
+		}
+		time.Sleep(300 * time.Millisecond)
+		packet, err := sender.SealJSON(wire.TypePong, wire.Pong{Tx: tx})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.handlePeer(p.info.Key, over, packet)
+		if r := p.relays[over.via]; r == nil || r.rtt != 2800*time.Millisecond || p.active.kind() != PathDirect {
+			t.Fatal("lost late measurement or skipped sustained proof")
+		}
+		time.Sleep(250 * time.Millisecond)
+		n.maintain(p, time.Now())
+		for _, sent := range p.probes {
+			if sent.sent == start {
+				t.Fatal("expired cold transaction retained")
+			}
+		}
+	})
 }

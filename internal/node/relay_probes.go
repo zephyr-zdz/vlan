@@ -8,9 +8,13 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-// Includes the active member and probes awaiting a reply. The coordinator
+// Includes active, measured and ordinary pending paths. The coordinator
 // has its own slot and schedule.
 const maxMemberPaths = 8
+
+// During a confirmed outage send up to eight first probes per half
+// second. Their transactions live for probeExpiry even without a slot.
+const coldBatch = 8
 
 func compareKeys(a, b wire.Key) int { return bytes.Compare(a[:], b[:]) }
 
@@ -59,7 +63,11 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 	interval, batch := relayScan, 1
 	rotate := wait == relayScan && p.active.kind() == PathDirect && best != nil &&
 		best.rtt < usePing && choices <= int(time.Minute/relayScan)
+	used := p.path(p.active)
+	cold := best == nil && used.alive(now) && used.down(now)
 	switch {
+	case cold:
+		interval, batch = usePing, coldBatch
 	case wait < relayScan:
 		interval, batch = usePing, 2
 	case best == nil:
@@ -94,6 +102,7 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 		i++
 	}
 	left := batch
+next:
 	for range min(len(n.relayPool), maxMemberPaths+1) {
 		if i == len(n.relayPool) {
 			i = 0
@@ -110,11 +119,23 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 			if now.Sub(r.lastPing) < wait {
 				continue
 			}
-		} else if !n.makeRelayRoom(p, warm, now) {
-			p.relayCursor = previous // retry this member when a slot clears
-			break
+			n.pingRelay(p, via, wait, now)
+		} else {
+			for _, sent := range p.probes {
+				if sent.cold && sent.route.via == via {
+					continue next
+				}
+			}
+			if !n.makeRelayRoom(p, warm, now) {
+				p.relayCursor = previous // retry this member when a slot clears
+				break
+			}
+			if cold {
+				n.ping(p, route{via: via}, now)
+			} else {
+				n.pingRelay(p, via, wait, now)
+			}
 		}
-		n.pingRelay(p, via, wait, now)
 		left--
 		if left == 0 {
 			break
@@ -126,16 +147,20 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 	}
 }
 
+func (p *peer) memberPaths(server wire.Key) int {
+	count := len(p.relays)
+	if p.relays[server] != nil {
+		count--
+	}
+	return count
+}
+
 // Keep recent loss history even after a probe expires. Under pressure only
 // consider spares whose transactions maintain has expired. Prefer replacing
 // unavailable or unanswered paths, then the least recently probed.
 func (n *Node) makeRelayRoom(p *peer, warm wire.Key, now time.Time) bool {
 	server := n.cfg.ServerKey
-	count := len(p.relays)
-	if p.relays[server] != nil {
-		count--
-	}
-	if count < maxMemberPaths {
+	if p.memberPaths(server) < maxMemberPaths {
 		return true
 	}
 	var oldest *path

@@ -355,6 +355,7 @@ func (p *path) cost() time.Duration {
 type probe struct {
 	route route
 	sent  time.Time
+	cold  bool // first probe during an outage, without a path slot yet
 	lost  bool // counted as lost, but may still be answered
 }
 
@@ -1177,6 +1178,16 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		p.services, p.os = pong.Services, harmless(pong.OS)
 		p.version, p.country = harmless(pong.Version), harmless(pong.Country)
 		p.handleOffers(pong)
+		if sent.cold {
+			// Several alternatives can answer together. Admit the first
+			// replies into free slots without displacing measured paths.
+			if p.memberPaths(n.cfg.ServerKey) >= maxMemberPaths {
+				return
+			}
+			r := &path{}
+			r.probed(sent.sent)
+			p.relays[sent.route.via] = r
+		}
 		n.confirm(p, sent, now)
 		// Peer information can trigger maintenance between ticks. Make
 		// the first available hop visible immediately during startup.
@@ -1605,9 +1616,10 @@ func (n *Node) pingRelay(p *peer, via wire.Key, wait time.Duration, now time.Tim
 
 func (n *Node) ping(p *peer, over route, now time.Time) {
 	tx := rand.Uint64()
-	p.probes[tx] = probe{route: over, sent: now}
-	if over.kind() == PathRelay || over.addr == p.directAddr {
-		p.path(over).probed(now)
+	r := p.path(over)
+	p.probes[tx] = probe{route: over, sent: now, cold: over.kind() == PathRelay && r == nil}
+	if r != nil && (over.kind() == PathRelay || over.addr == p.directAddr) {
+		r.probed(now)
 	}
 	n.sendPeer(p, over, wire.TypePing, wire.Ping{Tx: tx, Offers: p.askOffers})
 }
