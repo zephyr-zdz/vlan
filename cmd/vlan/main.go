@@ -62,6 +62,8 @@ type nodeConfig struct {
 	ControlSocket  string `json:"control_socket,omitempty"` // optional
 	NoRelay        bool   `json:"no_relay,omitempty"`       // do not relay for other nodes
 	NoInterface    bool   `json:"no_interface,omitempty"`   // only relay; needs no root rights
+	// RelayBudget only limits forwarding for other members.
+	RelayBudget relayBudget `json:"relay_budget,omitzero"`
 	// Userspace replaces the interface with a network stack in the node. It needs no root
 	// rights, but other programs have to go through the node.
 	Userspace bool `json:"userspace,omitempty"`
@@ -380,6 +382,8 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 			nodeSettings.Services = local.Ports
 		}
 	}
+	closeBudget := attachBudget(&nodeSettings, state, config)
+	defer closeBudget()
 	n, err = node.New(nodeSettings)
 	if err != nil {
 		return err

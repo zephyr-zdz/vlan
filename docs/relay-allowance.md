@@ -1,16 +1,91 @@
-# Local relay allowance design
+# Limit local relay traffic
 
-Refs #19, Refs #38 and Refs #37. Only internal callers supplying an open
-`node.Config.Allowance` enable this policy. The daemon supplies none.
-Provisioning, configuration, lock ownership and protected local pause
-commands remain follow-up work. No new listeners or remote controls.
+Refs #19, Refs #38 and Refs #37. Use a verified build that lists
+`vlan help relay init`. Older builds, including the pinned example in
+[Private relay](private-relay.md), do not support this configuration.
+
+## Set up once
+
+By default a node can relay without a cap and opens no ledger. Set
+`"no_relay": true` to refuse transit regardless of the budget. A limit
+also works on an approved relay-only node with `"no_interface": true`.
+The node can still use other relays and communicate for itself.
+
+In an existing private node directory, stop the node and add this field
+after the opening brace of `node.json`. Substitute the exact private IPv4
+prefix approved by the coordinator. This example allows 64 MiB per UTC
+calendar hour. Enter an integer from 2132 through 9223372036854775807
+in bytes. No strings, suffixes, duplicate fields or other periods.
+
+```text
+  "relay_budget": {"network":"10.77.0.0/24","bytes_per_utc_hour":67108864},
+```
+
+For a foreground Linux node, run as the node owner from the same
+directory, with a numeric listen address or the default `:0`:
+
+```sh
+vlan relay init -config node.json
+vlan node -config node.json
+```
+
+Use `vlan status` and `vlan status -json` in a second terminal. Check
+`relay.ready`, `relay.reason`, `relay.control_bytes` and `relay.tunnel_bytes`.
+The counters cover this run. The local `relay.allowance` object includes
+`period` (`utc_hour`), `limit` and, when known, `remaining` in bytes.
+Remaining subtracts charged and pending bytes, floored at zero.
+It can include unusable credit below 2132. During storage failure or
+hour rollover the amount may be unknown. A recorded active pause shows
+`until` in UTC. Pauses block new transit until their deadline, independent
+of hourly rollover. Interactive pause and resume commands are follow-up
+work. Status and the UI have no write controls.
+
+The ledger is `node.state.json.relay` beside `node.json`, or under the
+same `STATE_DIRECTORY` the service uses. The name follows the config
+stem. Keep one stable profile and directory per node. On Unix the owner
+must match the running account, with mode 0700 on the directory and
+0600 on the file. Use a physical path with trusted ancestors and no
+links. On macOS extended ACL grants are rejected, including on ancestors.
+On Linux with the root system service, use the installed
+configuration and its existing private state directory:
+
+```sh
+sudo env STATE_DIRECTORY=/var/lib/vlan vlan relay init -config /etc/vlan/node.json
+sudo vlan service restart node
+```
+
+On Windows only the installed service configuration directory under
+Program Files is supported. Its owner and access list must be restricted
+to SYSTEM and Administrators. In an elevated PowerShell session use
+`vlan relay init -config "$env:ProgramFiles\vlan\config\node.json"`
+and then `vlan service restart node`. Do not grant the status reader
+access to the ledger.
+
+## Recovery
+
+Initialization is exclusive. A missing, busy, damaged or mismatched file
+causes `storage` on an otherwise eligible node. No process automatically
+replaces it. Stop competing instances, verify permissions, keys, profile
+and directory, then restart using the original file. A different live
+network gives `network_mismatch`. Correct the configuration to match the
+approved network and ledger. To change only the limit, edit the number
+and restart without initializing again.
+
+If the ledger is lost or unusable, stop all instances and keep any
+damaged file for diagnosis outside the live path. Creating a fresh file
+discards all previous charges and pause state. Wait until the next UTC
+hour and any outstanding pause have passed (allow 24 hours if unknown)
+before explicitly provisioning again. Never initialize another copy to
+work around a lock. The cap is local to this profile. It cannot limit
+other deployments of the same identity, local traffic, incoming packets
+or IP and UDP overhead. Allow headroom on a metered connection.
 
 ## Node integration and caller contract
 
 - Leave unconfigured nodes unlimited with no file or worker. To opt in,
   explicitly `Create` one ledger per profile and then `Open` it. A nil hourly
   limit selects pause-only mode. The ledger accepts 1,024 through 2^63−1
-  bytes. Node configuration should require at least 2,132 bytes. Reject
+  bytes. Node configuration requires at least 2,132 bytes. Reject
   multiple periods, zero and ambiguous units at config
   parsing. Only UTC calendar hours are supported.
 - Use one shared policy for both forwarding paths. Pass current authenticated
@@ -30,7 +105,7 @@ commands remain follow-up work. No new listeners or remote controls.
   A slow refill leaves only already synced credit available. When that runs
   out, drop transit until a grant is durable. Rollover waits for pending
   writes. Their last completion wakes the worker again.
-- Invoke `Pause` only via the existing permission-checked local control path.
+- Future callers of `Pause` must verify local owner access.
   A duration from one second through 24 hours replaces the absolute deadline.
   New admissions stop during persistence. Existing reservations can settle.
   A successful response means the deadline was synced. A slow save can use
@@ -43,7 +118,7 @@ commands remain follow-up work. No new listeners or remote controls.
 
 Local `relay.allowance` reports the stored UTC hour since the Unix epoch,
 byte limit (zero for pause-only), charged, pending and reserved bytes,
-policy reason and any recorded pause deadline, which may have passed.
+policy reason and any active pause deadline.
 Disabled, stopped and missing or expired membership take precedence over
 policy reasons such as `paused`, `limit`, `reserving`, `clock` and `storage`.
 Readiness still requires recent registration. An unconfirmed running

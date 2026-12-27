@@ -8,9 +8,9 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/allowance"
 )
 
-// Leave enough for tunnel.maxMessage plus the VLNF header at admission.
+// MinRelayBudget leaves enough for tunnel.maxMessage plus the VLNF header at admission.
 // Otherwise small probes could keep advertising a path that drops data.
-const relayFloor = 2048 + 84
+const MinRelayBudget = 2048 + 84
 
 // Run joins this worker before returning. Only Refresh touches the ledger.
 // Storage failures are sticky and visible through StatusFor.
@@ -39,12 +39,16 @@ func (n *Node) serving() bool {
 }
 
 func (n *Node) eligible(now time.Time) bool {
-	return !n.cfg.NoRelay && n.serving() && n.self.Time != 0 &&
+	return !n.cfg.NoRelay && n.serving() && n.self.Time != 0 && n.self.Network == n.cfg.Allowance.Network() &&
 		(!n.restored || now.Sub(n.confirmed) <= keepFor)
 }
 
 func (n *Node) allowanceStatus(now time.Time) allowance.Status {
-	return n.cfg.Allowance.StatusFor(n.eligible(now), relayFloor)
+	s := n.cfg.Allowance.StatusFor(n.eligible(now), MinRelayBudget)
+	if n.self.Time != 0 && n.self.Network != n.cfg.Allowance.Network() {
+		s.Reason = "network_mismatch"
+	}
+	return s
 }
 
 func (n *Node) willingToRelay() bool {
@@ -58,7 +62,7 @@ func (n *Node) admitTransit(size int) func(bool) {
 	if n.cfg.Allowance == nil {
 		return func(bool) {}
 	}
-	finish, _ := n.cfg.Allowance.AdmitFor(n.eligible(time.Now()), size, relayFloor)
+	finish, _ := n.cfg.Allowance.AdmitFor(n.eligible(time.Now()), size, MinRelayBudget)
 	// Cancellation or cache expiry may have raced the policy lock.
 	if finish != nil && !n.eligible(time.Now()) {
 		finish(false)

@@ -168,6 +168,9 @@ func TestPauseAndEligibility(t *testing.T) {
 	}
 	deny(t, p, 500, "paused")
 	now = until
+	if !p.Status(true).Until.IsZero() {
+		t.Fatal("expired pause still shown")
+	}
 	if done, reason := p.Admit(false, 500); done != nil || reason != "ineligible" {
 		t.Fatal(reason)
 	}
@@ -199,7 +202,7 @@ func TestCrashBoundAndBatching(t *testing.T) {
 	take(t, p, 1000) // crash before completion, without Close
 	must(t, p.release())
 	p = open(t, path, &now, 16*chunk)
-	if got := p.Status(true); got.Charged != s.Reserved || got.Pending != 0 {
+	if got := p.Status(true); got.Charged != s.Reserved || got.Pending != 0 || got.Remaining == nil || *got.Remaining != got.Limit-s.Reserved {
 		t.Fatal(got)
 	}
 	must(t, p.Close())
@@ -339,6 +342,13 @@ func TestAdmissionFloor(t *testing.T) {
 	check := func(reason string, charged, pending uint64) {
 		t.Helper()
 		s := p.StatusFor(true, floor)
+		if reason == "clock" || reason == "reserving" {
+			if s.Remaining != nil {
+				t.Fatal("stale remaining bytes", s)
+			}
+		} else if s.Remaining == nil || *s.Remaining != 4096-charged-pending {
+			t.Fatal("incorrect remaining bytes", s)
+		}
 		if s.Reason != reason || s.Charged != charged || s.Pending != pending {
 			t.Fatalf("want %s, got %+v", reason, s)
 		}

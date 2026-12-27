@@ -29,7 +29,7 @@ func TestMeteredTransit(t *testing.T) {
 		start := func() func() {
 			ctx, cancel := context.WithCancel(t.Context())
 			n.runDone = ctx.Done()
-			p, err := allowance.Open(path, scope, new(uint64(relayFloor+100)))
+			p, err := allowance.Open(path, scope, new(uint64(MinRelayBudget+100)))
 			must(err)
 			n.cfg.Allowance = p
 			go n.refreshAllowance(ctx)
@@ -47,6 +47,12 @@ func TestMeteredTransit(t *testing.T) {
 				t.Fatalf("want %s, got %+v %+v", reason, s, s.Allowance)
 			}
 		}
+		n.self.Network = netip.MustParsePrefix("10.1.0.0/24")
+		check("network_mismatch")
+		if n.admitTransit(200) != nil {
+			t.Fatal("wrong network admitted")
+		}
+		n.self.Network = scope.Network
 		check("reserving")
 		synctest.Wait()
 		check("registered")

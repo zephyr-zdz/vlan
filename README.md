@@ -410,6 +410,7 @@ Uninstalling has not been tested on Windows yet.
 | `server.json` | `relay` | Let the VPS relay traffic as well. Default `false`. |
 | `server.json` | `mailbox` | URL of a mailbox that the devices use while the VPS is down; see [below](#if-the-vps-is-down). Default: none. |
 | `node.json` | `no_relay` | Do not relay for other machines. Default `false`. |
+| `node.json` | `relay_budget` | Optional [hourly relay budget](docs/relay-allowance.md). Set `network` and `bytes_per_utc_hour`, then run `vlan relay init` once. Omit for unlimited transit. |
 | `node.json` | `no_interface` | Create no network interface and only [relay for others](docs/private-relay.md). Needs no root rights. Default `false`. |
 | `node.json` | `mtu` | Virtual IPv4 packet size in bytes, 576–1420. Default 1280. Applies to the interface and to userspace. Omit on a relay-only node. |
 | `node.json` | `userspace` | Do without a network interface and root rights; see [above](#on-linux-without-root-rights). `services` then decides what others can reach. Default `false`. |

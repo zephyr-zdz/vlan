@@ -61,6 +61,9 @@ func groups() []group {
 					"the VPS, with :PORT if that is not " + defaultPort + ".\n" +
 					"With -relay-only, have the server operator approve the key before running vlan node.\n" +
 					"This device only forwards between members. It cannot also use -userspace."},
+			{name: "relay init", summary: "initialize the configured local relay budget once", setup: initBudgetCommand,
+				details: "Set relay_budget.network and relay_budget.bytes_per_utc_hour first (minimum 2132).\n" +
+					"Run as the node owner in the same private state directory. Never overwrites a ledger."},
 			{name: "service install", args: "[node|server]", maxArgs: 1, summary: "run in the background and start with the machine", setup: installCommand,
 				details: "Uses node.json or server.json in the current directory unless -config names a file.\n" +
 					"Run it again to update the program or to replace the configuration.\n" +
