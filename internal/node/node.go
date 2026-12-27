@@ -158,8 +158,8 @@ type Config struct {
 	// Saved is what an earlier run passed to Save, if anything. It is used only while
 	// the server does not answer.
 	Saved *State
-	// Save stores the state for the next run, if set.
-	Save func(State)
+	// Save stores the state for the next run and reports success, if set.
+	Save func(State) bool
 	Log  *slog.Logger
 }
 
@@ -469,13 +469,18 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	savedAt := time.Now()
+	nextSave := time.Now().Add(saveCheck)
+	retry := saveCheck
 	for ctx.Err() == nil {
 		now := time.Now()
 		timer.Reset(n.tick(now))
-		if now.Sub(savedAt) >= saveCheck {
-			savedAt = now
-			n.save()
+		if !now.Before(nextSave) {
+			if n.save() {
+				retry = saveCheck
+			} else {
+				retry = min(2*retry, time.Minute)
+			}
+			nextSave = now.Add(retry)
 		}
 		select {
 		case <-ctx.Done():
