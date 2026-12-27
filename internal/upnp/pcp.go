@@ -31,15 +31,16 @@ func (r pcpResult) Error() string { return fmt.Sprintf("PCP result %d", byte(r))
 // opted-in owner may call refresh. A move cancels the in-flight context.
 // As with NAT-PMP, the owner checks the generation before publication.
 type pcpLease struct {
-	allowed   bool // explicit permission from the owner, false by default
-	port      uint16
-	exchange  func(context.Context, netip.Addr, netip.AddrPort, []byte) ([]byte, error)
-	holdUntil time.Time // excludes a new allocation, including another protocol
+	allowed    bool // explicit permission from the owner, false by default
+	port       uint16
+	exchange   func(context.Context, netip.Addr, netip.AddrPort, []byte) ([]byte, error)
+	holdUntil  time.Time // across paths, at most the requested lifetime
+	longGrants map[pmpPath]time.Time
 	pcpBinding
 }
 
-// A nonce belongs to one mapping on one network. A temporarily withdrawn
-// candidate does not end the binding or change its renewal credentials.
+// A nonce belongs to one mapping on one network. Clearing grant.endpoint
+// alone hides the candidate but preserves the binding for another renewal.
 type pcpBinding struct {
 	path       pmpPath
 	internal   uint16
@@ -53,6 +54,15 @@ type pcpBinding struct {
 
 // Never send a delete. Keep the exclusion deadline even on withdrawal.
 func (l *pcpLease) withdraw() { l.pcpBinding = pcpBinding{} }
+
+// The owner checks this before any new allocation, even via another
+// protocol. A longer grant must not disable unrelated gateways forever.
+func (l *pcpLease) blockedUntil(path pmpPath) time.Time {
+	if until := l.longGrants[path]; until.After(l.holdUntil) {
+		return until
+	}
+	return l.holdUntil
+}
 
 func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) {
 	if !l.allowed || l.port == 0 {
@@ -76,7 +86,7 @@ func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	}
 	renewal := l.assigned.IsValid()
 	if !renewal {
-		if now.Before(l.holdUntil) {
+		if now.Before(l.blockedUntil(path)) {
 			return pmpGrant{}, errPCPHeld
 		}
 		rand.Read(l.nonce[:])
@@ -120,11 +130,20 @@ func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	}
 	// A correlated success can grant more than we requested. Do not
 	// publish it, but exclude replacements for its actual lifetime.
-	l.holdUntil = received.Add(reply.lifetime)
 	if reply.lifetime > lease {
+		if l.longGrants == nil {
+			l.longGrants = make(map[pmpPath]time.Time)
+		}
+		for old, until := range l.longGrants {
+			if !received.Before(until) {
+				delete(l.longGrants, old)
+			}
+		}
+		l.longGrants[path] = received.Add(reply.lifetime)
 		l.withdraw()
 		return pmpGrant{}, errPCPReply
 	}
+	l.holdUntil = received.Add(reply.lifetime)
 	if renewal && pcpRestarted(l.epoch, reply.epoch, received.Sub(l.observed)) {
 		l.withdraw()
 		return pmpGrant{}, errPCPEpoch

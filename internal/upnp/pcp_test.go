@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"testing"
@@ -210,8 +211,9 @@ func TestPCPLongGrant(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l, f := newPCP(t)
 		f.seconds = 7200
-		if g, err := l.refresh(t.Context(), pmpLAN()); err == nil || g.endpoint.IsValid() || time.Until(l.holdUntil) != 2*lease {
-			t.Fatal(g, err, l.holdUntil)
+		path, _ := pmpLAN().path()
+		if g, err := l.refresh(t.Context(), pmpLAN()); err == nil || g.endpoint.IsValid() || time.Until(l.blockedUntil(path)) != 2*lease {
+			t.Fatal(g, err, l.blockedUntil(path))
 		}
 		time.Sleep(lease)
 		if _, err := l.refresh(t.Context(), pmpLAN()); !errors.Is(err, errPCPHeld) || f.calls != 1 {
@@ -221,6 +223,36 @@ func TestPCPLongGrant(t *testing.T) {
 		f.seconds = 60
 		if _, err := l.refresh(t.Context(), pmpLAN()); err != nil || f.calls != 2 {
 			t.Fatal(err)
+		}
+	})
+}
+
+func TestPCPLongGrantMove(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, f := newPCP(t)
+		n := pmpLAN()
+		f.seconds = 0xffffffff
+		if g, err := l.refresh(t.Context(), n); err == nil || g.endpoint.IsValid() {
+			t.Fatal(g, err)
+		}
+		time.Sleep(lease)
+		other := n
+		other.generation++
+		other.routes = fmt.Sprintf("eth0 00000000 %08X 0003 0 0 100 00000000\n",
+			binary.NativeEndian.Uint32([]byte{192, 168, 1, 3}))
+		l.exchange = func(_ context.Context, _ netip.Addr, to netip.AddrPort, b []byte) ([]byte, error) {
+			if to.String() != "192.168.1.3:5351" {
+				t.Fatal("contacted excluded gateway")
+			}
+			return mapAnswer(b, f.external, 20, 30), nil
+		}
+		if g, err := l.refresh(t.Context(), other); err != nil || !g.endpoint.IsValid() {
+			t.Fatal(g, err)
+		}
+		time.Sleep(31 * time.Second)
+		n.generation += 2
+		if _, err := l.refresh(t.Context(), n); !errors.Is(err, errPCPHeld) {
+			t.Fatal("forgot previous gateway", err)
 		}
 	})
 }
