@@ -95,7 +95,28 @@ var (
 	errPMPReply = errors.New("invalid NAT-PMP reply")
 )
 
-// refresh returns a candidate, not proof of reachability. The caller must
+// A lost packet cannot extend the confirmed lifetime. Allow another
+// renewal of the same mapping while it is still valid, even when a lost
+// mapping reply requires a longer hold against switching protocols.
+func (l *pmpLease) lost(ctx context.Context, previous pmpGrant, err error) (pmpGrant, error) {
+	if ctx.Err() != nil {
+		return pmpGrant{}, ctx.Err()
+	}
+	now := time.Now()
+	left := previous.expires.Sub(now)
+	if left <= 0 || !previous.endpoint.IsValid() {
+		return pmpGrant{}, err
+	}
+	previous.renewAt = previous.expires
+	if left > 500*time.Millisecond {
+		previous.renewAt = now.Add(min(time.Minute, left/2))
+	}
+	l.grant = previous
+	return previous, err
+}
+
+// refresh may return a still-valid grant alongside a transport error.
+// The candidate is not proof of reachability. The caller must
 // cancel on a move and check the generation again before publication.
 func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) {
 	if err := ctx.Err(); err != nil {
@@ -112,12 +133,13 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if time.Now().Before(l.grant.renewAt) {
 		return l.grant, nil
 	}
-	if !l.grant.endpoint.IsValid() && time.Now().Before(l.holdUntil) {
+	if l.grant.expires.IsZero() && time.Now().Before(l.holdUntil) {
 		return pmpGrant{}, errPMPHeld
 	}
 
+	// The read-only query cannot allocate anything. Preserve the right
+	// to retry this renewal even if the query fails or is cancelled.
 	previous := l.grant
-	l.grant = pmpGrant{}
 	exchange := l.exchange
 	if exchange == nil {
 		exchange = pmpUDP
@@ -125,7 +147,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	to := netip.AddrPortFrom(path.gateway, 5351)
 	answer, err := exchange(ctx, path.local.Addr(), to, []byte{0, 0})
 	if err != nil {
-		return pmpGrant{}, err
+		return l.lost(ctx, previous, err)
 	}
 	epoch, err := pmpResponse(answer, 0, 12)
 	if err != nil {
@@ -133,26 +155,31 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	}
 	ip := netip.AddrFrom4([4]byte(answer[8:]))
 	if !pmpPublic(ip) {
+		l.grant.endpoint = netip.AddrPort{} // withdraw, retaining only the renewal window
 		return pmpGrant{}, errSecondNAT
 	}
 	observed := time.Now()
 	var request [12]byte
 	request[1] = 1 // UDP
 	binary.BigEndian.PutUint16(request[4:], l.port)
-	if observed.Before(previous.expires) && !pmpRestarted(l.epoch, epoch, observed.Sub(l.observed)) {
-		binary.BigEndian.PutUint16(request[6:], previous.endpoint.Port())
+	if ip != previous.endpoint.Addr() || !observed.Before(previous.expires) ||
+		pmpRestarted(l.epoch, epoch, observed.Sub(l.observed)) {
+		previous = pmpGrant{}
+		l.grant.endpoint = netip.AddrPort{}
 	}
+	binary.BigEndian.PutUint16(request[6:], previous.endpoint.Port())
 	binary.BigEndian.PutUint32(request[8:], uint32(lease/time.Second))
 	if err := ctx.Err(); err != nil {
 		return pmpGrant{}, err
 	}
+	l.grant = pmpGrant{}
 	start := time.Now()
 	answer, err = exchange(ctx, path.local.Addr(), to, request[:])
 	// Even cancellation or a malformed reply can follow a successful
 	// allocation. Count from receipt for exclusion, from send for use.
 	l.holdUntil = time.Now().Add(lease)
 	if err != nil {
-		return pmpGrant{}, err
+		return l.lost(ctx, previous, err)
 	}
 	mapped, err := pmpResponse(answer, 1, 16)
 	if err != nil {
@@ -160,9 +187,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	}
 	external := binary.BigEndian.Uint16(answer[10:])
 	lifetime := time.Duration(binary.BigEndian.Uint32(answer[12:])) * time.Second
-	if lifetime > lease {
-		l.holdUntil = time.Now().Add(lifetime)
-	}
+	// Invalid replies cannot set the exclusion interval (up to 136 years).
 	if binary.BigEndian.Uint16(answer[8:]) != l.port || external == 0 || lifetime == 0 ||
 		lifetime > lease || pmpRestarted(epoch, mapped, time.Since(observed)) || time.Since(start) >= lifetime/2 {
 		return pmpGrant{}, errPMPReply
@@ -224,16 +249,34 @@ func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []
 		return nil, err
 	}
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if _, err = conn.Write(request); err != nil {
-		return nil, err
-	}
+	// Retransmit identical bytes on the same socket after 250 and 750 ms.
+	// Keep the original two-second budget even if the router is silent.
 	var buf [17]byte // one extra byte to reject oversized datagrams
-	n, err := conn.Read(buf[:])
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	for _, wait := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, err = conn.Write(request); err != nil {
+			return nil, err
+		}
+		until := time.Now().Add(wait)
+		if until.After(deadline) {
+			until = deadline
+		}
+		if err := conn.SetReadDeadline(until); err != nil {
+			return nil, err
+		}
+		n, err := conn.Read(buf[:])
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil {
+			return buf[:n], nil
+		}
+		var timeout net.Error
+		if !errors.As(err, &timeout) || !timeout.Timeout() || !until.Before(deadline) {
+			return nil, err
+		}
 	}
-	return buf[:n], err
+	return nil, context.DeadlineExceeded
 }

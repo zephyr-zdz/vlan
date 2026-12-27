@@ -619,9 +619,11 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   address before requesting a finite UDP mapping. A grant is a candidate
   only. The owner must check the generation before publishing, renew by
   half the granted lifetime or ten minutes, whichever comes first, and
-  withdraw expired candidates. A lost mapping reply blocks another
-  allocation for the requested hour. NAT-PMP cannot prove ownership for
-  deletion, so the backend leaves mappings to expire.
+  withdraw expired candidates. A lost renewal reply permits retrying
+  the same mapping until its last confirmed expiry. A lost mapping reply
+  blocks switching to a new allocation for the requested hour.
+  NAT-PMP cannot prove ownership for deletion, so the backend leaves
+  mappings to expire.
 - On a change of network the node registers again and rechecks working
   direct paths and active relays without restarting the tunnel. Missing
   direct paths start punching. The node drops old observations, unanswered
