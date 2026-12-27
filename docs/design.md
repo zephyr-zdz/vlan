@@ -613,6 +613,13 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   probes and pending registrations. A lookup or mailbox reply that started
   on the old network cannot supply addresses for the new one. Membership
   and the timestamps used to order messages survive the move.
+- The node watches link addresses and default gateways even when UPnP
+  is off. Linux and macOS routing notifications prompt a fresh snapshot.
+  All systems, including Windows, also check every few seconds. A gap of
+  eight seconds or more on the wall clock suggests a wake or a long pause.
+  Changes settle for 250 ms and cause at most one recheck every two seconds.
+  A failed read does not stand for a missing interface. The monitor does
+  not inspect Wi-Fi names, log routes or change the routing table.
 - Interfaces of other VPNs (ZeroTier, Tailscale, WireGuard and generic tunnels) are
   skipped, by name. A path through one would look direct but depend on it.
 - On macOS, a VPN or proxy that takes all traffic would also take that of the node
