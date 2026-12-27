@@ -373,18 +373,15 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var nameProblems atomic.Pointer[map[string]hosts.Problem]
+	var mappings atomic.Pointer[hosts.Result]
+	manageHosts := data != nil && stack == nil && !config.NoHosts
 	status := func() node.Status {
 		s := n.Status()
 		s.Interface, s.Userspace = name, stack != nil
 		s.BypassAllowed = config.bypassAllowed()
 		used := way.Way()
 		s.Proxy, s.Bypass = used.Proxy, used.Bypass
-		if problems := nameProblems.Load(); problems != nil {
-			for i, p := range s.Peers {
-				s.Peers[i].NameProblem = string((*problems)[p.Name])
-			}
-		}
+		describeMappings(s.Peers, manageHosts, mappings.Load())
 		return s
 	}
 	source := control.Source{Status: status, History: n.History}
@@ -408,9 +405,9 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		parts = append(parts, func() error { return data.Run(ctx, n) })
 	}
 	if data != nil && stack == nil { // the rest is for programs that use the interface
-		if !config.NoHosts {
+		if manageHosts {
 			parts = append(parts, func() error {
-				hosts.System().Run(ctx, n.Names, func(p map[string]hosts.Problem) { nameProblems.Store(&p) }, log)
+				hosts.System().Run(ctx, n.Names, func(r hosts.Result) { mappings.Store(&r) }, log)
 				return nil
 			})
 		}
@@ -432,4 +429,29 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		cancel()
 	}
 	return err
+}
+
+// Only trust a mapping for the same peer address that was last written.
+func describeMappings(peers []node.PeerStatus, enabled bool, result *hosts.Result) {
+	for i := range peers {
+		p := &peers[i]
+		switch {
+		case !enabled:
+			p.NameState = "disabled"
+		case result == nil:
+			p.NameState = "pending"
+		case result.Names == nil:
+			p.NameState = "failed"
+		case !p.IP.IsValid() || result.Names[p.Name] != p.IP:
+			p.NameState = "pending"
+		default:
+			problem := result.Problems[p.Name]
+			p.NameProblem = string(problem)
+			if problem == "" || problem == hosts.ShortUsed {
+				p.NameState = "confirmed"
+			} else {
+				p.NameState = "unavailable"
+			}
+		}
+	}
 }

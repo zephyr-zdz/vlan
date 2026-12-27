@@ -240,11 +240,17 @@ func write(file *os.File, old, new []byte) error {
 	return nil
 }
 
+// Result associates a successful update with the exact name and IP pairs it checked.
+// A zero Result means the file could not be updated.
+type Result struct {
+	Names    map[string]netip.Addr
+	Problems map[string]Problem
+}
+
 // Run keeps the file up to date until ctx is cancelled, and then removes the names.
 // While the names are nil, they are not known yet. Everything but the names works
-// without the file, so errors only go to the log. After each successful update, report
-// gets the names that do not lead to their devices.
-func (f File) Run(ctx context.Context, names func() map[string]netip.Addr, report func(map[string]Problem), log *slog.Logger) {
+// without the file, so errors only go to the log. Report receives each result, including failures.
+func (f File) Run(ctx context.Context, names func() map[string]netip.Addr, report func(Result), log *slog.Logger) {
 	var written map[string]netip.Addr
 	var checked time.Time
 	problem := ""
@@ -252,8 +258,9 @@ func (f File) Run(ctx context.Context, names func() map[string]netip.Addr, repor
 		now := ""
 		problems, err := f.Update(names)
 		if err == nil {
-			report(problems)
+			report(Result{names, problems})
 		} else {
+			report(Result{})
 			now = err.Error()
 			if now != problem {
 				log.Warn("cannot change the names of the devices in the hosts file; if it has been replaced, run: vlan service restart", "err", err)

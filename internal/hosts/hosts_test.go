@@ -125,7 +125,7 @@ func TestRun(t *testing.T) {
 			current = m
 		}
 		var log bytes.Buffer
-		var problems map[string]Problem // written only while this goroutine sleeps
+		var result Result // written only while this goroutine sleeps
 		ctx, cancel := context.WithCancel(t.Context())
 		var running sync.WaitGroup
 		running.Go(func() {
@@ -133,7 +133,7 @@ func TestRun(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				return maps.Clone(current)
-			}, func(p map[string]Problem) { problems = p }, slog.New(slog.NewTextHandler(&log, nil)))
+			}, func(r Result) { result = r }, slog.New(slog.NewTextHandler(&log, nil)))
 		})
 		want := func(content string) {
 			t.Helper()
@@ -147,7 +147,8 @@ func TestRun(t *testing.T) {
 		time.Sleep(3 * time.Second)
 		want(content + line)
 		synctest.Wait()
-		if !maps.Equal(problems, map[string]Problem{"not valid": Invalid}) {
+		problems := result.Problems
+		if !maps.Equal(result.Names, names("a", "not valid")) || !maps.Equal(problems, map[string]Problem{"not valid": Invalid}) {
 			t.Errorf("problems: %v", problems)
 		}
 
@@ -161,6 +162,10 @@ func TestRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		if result.Names != nil {
+			t.Fatal("kept old names after a failed update")
+		}
 		if err := os.WriteFile(f.Path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}

@@ -223,6 +223,8 @@ type PeerStatus struct {
 	Country  string         `json:"country,omitempty"`  // two letters, as told by the peer
 	// Version is as told by the peer. Those before v0.7.0 do not tell it.
 	Version string `json:"version,omitempty"`
+	// NameState reports local hosts reconciliation. Older nodes omit it.
+	NameState string `json:"name_state,omitempty"`
 	// NameProblem says why the name does not lead to the peer, as in package hosts. The
 	// node itself leaves it empty.
 	NameProblem string `json:"name_problem,omitempty"`
