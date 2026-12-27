@@ -62,13 +62,20 @@ Next:
 }
 
 func initNodeCommand(flags *flag.FlagSet) runner {
+	relayOnly := flags.Bool("relay-only", false, "relay for approved peers without a network interface or UPnP")
 	userspace := flags.Bool("userspace", false, "do without a network interface and root rights; see: vlan help nc")
 	return func(_ context.Context, args []string, out io.Writer) error {
 		if len(args) == 0 {
 			return errors.New("add the key and address of the server: vlan init node SERVER-KEY@ADDRESS\n" +
 				"\"vlan init server\" prints the key on the VPS")
 		}
-		config := nodeConfig{Listen: ":0", PrivateKeyFile: "node.key", Userspace: *userspace}
+		if *relayOnly && *userspace {
+			return errors.New("-relay-only and -userspace cannot be used together")
+		}
+		config := nodeConfig{
+			Listen: ":0", PrivateKeyFile: "node.key", Userspace: *userspace,
+			NoInterface: *relayOnly, NoUPnP: *relayOnly,
+		}
 		var err error
 		if config.Server.PublicKey, config.Server.Address, err = parseServer(args[0]); err != nil {
 			return err
@@ -78,7 +85,9 @@ func initNodeCommand(flags *flag.FlagSet) runner {
 			return err
 		}
 		install := "sudo vlan service install node"
-		if runtime.GOOS == "windows" {
+		if *relayOnly {
+			install = "vlan node     (until Ctrl-C)"
+		} else if runtime.GOOS == "windows" {
 			install = "vlan service install node     (in a terminal that runs as administrator)"
 		} else if *userspace && runtime.GOOS == "linux" {
 			install = "vlan service install node -user"
