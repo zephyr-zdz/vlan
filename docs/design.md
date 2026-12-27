@@ -780,11 +780,11 @@ Implemented in M1:
   (over 2%) active path allows up to two exploration probes every 500 ms.
   When the active path is down but still within its 12 s lifetime and
   no measured member backup works, raise the batch to eight per 500 ms.
-  Sending tunnel messages with no route also allows this batch size
+  Initial discovery or sending with no route also allows this batch size
   for 10 s once a minute while there is no measured member backup.
   First attempts can wait as transactions outside the path table for
   up to 3 s (at most 56, one per candidate). Admit authenticated replies
-  into free slots. Removal, refusal or recheck cancels pending work.
+  into free slots or reclaim expired spares. Removal, refusal or recheck cancels pending work.
   Only actual probes contribute loss samples. Existing quality and outage
   proof rules also apply to new discoveries.
 - Retain at most eight member paths per destination, including active, spare

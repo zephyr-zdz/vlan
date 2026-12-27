@@ -47,37 +47,37 @@ The matching p95 values describe this run only. A 50 ms send cadence limits reso
 
 ```sh
 BASE=9288c19aedb07bd19124af6fb0b5fc8ec8a3993e
-CANDIDATE=6bb806cec1cdc3de5fdeb0b20fbe9a4cb8cabc37
+CANDIDATE=945b4dcd6128138340fbf362db0aaed3072330e0
 git diff --exit-code "$BASE" "$CANDIDATE" -- go.mod go.sum internal/node/relay_scale_test.go internal/node/relay_scale_unix_test.go internal/simnet
 export GOPROXY=off GOTOOLCHAIN=local
 VLAN_RELAY_SCALE=1 GOMAXPROCS=1 go test ./internal/node -run '^TestRelayScaleBaseline$' -count=3 -timeout=3m -v
 ```
 
-Run at each revision. Both include #91 and #90 with identical #89 fixtures and dependencies. For the local baseline I used Go's `-overlay=base37.json` to substitute BASE's `internal/node/node.go` and omit the three Go files specific to the original scheduler change (relay_probes.go, relay_probes_test.go and relay_tail_test.go). The candidate ran without an overlay. Go 1.27.5 on darwin/arm64, baseline first, three repetitions per revision in one process per revision. Same seed, topology and windows as above. Each column gives its own median. Counts are packets / UDP payload bytes per simulated minute.
+Run at each revision. Both include #91 and #90 with identical #89 fixtures and dependencies. For the local baseline I used Go's `-overlay=base37.json` to substitute BASE's `internal/node/node.go` and omit the three scheduler-specific files (relay_probes.go, relay_probes_test.go and relay_tail_test.go). The candidate ran without an overlay. Go 1.27.5 on darwin/arm64, baseline first, three repetitions per revision in one process per revision. Same seed, topology and windows as above. Each column gives its own median. Counts are packets / UDP payload bytes per simulated minute.
 
 | Members | TX | RX | All hops | TX packets/s / bytes/s |
 | --- | ---: | ---: | ---: | ---: |
 | Base 5 | 132 / 13355 | 132 / 15071 | 288 / 33130 | 2.20 / 222.58 |
 | Base 20 | 912 / 117433 | 912 / 129289 | 2508 / 380686 | 15.20 / 1957.22 |
 | Base 70 | 6762 / 1079936 | 6762 / 1167842 | 22908 / 4086114 | 112.70 / 17998.93 |
-| Bounded 5 | 144 / 15632 | 144 / 17504 | 336 / 42542 | 2.40 / 260.53 |
-| Bounded 20 | 836 / 103056 | 836 / 113924 | 2204 / 321210 | 13.93 / 1717.60 |
-| Bounded 70 | 3036 / 374211 | 3036 / 413679 | 8004 / 1166342 | 50.60 / 6236.85 |
+| Bounded 5 | 144 / 15639 | 144 / 17511 | 336 / 42554 | 2.40 / 260.65 |
+| Bounded 20 | 836 / 103044 | 836 / 113912 | 2204 / 321180 | 13.93 / 1717.40 |
+| Bounded 70 | 3036 / 374204 | 3036 / 413672 | 8004 / 1166276 | 50.60 / 6236.73 |
 
 | Members | Entries | Idle process CPU ms (range) | Idle wall ms | 200 ticks CPU ms |
 | --- | ---: | ---: | ---: | ---: |
 | Base 5 | 12 | 0.988 (0.987–1.238) | 0.987 | 0.352 |
 | Base 20 | 342 | 9.744 (9.481–10.180) | 9.760 | 4.449 |
 | Base 70 | 4692 | 114.514 (111.624–116.496) | 114.522 | 51.855 |
-| Bounded 5 | 12 | 1.216 (1.177–1.392) | 1.216 | 0.387 |
-| Bounded 20 | 152 | 7.641 (7.305–7.772) | 7.683 | 2.430 |
-| Bounded 70 | 552 | 28.788 (28.731–29.020) | 28.800 | 9.118 |
+| Bounded 5 | 12 | 1.203 (1.162–1.205) | 1.202 | 0.386 |
+| Bounded 20 | 152 | 7.233 (7.215–7.435) | 7.257 | 2.363 |
+| Bounded 70 | 552 | 28.040 (27.113–28.820) | 28.050 | 8.909 |
 
 All 360 trials delivered within 5 s. At each size the three baseline p95s were 1.260285, 1.210285 and 1.260285 simulated seconds. Every candidate p95 was 1.210285 s. Differences fit within one send interval. The short CPU samples include scheduling and GC noise, with overlapping ranges at five members.
 
-At five members the previous separate refresh and exploration schedules (`bd8ac2dc7c92`) cost 157 TX packets / 18104 B per minute (120 direct and 37 relay). Sharing the budget cuts relay probes to 24. BASE used 12. The remaining increase is 2277 B/min (+17.0%, about 38 B/s), plus forwarding and return traffic. Three probes per destination per minute cannot keep a measured backup continuously live under the strict 12 s expiry. Six at 10 s intervals leave 2 s for delays and retry. The small-mesh test checks live evidence every 500 ms and a full rotation. It makes no claim of faster typical delivery.
+At five members the previous separate refresh and exploration schedules (`bd8ac2dc7c92`) cost 157 TX packets / 18104 B per minute (120 direct and 37 relay). Sharing the budget cuts relay probes to 24. BASE used 12. The remaining increase is 2284 B/min (+17.1%, about 38 B/s), plus forwarding and return traffic. Three probes per destination per minute cannot keep a measured backup continuously live under the strict 12 s expiry. Six at 10 s intervals leave 2 s for delays and retry. The small-mesh test checks live evidence every 500 ms and a full rotation. It makes no claim of faster typical delivery.
 
-TX bytes fell 12.2% at 20 and 65.3% at 70. The idle window samples part of a rotation. With one stable backup and 67 alternatives, checking one every 8 s can take 536 s to revisit a newly improved alternative.
+TX bytes fell 12.3% at 20 and 65.3% at 70. The idle window samples part of a rotation. With one stable backup and 67 alternatives, checking one every 8 s can take 536 s to revisit a newly improved alternative.
 
 ### Last working second hop
 
@@ -85,9 +85,9 @@ TX bytes fell 12.2% at 20 and 65.3% at 70. The idle window samples part of a rot
 VLAN_RELAY_SCALE=1 GOMAXPROCS=1 go test ./internal/node -run '^Test(SmallRelayBudget|RelayLastHop)$' -count=3 -timeout=90s -v
 ```
 
-Separate diagnostic using the same 70-member responders. Isolate member 1 from all other responders for 15.25 s, then cut its direct link to the selector and allow only the last of 68 reachable first hops in cursor order to reach it. Count authenticated outbound relay Pings for that destination until the first tagged relay DATA callback. Send DATA every 50 ms. At 40 ms end-to-end probe RTT, delivery took 5.27 s and 76 probes. At 2.8 s RTT it took 9.40 s and 130 probes. Zero failures in three trials per RTT. A fresh direct Ping after restoration produced direct proof within 50 ms in both cases.
+Separate diagnostic using the same 70-member responders. Isolate member 1 from all other responders for 15.25 s, then cut its direct link to the selector and allow only the last of 68 reachable first hops in cursor order to reach it. Count authenticated outbound relay Pings for that destination until the first tagged relay DATA callback. Send DATA every 50 ms. At 40 ms end-to-end probe RTT, delivery took 5.27–5.32 s and 76 probes. At 2.8 s RTT it took 9.35–9.40 s and 130 probes. Zero failures in three trials per RTT. A fresh direct Ping after restoration produced direct proof within 50 ms in both cases.
 
-Before allowing first probes to wait outside the path table (`4212d2923845`), the corresponding results were 26.82 s / 68 probes and 30.95–31.00 s / 77 probes. Faster cold search costs more traffic during a confirmed outage. The eight-path history stays bounded. Up to 56 additional transactions per destination can overlap for 3 s. Simultaneous valid replies compete for free slots. A full table can defer a later alternative to another rotation.
+Before allowing first probes to wait outside the path table (`4212d2923845`), the corresponding results were 26.82 s / 68 probes and 30.95–31.00 s / 77 probes. Faster cold search costs more traffic during a confirmed outage. The eight-path history stays bounded. Up to 56 additional transactions per destination can overlap for 3 s. Replies can reclaim expired spares. A fully protected table can defer a later alternative to another rotation.
 
 The last-hop test runs in CI with a limit of 6 s plus 1.5 probe RTTs (probe round trip and one-way DATA). It checks pending transactions, winner rank and measured RTT. The normal five-second fixture uses many viable alternatives and retains its original timeout. Neither scenario establishes a worst-case bound under loss or membership churn.
 
@@ -95,4 +95,4 @@ The last-hop test runs in CI with a limit of 6 s plus 1.5 probe RTTs (probe roun
 
 Run `VLAN_RELAY_SCALE=1 GOMAXPROCS=1 go test ./internal/node -run '^TestRelayOnlyStartup$' -count=3 -timeout=90s -v` on the candidate. Use the same BASE overlay above, keeping relay_startup_test.go, to compare. From startup only the cyclic predecessor of the destination (last of 68 in a stable rotation) can forward to it. Both legs take 10 ms each way. There is no coordinator relay. Send tagged DATA every 50 ms from startup or wait until the route appears before sending. Measure from startup through the authenticated callback in both cases.
 
-All three repetitions gave 0.57 s on BASE in both cases. BASE tries all relays together. Bounded search took 5.77 s when sending and 28.07 s when idle. This is a startup regression. The demand burst trades up to 16 explorations/s per affected destination for faster discovery, for 10 s at most once a minute. These limits apply per destination, so concurrent outages can still cause a large burst. An application waiting for reachability before calling SendTunnel gets the slower idle behavior.
+All three repetitions gave 0.57 s on BASE in both cases. BASE tries all relays together. Bounded search took 5.77 s both ways. Before adding the initial burst (`ef1a3bf1506e`), waiting for reachability took 28.07 s. The remaining 5.20 s startup penalty reflects the limit of eight attempts per half second. Initial discovery and renewed demand each use a 10 s window, with starts spaced at least one minute apart per destination. Concurrent outages can still cause a large burst of up to 16 explorations/s per affected destination.
