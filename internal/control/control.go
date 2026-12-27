@@ -58,28 +58,25 @@ func ClientSocket() (string, error) {
 		system = ""
 	}
 	own, err := userSocket()
-	if err != nil && system == "" {
-		return "", err
-	}
-	return chooseSocket(system, own), nil
+	return chooseSocket(system, own, err)
 }
 
 // chooseSocket prefers the node of the system, unless it belongs to somebody else and this
 // user has one too.
-func chooseSocket(system, own string) string {
+func chooseSocket(system, own string, ownErr error) (string, error) {
 	if !isSocket(system) {
-		return own
+		return own, ownErr
 	}
 	if own != "" && isSocket(own) {
 		conn, err := net.DialTimeout("unix", system, time.Second)
 		if errors.Is(err, os.ErrPermission) {
-			return own
+			return own, nil
 		}
 		if err == nil {
 			conn.Close()
 		}
 	}
-	return system
+	return system, nil
 }
 
 // MachineID reads a Linux machine ID. An uninitialized image has no identity

@@ -210,6 +210,11 @@ func TestSharedHomeSocket(t *testing.T) {
 		if got != tt.want || (err == nil) != (tt.want != "") {
 			t.Errorf("marker %q host %q directory %q: got %q, %v, want %q", tt.marker, tt.host, tt.runtimeDir, got, err, tt.want)
 		}
+		// A system socket path is configured even when there is no listener.
+		client, clientErr := chooseSocket(filepath.Join(local, "absent"), got, err)
+		if client != got || !errors.Is(clientErr, err) {
+			t.Fatalf("lost the user socket result: %q, %v", client, clientErr)
+		}
 	}
 }
 
@@ -219,7 +224,7 @@ func TestChooseSocket(t *testing.T) {
 		t.Skip("needs permissions that hold for this user")
 	}
 	system, own := tempSocket(t), tempSocket(t)
-	if got := chooseSocket(system, own); got != own {
+	if got, err := chooseSocket(system, own, nil); err != nil || got != own {
 		t.Errorf("without any node: %s", got)
 	}
 	for _, socket := range []string{system, own} {
@@ -229,16 +234,19 @@ func TestChooseSocket(t *testing.T) {
 		}
 		defer listener.Close()
 	}
-	if got := chooseSocket(system, own); got != system {
+	if got, err := chooseSocket(system, own, nil); err != nil || got != system {
 		t.Errorf("with access to both: %s", got)
+	}
+	if got, err := chooseSocket(system, "", os.ErrPermission); err != nil || got != system {
+		t.Errorf("with only a system socket: %q, %v", got, err)
 	}
 	if err := os.Chmod(system, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got := chooseSocket(system, own); got != own {
+	if got, err := chooseSocket(system, own, nil); err != nil || got != own {
 		t.Errorf("without access to that of the system: %s", got)
 	}
-	if got := chooseSocket(system, own+"x"); got != system {
+	if got, err := chooseSocket(system, own+"x", nil); err != nil || got != system {
 		t.Errorf("without a node of this user: %s", got)
 	}
 }
