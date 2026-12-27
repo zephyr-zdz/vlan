@@ -110,11 +110,11 @@ func TestPMPRenew(t *testing.T) {
 		if f.queries != 3 || len(f.suggestions) != 3 {
 			t.Fatal(f)
 		}
-		// Move before renewal is due, when a cache hit would be stale.
+		f.address[7], f.mapping[7] = 5, 5
 		if _, err := l.refresh(t.Context(), n); err != nil {
 			t.Fatal(err)
 		}
-		n.generation++ // same LAN addresses, different network
+		n.generation++ // move before the next renewal, with the same LAN addresses
 		f.address[11] = 9
 		g, err := l.refresh(t.Context(), n)
 		if err != nil || g.endpoint.String() != "8.8.8.9:43981" || f.queries != 5 || len(f.suggestions) != 5 || f.suggestions[4] != 0 {
@@ -204,8 +204,18 @@ func TestPMPReadOnlyFailure(t *testing.T) {
 				}
 				l.exchange = exchange
 				f.address[7], f.mapping[7] = 54, 54
-				if g, err := l.refresh(t.Context(), n); err != nil || g.endpoint != first.endpoint || len(f.suggestions) != 2 {
-					t.Fatal(g, err)
+				want := first.endpoint.Port()
+				if mode == "private" {
+					want = 0
+				}
+				f.onMap = func() error { return context.DeadlineExceeded }
+				if g, err := l.refresh(t.Context(), n); !errors.Is(err, context.DeadlineExceeded) || g.endpoint.IsValid() ||
+					l.grant.expires != first.expires || len(f.suggestions) != 2 || f.suggestions[1] != want {
+					t.Fatal(g, err, f)
+				}
+				f.onMap = nil
+				if g, err := l.refresh(t.Context(), n); err != nil || g.endpoint != first.endpoint || len(f.suggestions) != 3 || f.suggestions[2] != want {
+					t.Fatal(g, err, f)
 				}
 			})
 		})
@@ -332,10 +342,16 @@ func TestPMPCancelRenewal(t *testing.T) {
 					t.Fatal(g, err, l.grant, l.holdUntil)
 				}
 				n.generation++
-				f.onMap = nil
 				f.address[11] = 9
+				// The first post-move recheck also loses its mapping reply.
+				f.onMap = func() error { return context.DeadlineExceeded }
+				if g, err := l.refresh(t.Context(), n); !errors.Is(err, context.DeadlineExceeded) ||
+					g.endpoint.IsValid() || l.grant.expires != first.expires {
+					t.Fatal(g, err, l.grant)
+				}
+				f.onMap = nil
 				if g, err := l.refresh(t.Context(), n); err != nil || g.endpoint.String() != "8.8.8.9:43981" ||
-					len(f.suggestions) != 3 || f.suggestions[2] != 0 {
+					len(f.suggestions) != 4 || f.suggestions[2] != 0 || f.suggestions[3] != 0 {
 					t.Fatal(g, err, f)
 				}
 			})

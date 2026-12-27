@@ -77,6 +77,7 @@ type pmpLease struct {
 	generation uint64
 	path       pmpPath
 	grant      pmpGrant
+	suggest    netip.AddrPort // last confirmed port hint, independent of candidate validity
 	epoch      uint32
 	observed   time.Time
 	// Do not try another mapping (including another protocol) before
@@ -126,30 +127,28 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 		return pmpGrant{}, err
 	}
 	path, ok := n.path()
+	now := time.Now()
+	// The confirmed expiry belongs to the UDP mapping on this path.
+	// The publishable endpoint belongs to just one network generation.
+	same := ok && path == l.path && now.Before(l.grant.expires)
+	if !same || n.generation != l.generation {
+		l.grant.endpoint = netip.AddrPort{}
+		l.suggest = netip.AddrPort{}
+	}
 	if !ok || l.port == 0 {
-		l.grant = pmpGrant{}
 		return pmpGrant{}, errPMPPath
 	}
-	if path != l.path || !time.Now().Before(l.grant.expires) {
-		l.grant = pmpGrant{}
-	}
-	if n.generation != l.generation {
-		// Same source and gateway after a wake or move. Never carry the
-		// address or suggested port across generations. We can still
-		// recheck the same UDP mapping without starting a second one.
-		l.grant = pmpGrant{expires: l.grant.expires}
-	}
-	if time.Now().Before(l.grant.renewAt) {
+	if l.grant.endpoint.IsValid() && now.Before(l.grant.renewAt) {
 		return l.grant, nil
 	}
-	if l.grant.expires.IsZero() && time.Now().Before(l.holdUntil) {
+	if !same && now.Before(l.holdUntil) {
 		return pmpGrant{}, errPMPHeld
 	}
 
-	// The read-only query cannot allocate anything. Preserve the right
-	// to retry this renewal even if the query fails or is cancelled.
+	// Keep the renewal window through failed rechecks, without ever
+	// publishing the old endpoint after a move or malformed reply.
 	previous := l.grant
-	l.grant.endpoint = netip.AddrPort{} // no stale candidate after a failed check
+	l.grant.endpoint = netip.AddrPort{}
 	exchange := l.exchange
 	if exchange == nil {
 		exchange = pmpUDP
@@ -159,30 +158,38 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if err != nil {
 		return l.lost(ctx, previous, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return pmpGrant{}, err
+	}
 	epoch, err := pmpResponse(answer, 0, 12)
 	if err != nil {
 		return pmpGrant{}, err
 	}
 	ip := netip.AddrFrom4([4]byte(answer[8:]))
 	if !pmpPublic(ip) {
+		l.suggest = netip.AddrPort{}
 		return pmpGrant{}, errSecondNAT
 	}
 	observed := time.Now()
 	var request [12]byte
 	request[1] = 1 // UDP
 	binary.BigEndian.PutUint16(request[4:], l.port)
-	if ip != previous.endpoint.Addr() || !observed.Before(previous.expires) ||
-		pmpRestarted(l.epoch, epoch, observed.Sub(l.observed)) {
-		previous = pmpGrant{}
+	if same && !observed.Before(previous.expires) && observed.Before(l.holdUntil) {
+		return pmpGrant{}, errPMPHeld // renewal window closed during the address query
 	}
-	binary.BigEndian.PutUint16(request[6:], previous.endpoint.Port())
+	if !same || !observed.Before(previous.expires) || pmpRestarted(l.epoch, epoch, observed.Sub(l.observed)) {
+		l.grant = pmpGrant{}
+		previous = pmpGrant{}
+		l.suggest = netip.AddrPort{}
+	} else if ip != l.suggest.Addr() {
+		l.suggest = netip.AddrPort{}
+		previous.endpoint = netip.AddrPort{}
+	}
+	binary.BigEndian.PutUint16(request[6:], l.suggest.Port())
 	binary.BigEndian.PutUint32(request[8:], uint32(lease/time.Second))
 	if err := ctx.Err(); err != nil {
 		return pmpGrant{}, err
 	}
-	// Even cancellation during the write must leave a confirmed
-	// renewal window intact. Never restore an endpoint on cancellation.
-	l.grant = pmpGrant{expires: previous.expires}
 	start := time.Now()
 	answer, err = exchange(ctx, path.local.Addr(), to, request[:])
 	if err == nil && pmpRefused(answer, l.port) {
@@ -212,7 +219,8 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	l.holdUntil = time.Now().Add(lifetime)
 	l.generation = n.generation
 	l.path, l.epoch, l.observed = path, mapped, time.Now()
-	l.grant = pmpGrant{netip.AddrPortFrom(ip, external), start.Add(min(renew, lifetime/2)), start.Add(lifetime)}
+	l.suggest = netip.AddrPortFrom(ip, external)
+	l.grant = pmpGrant{l.suggest, start.Add(min(renew, lifetime/2)), start.Add(lifetime)}
 	return l.grant, nil
 }
 
