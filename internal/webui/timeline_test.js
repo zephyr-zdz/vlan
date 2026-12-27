@@ -1,0 +1,116 @@
+"use strict";
+
+// Run with node --test internal/webui/timeline_test.js. All inputs are synthetic.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const app = fs.readFileSync(__dirname + "/page/app.js", "utf8");
+const timeline = vm.runInNewContext(app.slice(app.indexOf("const timeline ="), app.indexOf("function selection(")) + "timeline");
+const now = Date.UTC(2026, 0, 1);
+const at = (ms) => new Date(now + ms).toISOString();
+const peer = { name: "synthetic-a", key: "fixture-a" };
+const status = { key: "fixture-self", peers: [peer] };
+const mark = { ...peer, at: now, elapsed: 0 };
+const sample = (ms) => ({ time: at(ms), rtt_ns: 32000000, loss: 0.125, extra: "private" });
+const row = {
+  name: peer.name,
+  changes: [{ time: at(-90000), path: "direct" },
+    { time: at(-15000), path: "relay", via: "private", reason: "private" }],
+  samples: [sample(-30001), sample(-30000), sample(0), sample(1)],
+};
+const history = { from: at(-600000), to: at(0), peers: [row], rechecks: [{ reason: "private" }] };
+const range = timeline.windowFor(mark, 30, 0, history, now);
+const expected = {
+  version: 1, startUTC: at(-30000), durationMs: 30000, markMs: 30000, initial: "direct",
+  changes: [[15000, "relay"]], samples: [[0, 32, 1250], [30000, 32, 1250]],
+};
+
+test("one-sided switch and missing measurements survive projection without identifiers", () => {
+  const other = { ...row, changes: row.changes.slice(0, 1), samples: [] };
+  assert.deepEqual(JSON.parse(JSON.stringify(timeline.clip(row, mark, range))), expected);
+  assert.deepEqual(JSON.parse(JSON.stringify(timeline.clip(other, mark, range))),
+    { ...expected, changes: [], samples: [] });
+  for (const bad of [NaN, Infinity, -1, 1.1, "0", null]) {
+    assert.equal(timeline.clip({ ...row, samples: [{ ...sample(0), loss: bad }] }, mark, range), null);
+  }
+  for (const bad of [{ changes: [{ time: at(0), path: "private" }] }, { samples: [sample(1), sample(0)] },
+    { samples: Array(601).fill(sample(0)) }, { samples: [{ ...sample(0), rtt_ns: Infinity }] },
+    { samples: [{ ...sample(0), time: "bad" }] }, { changes: [], samples: [] }]) {
+    assert.equal(timeline.clip({ ...row, ...bad }, mark, range), null);
+  }
+});
+
+test("UTC offsets, missing RTT, bounded file and empty intervals", () => {
+  const shifted = { time: "2026-01-01T09:00:00.000000000+09:00", rtt_ns: 0, loss: 1 };
+  const file = timeline.clip({ changes: [], samples: [shifted] }, mark, range);
+  assert.deepEqual(JSON.parse(JSON.stringify(file.samples)), [[30000, null, 10000]]);
+  const full = { changes: Array(100).fill(row.changes[1]), samples: Array(600).fill(sample(0)) };
+  assert.ok(JSON.stringify(timeline.clip(full, mark, range)).length < 16384);
+  full.changes.push(row.changes[1]);
+  assert.equal(timeline.clip(full, mark, range), null);
+  assert.equal(timeline.clip({ changes: [], samples: [sample(1)] }, mark, range), null);
+});
+
+test("inclusive wall and monotonic TTL, clock jumps and explicit bounds", () => {
+  assert.ok(timeline.live(mark, peer, now + 600000, 600000));
+  for (const [wall, elapsed] of [[600001, 1], [1, 600001], [-1, 1], [1, -1]]) {
+    assert.equal(timeline.live(mark, peer, now + wall, elapsed), false);
+  }
+  assert.ok(timeline.windowFor(mark, 600, 0, history, now));
+  for (const [before, after] of [[0, 0], [601, 0], [-1, 2], [10, 1], [NaN, 0], [1.5, 0]]) {
+    assert.equal(timeline.windowFor(mark, before, after, history, now), null);
+  }
+  assert.equal(timeline.windowFor(mark, 600, 0, history, now + 1), null);
+});
+
+test("no matching through expired, missing, ambiguous or replaced history", () => {
+  const other = { ...peer, key: "fixture-b" };
+  assert.ok(timeline.source(status, history, peer, now));
+  assert.ok(!timeline.live(mark, other, now, 0));
+  assert.ok(!timeline.sameRoster(status, { ...status, peers: [other] }));
+  assert.ok(!timeline.sameRoster(status, { ...status, peers: [] }));
+  assert.ok(!timeline.source({ peers: [peer] }, history, peer, now));
+  for (const bad of [null, {}, { ...history, peers: [] }, { ...history, peers: [row, row] },
+    { ...history, to: at(1) }, { ...history, to: at(-15001) }]) {
+    assert.ok(!timeline.source(status, bad, peer, now));
+  }
+});
+
+for (const language of ["en", "zh-CN"]) test(language + " page creates only an explicit local download", () => {
+  const handlers = {}, downloads = [];
+  const element = () => ({
+    setAttribute() {}, append() {}, addEventListener() {},
+    click() { downloads.push(this.download); },
+  });
+  let blob;
+  const context = vm.createContext({
+    navigator: { language, userAgent: "" }, matchMedia: () => ({}),
+    document: { querySelector: () => null, createElement: element, getElementById: element, documentElement: element(),
+      addEventListener(type, fn) { (handlers[type] ??= []).push(fn); } },
+    window: element(), performance: { now: () => 0 }, Date: class extends Date { static now() { return now; } },
+    URL: { createObjectURL(b) { blob = b; return "blob:fixture"; }, revokeObjectURL() {} },
+    Blob: class { constructor(parts) { this.data = JSON.parse(parts[0]); } },
+    setTimeout(fn) { fn(); }, fixture: { status, history, peer },
+  });
+  // Leave out the normal polling loop. Neither fetch nor storage is available.
+  vm.runInContext(app.replace("refresh().then(refreshHistory);", "") +
+    "\nrender = () => clipControls(fixture.peer); status = fixture.status; confirmedHistory = history = fixture.history; chosen = fixture.peer.key;", context);
+  const click = (clip) => handlers.click[0]({ target: { dataset: { clip } } });
+  click("mark");
+  assert.equal(blob, undefined);
+  assert.equal(downloads.length, 0);
+  const before = (valueAsNumber) => handlers.input[0]({ target: { dataset: { bound: "before" }, valueAsNumber } });
+  before(601);
+  click("download");
+  assert.equal(blob, undefined);
+  before(30);
+  click("download");
+  assert.deepEqual(blob.data, expected);
+  vm.runInContext("invalidateHistory()", context);
+  click("download");
+  assert.equal(vm.runInContext("mark === null && confirmedHistory === null", context), true);
+  click("clearMark");
+  click("download");
+  assert.deepEqual(downloads, ["vlan-timeline.json"]);
+});

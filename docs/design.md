@@ -742,6 +742,33 @@ or Wi-Fi names are recorded. Each check must also fall within the last ten
 minutes of wall time, even after sleep or a clock adjustment. The timeline
 marks each check once per time axis, even if all peers kept their paths.
 
+**Local bookmark and selected download (#33).** In Devices, select one peer,
+choose Mark now, then set whole seconds before and after it (1–600 s total).
+Wait for the entire interval to appear in history. The page shows UTC bounds
+without assuming that the two clocks agree. Only Download anonymous JSON
+creates a file. The UTC time and traffic quality can still be recognizable.
+The existing full history export is separate.
+
+One mark lives in page memory for at most ten minutes by both wall and
+elapsed time, checked on render and download. Changing selection or membership,
+losing status or leaving the page clears it. History has names but no keys,
+so a download needs a unique match and matching status polls bracketing the
+snapshot. The page keeps at most the latest and last confirmed history, never
+a per-peer archive. It rejects snapshots over 15 s old or in the future.
+No additional data requests, uploads, clipboard writes or browser storage are
+used for marks. The page is served with no-store. Downloaded files remain
+under the user's control and do not expire automatically.
+
+The entire v1 JSON object consists of `version` (1), `startUTC` (ISO UTC to
+milliseconds), `durationMs`, `markMs`, `initial` (path immediately before the
+window or null), `changes` (up to 100 [offsetMs, path] pairs) and `samples`
+(up to 600 [offsetMs, RTT rounded to ms or null if unknown, loss in basis
+points] triples). Offsets include both boundaries. Paths are direct, relay
+or none. Samples are sparse, with no interpolation across gaps. RTT is
+bounded to 60 s and loss to 0–10000 basis points. No names, relay labels,
+addresses, keys, recheck reasons or user text are included. Import and clock
+alignment are separate work.
+
 Expected result by NAT type, which the simulated-network tests check:
 
 | A | B | Path |

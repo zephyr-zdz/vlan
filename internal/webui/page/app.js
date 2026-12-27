@@ -4,6 +4,10 @@ const windows = navigator.userAgent.includes("Windows");
 const mac = navigator.userAgent.includes("Mac OS");
 const text = navigator.language.startsWith("zh") ? {
   lang: "zh-CN",
+  clip: "标记与导出", mark: "标记现在", clearMark: "清除标记", download: "下载匿名 JSON",
+  before: "标记前（秒）", after: "标记后（秒）", marked: "标记时间", unavailable: "暂无可用的近期历史。",
+  limits: "前后合计 1 至 600 秒。请缩短范围或等待历史更新。",
+  privacy: "只保留本页当前设备的一个标记，最多 10 分钟。设备列表变化或切换设备会清除。仅手动下载所选时段的 UTC 起点、标记、路径类型、往返延迟和丢包，无设备名。时钟可能有偏差，缺测不补值。",
   rechecks: "路径复查",
   recheckReasons: { route: "默认路由变更", link: "网络连接变更", wake: "设备唤醒或长时间暂停" },
   unknownRecheck: "原因未知",
@@ -53,6 +57,10 @@ const text = navigator.language.startsWith("zh") ? {
   },
 } : {
   lang: "en",
+  clip: "Mark and export", mark: "Mark now", clearMark: "Clear mark", download: "Download anonymous JSON",
+  before: "Seconds before", after: "Seconds after", marked: "Marked at", unavailable: "No recent history available.",
+  limits: "Choose 1–600 seconds total. Shorten the range or wait for history to update.",
+  privacy: "One mark stays in this page for up to 10 minutes. Switching peers or a membership change clears it. Download only the selected UTC window, mark, path types, RTT and loss without names. Clocks may differ. Missing measurements stay missing.",
   rechecks: "Path rechecks",
   recheckReasons: { route: "Default route changed", link: "Network link changed", wake: "Wake or long pause" },
   unknownRecheck: "Unknown reason",
@@ -185,6 +193,9 @@ function regionName(code) {
 let status = null;
 let history = null; // also null if the node is too old to have one
 let view = "devices";
+let roster = 0;
+let confirmedHistory = null; // bracket each export snapshot with matching status polls
+let mark = null;
 let chosen = ""; // the key of a device, or nothing for this one
 let detail = false; // whether a narrow window shows the chosen device in place of the list
 let pointed = null; // the time under the pointer in the chart of the chosen device
@@ -214,7 +225,7 @@ function hostname(p) {
   return p.name_state === "confirmed" ? p.name + ".vlan" : "";
 }
 
-const past = (p) => history?.peers.find((h) => h.name === p.name);
+const past = (p) => history?.peers?.find((h) => h.name === p.name);
 const changedInWindow = (c) => Date.parse(history.to) - Date.parse(c.time) < span;
 const reason = (c) => (text.reasons[c.reason] || (() => c.reason))(c);
 
@@ -312,11 +323,14 @@ function chart(p, height, full) {
     runs.at(-1).points.push(`${x(s.time).toFixed(1)} ${(height - 1 - (s.rtt_ns / 1e6 / top) * (height - 2)).toFixed(1)}`);
     last = time;
   }
+  const marked = full && mark && mark.key === p.key && mark.at >= start() && mark.at <= Date.parse(history.to)
+    ? (mark.at - start()) * 1000 / span : null;
   const at = full && pointed !== null && ((pointed - start()) / span) * 1000;
   return h("svg", { class: "chart", viewBox: `0 0 1000 ${height}`, height, preserveAspectRatio: "none", role: "img", "aria-label": text.columns.latency },
     full && h("path", { class: "base", d: `M0 ${height - 0.5}H1000` }),
     runs.map((r) => h("path", { class: r.color, d: "M" + r.points.join("L") + (r.points.length === 1 ? "h2" : "") })),
     full && samples.filter((s) => s.loss >= 0.02).map((s) => h("path", { class: "loss", d: `M${x(s.time).toFixed(1)} ${height}v-${Math.min(height / 3, 4 + height * s.loss).toFixed(1)}` })),
+    marked !== null && h("line", { class: "bookmark", x1: marked, x2: marked, y1: 0, y2: height }),
     at !== false && h("path", { class: "at", d: `M${at.toFixed(1)} 0V${height}` }));
 }
 
@@ -455,6 +469,7 @@ const views = {
       p ? h("article", { "data-key": "article-" + p.key }, back,
         h("h1", { tabindex: -1 }, p.name), state(p), actions(p),
         section(text.columns.recent, quality(p), plot(p)),
+        section(text.clip, clipControls(p)),
         changeList(p) && section(text.changes, changeList(p)),
         section(text.details, peerFacts(p)),
       ) : h("article", { "data-key": "article-own" }, back,
@@ -531,9 +546,133 @@ function overview() {
   ];
 }
 
+// Local to one page. Never serialize the history, the selection or the DOM.
+const timeline = (() => {
+  const ttl = 600000;
+  const bounded = (n, max) => Number.isFinite(n) && n >= 0 && n <= max;
+  const stamp = (s) => typeof s === "string" && s.length <= 35 &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)$/.test(s) ? Date.parse(s) : NaN;
+
+  // Status and history arrive independently. History has names but no keys.
+  function sameRoster(a, b) {
+    return !!a && !!b && a.key === b.key && a.name === b.name && a.network === b.network &&
+      a.peers.length === b.peers.length && a.peers.every((p, i) =>
+        p.key === b.peers[i].key && p.name === b.peers[i].name);
+  }
+
+  function source(status, history, peer, now) {
+    if (!status?.key || !peer?.key || !peer.name || !Array.isArray(history?.peers) ||
+        !bounded(now - stamp(history.to), 15000) || !(stamp(history.from) <= stamp(history.to))) return null;
+    const matches = status.peers.filter((p) => p.name === peer.name || p.key === peer.key);
+    const rows = history.peers.filter((p) => p?.name === peer.name);
+    return matches.length === 1 && matches[0] === peer && rows.length === 1 ? rows[0] : null;
+  }
+
+  function live(mark, peer, now, elapsed) {
+    return !!mark && !!peer && peer.key === mark.key && peer.name === mark.name &&
+      bounded(now - mark.at, ttl) && bounded(elapsed - mark.elapsed, ttl);
+  }
+
+  // Exact, inclusive millisecond bounds. Never silently shorten a selection.
+  function windowFor(mark, before, after, history, now) {
+    if (![before, after].every((n) => Number.isInteger(n) && bounded(n, 600)) ||
+        before + after < 1 || before + after > 600) return null;
+    const start = mark.at - before * 1000;
+    const end = mark.at + after * 1000;
+    if (!(start >= stamp(history.from) && start >= now - ttl && end <= stamp(history.to))) return null;
+    return { start, end };
+  }
+
+  // Build v1 from primitives only. Relative times preserve missing spans and
+  // equal-time changes. A carried path is state, not a switch at offset zero.
+  function clip(row, mark, range) {
+    if (!range || !Array.isArray(row?.changes) || !Array.isArray(row.samples) ||
+        row.changes.length > 100 || row.samples.length > 600) return null;
+    const { start, end } = range;
+    const changes = [], samples = [];
+    let initial = null;
+    let previous = -Infinity;
+    for (const c of row.changes) {
+      const time = stamp(c?.time);
+      if (!(time >= previous) || !["direct", "relay", "none"].includes(c.path)) return null;
+      previous = time;
+      if (time < start) initial = c.path;
+      else if (time <= end) changes.push([time - start, c.path]);
+    }
+    previous = -Infinity;
+    for (const s of row.samples) {
+      const time = stamp(s?.time);
+      if (!(time >= previous) || !bounded(s.rtt_ns, 60000000000) || !bounded(s.loss, 1)) return null;
+      previous = time;
+      if (time >= start && time <= end) {
+        samples.push([time - start, s.rtt_ns ? Math.round(s.rtt_ns / 1e6) : null, Math.round(s.loss * 10000)]);
+      }
+    }
+    if (!initial && !changes.length && !samples.length) return null;
+    return { version: 1, startUTC: new Date(start).toISOString(), durationMs: end - start,
+      markMs: mark.at - start, initial, changes, samples };
+  }
+
+  return { sameRoster, source, live, windowFor, clip };
+})();
+
+function selection(p) {
+  const now = Date.now();
+  const row = timeline.source(status, confirmedHistory, p, now);
+  if (!row || !timeline.live(mark, p, now, performance.now())) return null;
+  return timeline.clip(row, mark, timeline.windowFor(mark, mark.before, mark.after, confirmedHistory, now));
+}
+
+function clipControls(p) {
+  const ready = timeline.source(status, confirmedHistory, p, Date.now());
+  const file = selection(p);
+  const field = (key) => h("label", null, text[key], h("input", { type: "number", min: 0, max: 600,
+    step: 1, required: true, autocomplete: "off", "data-bound": key, value: Number.isFinite(mark[key]) ? mark[key] : "" }));
+  const button = (action, disabled) => h("button", { type: "button", "data-clip": action, disabled }, text[action]);
+  return h("div", { class: "clip" },
+    h("p", { class: "muted" }, text.privacy),
+    mark && h("p", null, text.marked + " " + new Date(mark.at).toISOString()),
+    mark && h("div", { class: "bounds" }, field("before"), field("after")),
+    h("p", { role: "status" }, !ready ? text.unavailable : !mark ? "" : file ?
+      file.startUTC + " – " + new Date(mark.at + mark.after * 1000).toISOString() : text.limits),
+    h("div", { class: "actions" }, !mark ? button("mark", !ready) :
+      [button("download", !file), button("clearMark", false)]));
+}
+
+document.addEventListener("input", (e) => {
+  const key = e.target.dataset.bound;
+  if (!mark || !["before", "after"].includes(key)) return;
+  mark[key] = e.target.valueAsNumber;
+  render();
+});
+
+document.addEventListener("click", (e) => {
+  const action = e.target.dataset.clip;
+  if (!action || !status) return;
+  const p = chosenPeer();
+  const now = Date.now();
+  if (action === "mark" && timeline.source(status, confirmedHistory, p, now)) {
+    mark = { key: p.key, name: p.name, at: now, elapsed: performance.now(), before: 30, after: 0 };
+  } else if (action === "clearMark") {
+    mark = null;
+  } else if (action === "download") {
+    const file = selection(p);
+    if (file) {
+      const link = document.createElement("a");
+      link.download = "vlan-timeline.json";
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: "application/json" }));
+      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+    }
+  }
+  render();
+  if (action === "mark") document.querySelector("[data-bound=before]")?.focus();
+  if (action === "clearMark") document.querySelector("[data-clip=mark]")?.focus();
+});
+
 function render() {
   if (!status) return;
   if (chosen && !chosenPeer()) [chosen, detail] = ["", false]; // it has left the network
+  if (!timeline.live(mark, chosenPeer(), Date.now(), performance.now())) mark = null;
   update($("content"), [views[view]()]);
   for (const b of $("views").children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
 }
@@ -568,8 +707,10 @@ function setNotice(message, commands = [], after = "") {
   for (const id of ["content", "views", "find"]) $(id).hidden = !status;
 }
 
-function show(s) {
+function show(s, snapshot) {
   const member = s.name !== "";
+  if (!member || !timeline.sameRoster(status, s)) invalidateHistory();
+  else if (snapshot === history) confirmedHistory = snapshot;
   status = member ? s : null;
   setServer(s.connected ? text.connected : text.disconnected, s.connected ? "good" : "bad");
   setText($("name"), member ? s.name : text.waiting);
@@ -578,6 +719,7 @@ function show(s) {
   $("ip").dataset.copy = s.ip;
   $("ip").title = text.copyTitle(s.ip);
   if (!member) {
+    $("content").replaceChildren();
     setNotice(text.join, [`sudo vlan member add ${s.suggested_name} ${s.key}`], text.joinElse);
     return;
   }
@@ -589,7 +731,9 @@ function show(s) {
 }
 
 function showProblem(message, commands, label = text.stopped, color = "bad") {
+  invalidateHistory();
   status = null;
+  $("content").replaceChildren();
   setText($("name"), "VLAN");
   $("ip").hidden = true;
   setNotice(message, commands);
@@ -597,6 +741,7 @@ function showProblem(message, commands, label = text.stopped, color = "bad") {
 }
 
 async function refresh() {
+  const snapshot = history;
   let answer;
   try {
     const response = await fetch("status");
@@ -605,7 +750,7 @@ async function refresh() {
     showProblem(text.closed, [], text.exited);
   }
   if (answer?.ok) {
-    show(answer.status);
+    show(answer.status, snapshot);
   } else if (answer) {
     const { problem, error, by_user: byUser } = answer.status;
     const message = text.problems[problem];
@@ -619,14 +764,27 @@ async function refresh() {
   setTimeout(refresh, 2000);
 }
 
+function invalidateHistory() {
+  roster++;
+  history = confirmedHistory = mark = null;
+}
+
+window.addEventListener("pagehide", () => {
+  invalidateHistory();
+  render();
+});
+
 async function refreshHistory() {
   if (status) {
     try {
+      const generation = roster;
       const response = await fetch("history");
-      history = response.ok ? await response.json() : null; // an older node has none
+      const next = response.ok ? await response.json() : null; // an older node has none
+      if (generation === roster) history = next;
     } catch {
       history = null;
     }
+    if (!history) confirmedHistory = null;
     render();
   }
   setTimeout(refreshHistory, 5000);
@@ -670,6 +828,7 @@ $("find").addEventListener("input", () => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.target.dataset.bound) return;
   const typing = e.target === $("find");
   if (!status || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "/" && !typing) {
