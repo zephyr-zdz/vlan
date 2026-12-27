@@ -376,7 +376,8 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	if err != nil {
 		return err
 	}
-	way.Changed = n.Moved
+	monitor := underlay.NewMonitor(name)
+	way.Changed = monitor.Moved
 	way.Reached = func() bool {
 		s := n.Status()
 		return s.Connected || slices.ContainsFunc(s.Peers, func(p node.PeerStatus) bool { return p.Path != node.PathNone })
@@ -408,17 +409,24 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		func() error { return control.Serve(ctx, listener, source) },
 		func() error { return n.Run(ctx, conn) },
 	}
+	var keeper *upnp.Keeper
 	if !config.NoUPnP {
-		keeper := upnp.Keeper{
+		keeper = &upnp.Keeper{
 			Port: port, Opened: n.SetMapped, Log: log,
 			Local: func() []netip.AddrPort { return node.InterfaceEndpoints(port, n.Status().Network) },
 		}
-		way.Changed = func() {
-			keeper.Moved()
-			n.Moved()
-		}
 		parts = append(parts, func() error { keeper.Run(ctx); return nil })
 	}
+	parts = append(parts, func() error {
+		monitor.Run(ctx, func(reason underlay.NetworkChange) {
+			log.Debug("rechecking network paths", "reason", reason)
+			if keeper != nil {
+				keeper.Moved()
+			}
+			n.Moved()
+		})
+		return nil
+	})
 	way.Start()
 	if data != nil {
 		parts = append(parts, func() error { return data.Run(ctx, n) })
