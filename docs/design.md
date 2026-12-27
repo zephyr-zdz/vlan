@@ -581,6 +581,27 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   device that answered is asked.
 - Interfaces of other VPNs (ZeroTier, Tailscale, WireGuard and generic tunnels) are
   skipped, by name. A path through one would look direct but depend on it.
+- On macOS, a VPN or proxy that takes all traffic would also take that of the node
+  (`internal/underlay`). Shadowrocket, for example, gave the socket another public port and
+  let no IPv6 through. So every 5 s the node looks up the routes to the server and to a
+  public address, which sends nothing. If one leads to a tunnel, by name, it binds its
+  socket to the first physical interface that the system prefers (`IPV6_BOUND_IF`, which
+  also counts for IPv4). The socket keeps its port. Without such a program it is never bound,
+  because a bound socket reaches only the networks of that one interface.
+  - It does not do this if the server has a private address inside the tunnel, or one that
+    is only reached through another interface.
+  - After 15 s in which neither the server nor a device counts as connected, it goes back to
+    the tunnel for 10 minutes. As the server counts for 40 s after its last answer, this takes
+    up to 40 s.
+  - A made-up or private answer for the name of the server is checked with the DNS servers of
+    the physical interface.
+  - The mailbox, updates and everything that people do on the machine keep to the system's
+    routes.
+  - Tried on 2026-12-28 on one Mac with Shadowrocket. The node had direct paths to all seven
+    devices, two of which the version before reached only through others. When Shadowrocket
+    was switched on while the node ran, these two were relayed for 5 s. Switching it off
+    changed no path. Not tried: other proxies, made-up DNS answers, and a network that only
+    lets the VPN through.
 - On new candidates a node pings all of them every 500 ms for 10 s, and repeats
   that burst every 60 s while no direct path exists.
 - A `Pong` also tells the version of the program, the services to be found, and the

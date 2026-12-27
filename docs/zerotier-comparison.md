@@ -76,7 +76,7 @@ as read on 2026-12-26. "Not stated" means that the pages read do not say it.
 | Self-hosted controller | [Yes](https://docs.zerotier.com/controller/) | ✅ | `vlan server` with `vlan member`. |
 | Self-hosted introduction of devices | ["Enterprise engagement"](https://docs.zerotier.com/protocol/) for own roots | ✅ | The same server. Nothing depends on a third party; the mailbox for outages is optional. |
 | API to manage the network | [Yes](https://docs.zerotier.com/controller/) | ❌ | `vlan status -json` only reads the state of a node. |
-| Skip chosen interfaces | [Configurable](https://docs.zerotier.com/config/) | 🟡 | Those of other VPNs are always skipped; the list is fixed. |
+| Skip chosen interfaces | [Configurable](https://docs.zerotier.com/config/) | 🟡 | Those of other VPNs are always skipped; the list is fixed. On macOS, a node also goes past a VPN or proxy that takes all traffic. |
 | Background service | Yes | ✅ | Tried on Linux, macOS and Windows. |
 | Restart by itself after a reboot | Yes | ✅ | Tried on Linux. |
 | Mobile devices | [Yes, without broadcasts](https://docs.zerotier.com/bridging/) | ➖ | Out of scope for now. |

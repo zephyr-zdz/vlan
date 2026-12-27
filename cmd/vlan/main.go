@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -29,6 +30,7 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/pipe"
 	"github.com/zephyr-zdz/vlan/internal/tunnel"
+	"github.com/zephyr-zdz/vlan/internal/underlay"
 	"github.com/zephyr-zdz/vlan/internal/upnp"
 	"github.com/zephyr-zdz/vlan/internal/userspace"
 	"github.com/zephyr-zdz/vlan/internal/wire"
@@ -74,7 +76,9 @@ type nodeConfig struct {
 	Services []wire.Offer `json:"services,omitempty"`
 	// NoUPnP does not ask the router to open a port.
 	NoUPnP bool `json:"no_upnp,omitempty"`
-	Server struct {
+	// NoBypass lets a VPN or proxy that takes all traffic have that of the node too.
+	NoBypass bool `json:"no_bypass,omitempty"`
+	Server   struct {
 		Address   string   `json:"address"`
 		PublicKey wire.Key `json:"public_key"`
 	} `json:"server"`
@@ -276,12 +280,13 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	}
 	defer conn.Close()
 	port := conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	way := &underlay.Keeper{Conn: conn, Off: config.NoBypass, Log: log}
 	state := stateFile(path)
 	nodeSettings := node.Config{
 		Identity:  id,
 		ServerKey: config.Server.PublicKey,
 		Resolve: func(ctx context.Context) ([]netip.AddrPort, error) {
-			return node.ResolveServer(ctx, config.Server.Address)
+			return node.ResolveServer(ctx, config.Server.Address, way.LookupServer)
 		},
 		LocalEndpoints: func(overlay netip.Prefix) []netip.AddrPort {
 			return node.InterfaceEndpoints(port, overlay)
@@ -292,7 +297,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		Locate:   netcheck.TraceURL,
 		Exchange: mailbox.Exchange,
 		ResolveSTUN: func(ctx context.Context) ([]netip.AddrPort, error) {
-			return node.ResolveServer(ctx, stunServer)
+			return node.ResolveServer(ctx, stunServer, way.Lookup)
 		},
 		Saved: loadState(state, log),
 		Save:  saveState(state, log),
@@ -350,6 +355,11 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	if err != nil {
 		return err
 	}
+	way.Changed = n.Moved
+	way.Reached = func() bool {
+		s := n.Status()
+		return s.Connected || slices.ContainsFunc(s.Peers, func(p node.PeerStatus) bool { return p.Path != node.PathNone })
+	}
 	listener, err := control.Listen(socket, socketUser)
 	if err != nil {
 		return fmt.Errorf("control socket: %w", err)
@@ -361,6 +371,8 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	status := func() node.Status {
 		s := n.Status()
 		s.Interface, s.Userspace = name, stack != nil
+		used := way.Way()
+		s.Proxy, s.Bypass = used.Proxy, used.Bypass
 		if problems := nameProblems.Load(); problems != nil {
 			for i, p := range s.Peers {
 				s.Peers[i].NameProblem = string((*problems)[p.Name])
@@ -372,7 +384,9 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	if stack != nil {
 		source.Connect = func(ctx context.Context, to netip.AddrPort) (pipe.Conn, error) { return connectTo(ctx, n, stack, to) }
 	}
+	way.Start()
 	parts = []func() error{
+		func() error { way.Run(ctx); return nil },
 		func() error { return control.Serve(ctx, listener, source) },
 		func() error { return n.Run(ctx, conn) },
 	}

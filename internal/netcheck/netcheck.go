@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/stun"
+	"github.com/zephyr-zdz/vlan/internal/underlay"
 	"github.com/zephyr-zdz/vlan/internal/upnp"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
@@ -43,6 +44,10 @@ type Report struct {
 	DataCenter string `json:"data_center,omitempty"`
 	// Router is the router that offers to open ports with UPnP, if any.
 	Router *Router `json:"upnp_router,omitempty"`
+	// Proxy is the interface of a VPN or proxy that takes all traffic, and Bypass the
+	// physical one that the checks used instead.
+	Proxy  string `json:"proxy,omitempty"`
+	Bypass string `json:"bypass,omitempty"`
 }
 
 // Router is a router with UPnP.
@@ -67,11 +72,12 @@ const (
 func Run(ctx context.Context) Report {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var r Report
+	way := underlay.Find()
+	r := Report{Proxy: way.Proxy, Bypass: way.Bypass}
 	var group sync.WaitGroup
-	group.Go(func() { r.IPv4, r.NAT = checkIPv4(ctx, resolve(ctx, "ip4", stunServers)) })
-	group.Go(func() { r.IPv6 = checkIPv6(ctx, resolve(ctx, "ip6", stunServers)) })
-	group.Go(func() { r.Country, r.DataCenter, _ = Trace(ctx, traceHost) })
+	group.Go(func() { r.IPv4, r.NAT = checkIPv4(ctx, resolve(ctx, way, "ip4", stunServers), way.Bypass) })
+	group.Go(func() { r.IPv6 = checkIPv6(ctx, resolve(ctx, way, "ip6", stunServers), way.Bypass) })
+	group.Go(func() { r.Country, r.DataCenter, _ = trace(ctx, client(way), traceHost) })
 	group.Go(func() { r.Router = findRouter(ctx) })
 	group.Wait()
 	return r
@@ -86,20 +92,20 @@ func findRouter(ctx context.Context) *Router {
 	return &Router{Name: found.Name, External: ip}
 }
 
-func resolve(ctx context.Context, network string, servers []string) []netip.AddrPort {
+func resolve(ctx context.Context, way underlay.Way, network string, servers []string) []netip.AddrPort {
 	var addrs []netip.AddrPort
 	for _, server := range servers {
 		host, port, _ := net.SplitHostPort(server)
 		number, _ := net.LookupPort("udp", port)
-		if ips, err := net.DefaultResolver.LookupNetIP(ctx, network, host); err == nil {
+		if ips, err := way.Lookup(ctx, network, host); err == nil {
 			addrs = append(addrs, netip.AddrPortFrom(ips[0].Unmap(), uint16(number)))
 		}
 	}
 	return addrs
 }
 
-func checkIPv4(ctx context.Context, servers []netip.AddrPort) (netip.Addr, NAT) {
-	seen, port := ask(ctx, "udp4", servers)
+func checkIPv4(ctx context.Context, servers []netip.AddrPort, bypass string) (netip.Addr, NAT) {
+	seen, port := ask(ctx, "udp4", servers, bypass)
 	if len(seen) == 0 {
 		return netip.Addr{}, NATUnknown
 	}
@@ -115,16 +121,16 @@ func checkIPv4(ctx context.Context, servers []netip.AddrPort) (netip.Addr, NAT) 
 	return ip, NATHard
 }
 
-func checkIPv6(ctx context.Context, servers []netip.AddrPort) netip.Addr {
-	if seen, _ := ask(ctx, "udp6", servers); len(seen) > 0 {
+func checkIPv6(ctx context.Context, servers []netip.AddrPort, bypass string) netip.Addr {
+	if seen, _ := ask(ctx, "udp6", servers, bypass); len(seen) > 0 {
 		return seen[0].Addr()
 	}
 	return netip.Addr{}
 }
 
 // ask returns the public endpoints of one socket as seen by the servers that answer, and
-// its local port.
-func ask(ctx context.Context, network string, servers []netip.AddrPort) ([]netip.AddrPort, uint16) {
+// its local port. The socket uses the interface bypass, or any if that is empty.
+func ask(ctx context.Context, network string, servers []netip.AddrPort, bypass string) ([]netip.AddrPort, uint16) {
 	if len(servers) == 0 {
 		return nil, 0
 	}
@@ -133,6 +139,9 @@ func ask(ctx context.Context, network string, servers []netip.AddrPort) ([]netip
 		return nil, 0
 	}
 	defer conn.Close()
+	if bypass != "" && underlay.Bind(conn, bypass) != nil {
+		return nil, 0
+	}
 	seen := map[netip.AddrPort]netip.AddrPort{}
 	requests := map[stun.ID]netip.AddrPort{}
 	buf := make([]byte, 2048)
@@ -190,7 +199,34 @@ var (
 // Trace asks a host behind Cloudflare in which country this machine seems to be, and
 // which data center answers.
 func Trace(ctx context.Context, host string) (in, center string, err error) {
-	text, err := get(ctx, &http.Client{CheckRedirect: noRedirect}, "https://"+host+"/cdn-cgi/trace")
+	return trace(ctx, &http.Client{CheckRedirect: noRedirect}, host)
+}
+
+// client returns a client that goes past a VPN or proxy.
+func client(way underlay.Way) *http.Client {
+	c := &http.Client{CheckRedirect: noRedirect}
+	if way.Bypass == "" {
+		return c
+	}
+	c.Transport = &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := way.Lookup(ctx, "ip4", host)
+			if err != nil {
+				return nil, err
+			}
+			return underlay.Dialer(way.Bypass).DialContext(ctx, network, net.JoinHostPort(ips[0].Unmap().String(), port))
+		},
+	}
+	return c
+}
+
+func trace(ctx context.Context, client *http.Client, host string) (in, center string, err error) {
+	text, err := get(ctx, client, "https://"+host+"/cdn-cgi/trace")
 	if err != nil {
 		return "", "", err
 	}

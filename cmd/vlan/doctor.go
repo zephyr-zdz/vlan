@@ -33,7 +33,7 @@ const (
 
 // exam is one check. The code says more precisely what was found.
 type exam struct {
-	Check   string    `json:"check"` // node, membership, device, name, interface, path or service
+	Check   string    `json:"check"` // node, proxy, membership, device, name, interface, path or service
 	State   examState `json:"state"`
 	Code    string    `json:"code"`
 	Message string    `json:"message"`
@@ -177,6 +177,9 @@ func (d doctor) examine(ctx context.Context, device string, port uint16) diagnos
 		return finish()
 	}
 	add(exam{"node", examOK, "running", "the node runs on this machine", ""})
+	if status.Proxy != "" {
+		add(examineProxy(status))
+	}
 	if !add(examineMembership(status)) {
 		return finish()
 	}
@@ -205,6 +208,15 @@ func (d doctor) examine(ctx context.Context, device string, port uint16) diagnos
 	}
 	add(d.examineService(ctx, peer, port))
 	return finish()
+}
+
+// examineProxy is only for a machine with a VPN or proxy that takes all traffic.
+func examineProxy(s node.Status) exam {
+	if s.Bypass != "" {
+		return exam{"proxy", examOK, "bypassed", fmt.Sprintf("%s takes all traffic, but vlan goes past it through %s", s.Proxy, s.Bypass), ""}
+	}
+	return exam{"proxy", examWarning, "used", "a VPN or proxy takes all traffic, also that of vlan: " + s.Proxy,
+		"Switch the VPN or proxy off, or remove no_bypass from node.json if it is there"}
 }
 
 func examineMembership(s node.Status) exam {

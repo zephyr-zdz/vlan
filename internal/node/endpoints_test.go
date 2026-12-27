@@ -8,8 +8,8 @@ func TestIsTunnel(t *testing.T) {
 		"tailscale0": true, "Tailscale": true, "wg0": true,
 		"en0": false, "eth0": false, "enp3s0": false, "wlan0": false, "Ethernet": false, "Wi-Fi": false, "以太网": false,
 	} {
-		if isTunnel(name) != want {
-			t.Errorf("isTunnel(%q) = %v", name, !want)
+		if IsTunnel(name) != want {
+			t.Errorf("IsTunnel(%q) = %v", name, !want)
 		}
 	}
 }

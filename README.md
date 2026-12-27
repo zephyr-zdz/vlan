@@ -355,6 +355,7 @@ Uninstalling has not been tested on Windows yet.
 | `node.json` | `no_discovery` | Do not tell the other devices which services run on this one, and do not show theirs. Default `false`. |
 | `node.json` | `services` | Services that the other devices list; see [below](#list-your-own-services). Default: none. |
 | `node.json` | `no_upnp` | Do not ask the router to open a port. Default `false`. |
+| `node.json` | `no_bypass` | Let a VPN or proxy that takes all traffic of this machine have that of `vlan` too; see [below](#with-a-vpn-or-proxy). macOS only. Default `false`. |
 | `node.json` | `control_socket` | Socket used by `vlan status` and `vlan-ui`. Default: `/var/run/vlan/control.sock` as root, else `vlan/control.sock` in `$XDG_RUNTIME_DIR` on Linux or in the user's configuration directory. |
 
 A node asks the router of the local network, with UPnP, to open one UDP port that leads to
@@ -367,6 +368,25 @@ supported.
 If two machines cannot connect directly, no third machine reaches both, and the
 VPS does not relay, they have no connection. `vlan status` then shows
 `unreachable`.
+
+### With a VPN or proxy
+
+Programs like Shadowrocket, Clash, Surge and many VPNs can take all traffic of a machine. Direct
+connections then often fail. On macOS, a node notices this within 5 seconds and sends its own
+packets past them, through the Wi-Fi or cable. Everything else goes on through the VPN or proxy.
+`vlan status` shows it:
+
+```text
+Proxy:      utun7 takes all traffic; vlan goes past it through en0
+```
+
+- The VPS and the other devices then see the real public address of the machine, although it
+  uses a VPN. `no_bypass` turns this off.
+- If nobody answers that way, the node uses the VPN or proxy again and tries once more after 10
+  minutes. That can take up to 40 seconds, and helps in networks that only let the VPN through.
+- Only programs that show up as a network interface are noticed.
+- This needs a version after v0.11.0. On Linux and Windows, or with an older version, tell the
+  VPN or proxy to connect directly to the VPS and to the public addresses of your devices.
 
 ### If the VPS is down
 
@@ -551,6 +571,7 @@ There they also run the installer for Windows, and the server as a service of sy
 | `internal/stun` | Finding the public address without the VPS |
 | `internal/upnp` | Asking the router to open a port |
 | `internal/netcheck` | The checks of `vlan netcheck` |
+| `internal/underlay` | Going past a VPN or proxy that takes all traffic |
 | `internal/tunnel` | WireGuard and broadcast forwarding |
 | `internal/netif` | Virtual network interface on each platform |
 | `internal/control` | Local control socket |

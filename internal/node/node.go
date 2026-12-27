@@ -193,6 +193,10 @@ type Status struct {
 	Mapped    netip.AddrPort   `json:"mapped,omitzero"`   // the port that the router opened
 	Country   string           `json:"country,omitempty"` // two letters
 	Version   string           `json:"version,omitempty"`
+	// Proxy is the interface of a VPN or proxy that takes all traffic of this machine, and
+	// Bypass the physical one that the node uses instead. The node itself leaves both empty.
+	Proxy  string `json:"proxy,omitempty"`
+	Bypass string `json:"bypass,omitempty"`
 	// Remembered is when the server last confirmed the names and addresses, if that was
 	// before this node started.
 	Remembered time.Time    `json:"remembered,omitzero"`
@@ -411,6 +415,7 @@ type Node struct {
 	answeredBy   map[netip.AddrPort]time.Time // when an address last answered
 	serverUsed   netip.AddrPort               // the one for relaying, once one has answered
 	unresolved   bool                         // the latest attempt failed
+	moved        bool                         // the addresses may not suit the way out any more
 	lastRegister time.Time
 	lastAck      time.Time
 	lastTime     int64
@@ -495,6 +500,17 @@ func (n *Node) SetMapped(public netip.AddrPort) {
 	defer n.mu.Unlock()
 	n.mapped = public
 	n.registerSoon(0) // so that the others learn about it
+	n.wakeUp()
+}
+
+// Moved tells the node that its packets take another way out of this machine. The server
+// and the others then soon see its new address. The address of the server is looked up
+// again, because one that a proxy made up works only through that proxy.
+func (n *Node) Moved() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.moved = true
+	n.registerSoon(0)
 	n.wakeUp()
 }
 
@@ -676,7 +692,7 @@ func (n *Node) needsResolve(resolvedAt time.Time) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	now := time.Now()
-	if len(n.serverAddrs) == 0 {
+	if len(n.serverAddrs) == 0 || n.moved {
 		return now.Sub(resolvedAt) >= registerRetry
 	}
 	return now.Sub(n.lastAck) >= resolveAfter && now.Sub(resolvedAt) >= resolveAfter
@@ -685,15 +701,23 @@ func (n *Node) needsResolve(resolvedAt time.Time) bool {
 func (n *Node) resolve(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	n.mu.Lock()
+	moved := n.moved
+	n.moved = false // it may move again during the lookup
+	n.mu.Unlock()
 	addrs, err := n.cfg.Resolve(ctx)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err != nil {
+		n.moved = n.moved || moved
 		if !n.unresolved { // once per outage, which can last for days
 			n.cfg.Log.Warn("cannot resolve the server address, will keep trying", "err", err)
 		}
 		n.unresolved = true
 		return
+	}
+	if !slices.Equal(addrs, n.serverAddrs) {
+		n.registerSoon(0)
 	}
 	n.serverAddrs, n.unresolved = addrs, false
 	maps.DeleteFunc(n.answeredBy, func(a netip.AddrPort, _ time.Time) bool { return !slices.Contains(addrs, a) })
