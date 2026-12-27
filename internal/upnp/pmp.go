@@ -91,19 +91,24 @@ type pmpGrant struct {
 }
 
 var (
-	errPMPPath  = errors.New("no unique local NAT-PMP gateway")
-	errPMPHeld  = errors.New("previous NAT-PMP mapping may still exist")
-	errPMPReply = errors.New("invalid NAT-PMP reply")
+	errPMPPath      = errors.New("no unique local NAT-PMP gateway")
+	errPMPHeld      = errors.New("previous NAT-PMP mapping may still exist")
+	errPMPReply     = errors.New("invalid NAT-PMP reply")
+	errRetryRefused = errors.New("ambiguous gateway refusal after retransmission")
 )
+
+func newGrant(endpoint netip.AddrPort, start time.Time, lifetime time.Duration) pmpGrant {
+	return pmpGrant{endpoint, start.Add(min(renew, lifetime/2)), start.Add(lifetime)}
+}
 
 // A lost packet cannot extend the confirmed lifetime. Allow another
 // renewal of the same mapping while it is still valid, even when a lost
 // mapping reply requires a longer hold against switching protocols.
-func (l *pmpLease) lost(ctx context.Context, previous pmpGrant, err error) (pmpGrant, error) {
+func (g *pmpGrant) lost(ctx context.Context, previous pmpGrant, err error) (pmpGrant, error) {
 	if ctx.Err() != nil {
 		return pmpGrant{}, ctx.Err()
 	}
-	if errors.Is(err, errPMPReply) {
+	if errors.Is(err, errRetryRefused) {
 		return pmpGrant{}, err
 	}
 	now := time.Now()
@@ -115,7 +120,7 @@ func (l *pmpLease) lost(ctx context.Context, previous pmpGrant, err error) (pmpG
 	if left > 500*time.Millisecond {
 		previous.renewAt = now.Add(min(time.Minute, left/2))
 	}
-	l.grant = previous
+	*g = previous
 	return previous, err
 }
 
@@ -156,7 +161,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	to := netip.AddrPortFrom(path.gateway, 5351)
 	answer, err := exchange(ctx, path.local.Addr(), to, []byte{0, 0})
 	if err != nil {
-		return l.lost(ctx, previous, err)
+		return l.grant.lost(ctx, previous, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return pmpGrant{}, err
@@ -200,7 +205,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	// allocation. Count from receipt for exclusion, from send for use.
 	l.holdUntil = time.Now().Add(lease)
 	if err != nil {
-		return l.lost(ctx, previous, err)
+		return l.grant.lost(ctx, previous, err)
 	}
 	mapped, err := pmpResponse(answer, 1, 16)
 	if err != nil {
@@ -220,7 +225,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	l.generation = n.generation
 	l.path, l.epoch, l.observed = path, mapped, time.Now()
 	l.suggest = netip.AddrPortFrom(ip, external)
-	l.grant = pmpGrant{l.suggest, start.Add(min(renew, lifetime/2)), start.Add(lifetime)}
+	l.grant = newGrant(l.suggest, start, lifetime)
 	return l.grant, nil
 }
 
@@ -269,10 +274,15 @@ func pmpResponse(b []byte, op byte, size int) (uint32, error) {
 	return binary.BigEndian.Uint32(b[4:]), nil
 }
 
+func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []byte) ([]byte, error) {
+	return gatewayUDP(ctx, local, to, request, 16, 250*time.Millisecond, 2*time.Second)
+}
+
 // Use a fresh connected IPv4 socket per request to filter other senders
 // and avoid consuming a delayed reply from the preceding exchange.
-func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []byte) (reply []byte, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+func gatewayUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []byte,
+	maxSize int, initial, budget time.Duration) (reply []byte, err error) {
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	// Cancellation can race any socket operation, including Write and
 	// SetReadDeadline. Report the context error instead of net.ErrClosed.
@@ -292,10 +302,9 @@ func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []
 		return nil, err
 	}
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
-	// Retransmit identical bytes on the same socket after 250 and 750 ms.
-	// Keep the original two-second budget even if the router is silent.
-	var buf [17]byte // one extra byte to reject oversized datagrams
-	for attempt, wait := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second} {
+	// Retransmit identical bytes on the same socket within a fixed budget.
+	buf := make([]byte, maxSize+1) // reject oversized datagrams
+	for attempt, wait := range []time.Duration{initial, 2 * initial, budget} {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -311,9 +320,10 @@ func pmpUDP(ctx context.Context, local netip.Addr, to netip.AddrPort, request []
 		}
 		n, err := conn.Read(buf[:])
 		if err == nil {
-			if attempt > 0 && n >= 4 && binary.BigEndian.Uint16(buf[2:]) != 0 {
+			// PCP reserves byte 2. Only NAT-PMP has a 16-bit result.
+			if attempt > 0 && n >= 4 && (buf[3] != 0 || (buf[0] == 0 && buf[2] != 0)) {
 				// A refusal of a retry cannot rule out earlier success.
-				return nil, errPMPReply
+				return nil, errRetryRefused
 			}
 			return buf[:n], nil
 		}
