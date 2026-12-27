@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -27,15 +28,45 @@ type Keeper struct {
 	Port uint16
 	// Local returns the addresses of this machine, to notice a change of the network.
 	Local func() []netip.AddrPort
-	// Opened is told the public endpoint when it changes. It is invalid without one.
+	// Opened is told the public endpoint when it changes. It is invalid without
+	// one. The callback runs serially and must not call Moved.
 	Opened func(netip.AddrPort)
 	Log    *slog.Logger
 
+	mu         sync.Mutex // serializes invalidation and publication
+	generation uint64
+	cancel     context.CancelFunc
+	public     netip.AddrPort
+
+	// Only Run uses the router and its lease, never the notification thread.
+	active uint64
 	find   func(context.Context) *Router // replaced by tests
 	router *Router
-	public netip.AddrPort
 	last   uint16 // external port granted by router, zero until confirmed
 	warned bool
+}
+
+// Moved withdraws the old mapping and wakes Run even if the next network
+// assigned exactly the same private address. Leave the old lease to expire.
+func (k *Keeper) Moved() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.generation++
+	if k.cancel != nil {
+		k.cancel()
+	}
+	k.publish(netip.AddrPort{}, "")
+}
+
+func (k *Keeper) begin(ctx context.Context) (context.Context, context.CancelFunc) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.active != k.generation {
+		k.active = k.generation
+		k.router, k.last, k.warned = nil, 0, false
+	}
+	ctx, k.cancel = context.WithCancel(ctx)
+	return ctx, k.cancel
 }
 
 // Run keeps the port open until ctx is cancelled, and then closes it.
@@ -44,28 +75,35 @@ func (k *Keeper) Run(ctx context.Context) {
 		k.find = Find
 	}
 	for ctx.Err() == nil {
+		current, cancel := k.begin(ctx)
 		network := k.network()
 		wait := renew
-		if !k.update(ctx) {
+		if !k.update(current) {
 			wait = retry
 		}
-		for end := time.Now().Add(wait); time.Now().Before(end) && ctx.Err() == nil; {
+		for end := time.Now().Add(wait); time.Now().Before(end) && current.Err() == nil; {
 			select {
-			case <-ctx.Done():
+			case <-current.Done():
 			case <-time.After(networkCheck):
 			}
 			if !slices.Equal(k.network(), network) {
-				k.router, k.last = nil, 0 // leave the old lease to expire
+				k.Moved()
 				break
 			}
 		}
+		cancel()
 	}
-	if k.last != 0 && k.router != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
-		defer cancel()
-		if err := k.router.close(ctx, k.last, k.Port); err != nil {
-			k.Log.Debug("cannot close the port of the router", "err", err)
-		}
+	k.mu.Lock()
+	if k.active != k.generation || k.last == 0 || k.router == nil {
+		k.mu.Unlock()
+		return
+	}
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	k.cancel = cancel
+	k.mu.Unlock()
+	defer cancel()
+	if err := k.router.close(closing, k.last, k.Port); err != nil {
+		k.Log.Debug("cannot close the port of the router", "err", err)
 	}
 }
 
@@ -95,6 +133,9 @@ func (k *Keeper) update(ctx context.Context) bool {
 	}
 	// The router may have restarted and be at another port now.
 	discovered := k.find(ctx)
+	if ctx.Err() != nil {
+		return false
+	}
 	if discovered == nil || k.router == nil || discovered.control != k.router.control {
 		k.last = 0
 	}
@@ -143,6 +184,15 @@ func (k *Keeper) attempt(ctx context.Context) error {
 }
 
 func (k *Keeper) set(public netip.AddrPort, router string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.active == k.generation {
+		k.publish(public, router)
+	}
+}
+
+// publish runs under mu, so a late reply cannot undo a withdrawal.
+func (k *Keeper) publish(public netip.AddrPort, router string) {
 	if public == k.public {
 		return
 	}
