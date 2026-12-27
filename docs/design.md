@@ -610,38 +610,41 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   router has no public address itself. On Linux it also asks the default gateway directly,
   because a firewall such as ufw drops answers to the multicast. Only the URL of the
   device that answered is asked.
-- The NAT-PMP backend in `internal/upnp` has no runtime caller yet. The
-  node still uses only UPnP and `no_upnp` disables automatic mapping.
-  A single owner must keep the same lease state for the bound UDP port
-  across network changes. It supplies a trusted LAN interface, its IPv4
-  prefix, the Linux route table and a network generation. The backend
-  accepts one on-link private default gateway and checks its public IPv4
-  address before requesting a finite UDP mapping. A grant is a candidate
-  only. The owner must check the generation before publishing, renew by
-  half the granted lifetime or ten minutes, whichever comes first, and
-  withdraw expired candidates. A lost renewal reply permits retrying
-  the same mapping until its last confirmed expiry. A lost mapping reply
-  blocks switching to a new allocation for the requested hour. A
-  definite refusal does not extend that wait. On a generation change
-  with the same interface, prefix and gateway, the owner can recheck a
-  confirmed mapping immediately but must obtain a fresh address and port.
-  A different path waits for the old lease to expire.
-  NAT-PMP cannot prove ownership for deletion, so the backend leaves
-  mappings to expire.
-- The experimental PCP MAP backend also has no runtime caller. It
-  requires explicit permission and uses the same private IPv4 gateway
-  checks and UDP lease schedule. The owner must still honor `no_upnp`.
-  A new mapping gets a random 96-bit nonce. Retransmissions and renewals
-  keep it, but withdrawal, network changes and expiry discard it. A lost
-  renewal can preserve a valid candidate only until its confirmed expiry.
-  An uncertain allocation blocks switching protocols for the requested
-  hour. A matching refusal on the first attempt does not extend that hold.
-  A confirmed grant longer than requested blocks replacement on its
-  original path for its full lifetime. The wait on other paths is capped
-  at one hour. Neither such a grant nor a private WAN address is
-  published. The backend sends no deletes. Tests use synthetic packets
-  and loopback only. Hardware interoperability and end-to-end
-  reachability remain unverified.
+- The node still uses only the original UPnP Keeper. `no_upnp` disables
+  automatic mapping. There is no new configuration key or CLI option.
+  The internal `NewLeaseKeeper` adapter is for a future explicit choice
+  **instead of** this default. Pass the effective opt-out (including
+  `no_upnp`), a bound UDP port, an ordered nonempty list of unique
+  `pcp` and/or `nat-pmp` names, a trusted LAN snapshot and the node's
+  mapped-endpoint callback. Disabled or invalid inputs fail closed.
+  Never start another mapper on error. UPnP cannot join this fallback
+  list until its writes have equivalent exclusion tracking.
+- Use one owner for the socket's lifetime. Its snapshot must identify
+  the selected physical interface, local IPv4 prefix and Linux route
+  table together. Supply an empty snapshot on ambiguity. Only a single
+  on-link private default gateway qualifies. Notify Keeper.Moved even
+  for a new network with identical addresses. The owner rechecks the
+  path before publication and between NAT-PMP address discovery and
+  allocation. Moves cancel work and withdraw candidates immediately.
+  Neither a move nor a new polling cycle discards exclusion deadlines.
+- Renew the working protocol by half its grant or ten minutes, whichever
+  comes first. A lost renewal can retain the candidate only until its
+  confirmed expiry, even during a blocked exchange. PCP keeps its random
+  nonce for renewal. Withdrawal drops renewal authority for both protocols.
+  Neither sends deletes. A definite refusal permits trying the next
+  protocol once any previous hold ends. After one failed pass, wait at
+  least fifteen minutes. A lost write holds off all allocations for the
+  requested hour. Even an unusable correlated oversized grant excludes
+  replacement for its reported lifetime across moves. This conservative
+  tradeoff can delay automatic mapping on another LAN. Holds are in memory
+  only and cannot protect across a process restart.
+- LeaseStatus reports a protocol and expiry for a candidate, or a zero
+  expiry without one, with fixed reasons and no addresses. It does not
+  probe a gateway. A public mapping does not establish reachability.
+  Direct punching and relay selection are independent. Tests use fake
+  clocks, synthetic packets and loopback. Hardware interoperability,
+  CLI/status integration and comparative connection rates and latency
+  on shared fixtures remain future work.
 - On a change of network the node registers again and rechecks working
   direct paths and active relays without restarting the tunnel. Missing
   direct paths start punching. The node drops old observations, unanswered

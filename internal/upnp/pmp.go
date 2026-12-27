@@ -71,6 +71,7 @@ func (n pmpNetwork) path() (pmpPath, bool) {
 // serially by the owner, never by the network-change callback. Keep the
 // same owner across moves and failures, including a lost mapping reply.
 type pmpLease struct {
+	valid    func(pmpNetwork) bool // owner rechecks the path after the address query
 	port     uint16
 	exchange func(context.Context, netip.Addr, netip.AddrPort, []byte) ([]byte, error)
 
@@ -83,6 +84,7 @@ type pmpLease struct {
 	// Do not try another mapping (including another protocol) before
 	// this time. NAT-PMP has no ownership nonce, so never send deletes.
 	holdUntil time.Time
+	excess    time.Time // correlated oversized grant, for cross-protocol exclusion
 }
 
 type pmpGrant struct {
@@ -195,6 +197,9 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if err := ctx.Err(); err != nil {
 		return pmpGrant{}, err
 	}
+	if l.valid != nil && !l.valid(n) {
+		return pmpGrant{}, errPMPPath
+	}
 	start := time.Now()
 	answer, err = exchange(ctx, path.local.Addr(), to, request[:])
 	if err == nil && pmpRefused(answer, l.port) {
@@ -213,7 +218,11 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	}
 	external := binary.BigEndian.Uint16(answer[10:])
 	lifetime := time.Duration(binary.BigEndian.Uint32(answer[12:])) * time.Second
-	// Invalid replies cannot set the exclusion interval (up to 136 years).
+	if lifetime > lease && external != 0 && binary.BigEndian.Uint16(answer[8:]) == l.port &&
+		!pmpRestarted(epoch, mapped, time.Since(observed)) {
+		l.excess = time.Now().Add(lifetime)
+	}
+	// Uncorrelated replies cannot set an arbitrary exclusion interval.
 	if binary.BigEndian.Uint16(answer[8:]) != l.port || external == 0 || lifetime == 0 ||
 		lifetime > lease || pmpRestarted(epoch, mapped, time.Since(observed)) || time.Since(start) >= lifetime/2 {
 		return pmpGrant{}, errPMPReply

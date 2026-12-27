@@ -29,7 +29,7 @@ type Keeper struct {
 	// Local returns the addresses of this machine, to notice a change of the network.
 	Local func() []netip.AddrPort
 	// Opened is told the public endpoint when it changes. It is invalid without
-	// one. The callback runs serially and must not call Moved.
+	// one. The callback runs serially and must not call Moved or LeaseStatus.
 	Opened func(netip.AddrPort)
 	Log    *slog.Logger
 
@@ -37,6 +37,10 @@ type Keeper struct {
 	generation uint64
 	cancel     context.CancelFunc
 	public     netip.AddrPort
+
+	owner  *leaseOwner // nil preserves the original UPnP lifecycle
+	status LeaseStatus
+	expiry *time.Timer
 
 	// Only Run uses the router and its lease, never the notification thread.
 	active uint64
@@ -55,6 +59,10 @@ func (k *Keeper) Moved() {
 	if k.cancel != nil {
 		k.cancel()
 	}
+	if k.owner != nil {
+		k.clearLease("network changed")
+		return
+	}
 	k.publish(netip.AddrPort{}, "")
 }
 
@@ -69,8 +77,15 @@ func (k *Keeper) begin(ctx context.Context) (context.Context, context.CancelFunc
 	return ctx, k.cancel
 }
 
-// Run keeps the port open until ctx is cancelled, and then closes it.
+// Run keeps the port open until ctx is cancelled, and then withdraws it.
+// Explicit UDP leases expire without a delete.
 func (k *Keeper) Run(ctx context.Context) {
+	if k.owner != nil {
+		if k.owner.started.CompareAndSwap(false, true) {
+			k.runLeases(ctx)
+		}
+		return
+	}
 	if k.find == nil {
 		k.find = Find
 	}
