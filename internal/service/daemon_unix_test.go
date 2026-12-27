@@ -52,6 +52,57 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestStandaloneNeedsMachineID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, id := range []string{"missing", "", "uninitialized"} {
+		f := newFixture(t, "linux")
+		f.home, f.states = testHome, nil
+		if id != "missing" {
+			f.become(id)
+		}
+		if err := f.install(source(t, Node, "fixture")); err == nil || !strings.Contains(err.Error(), "machine ID") {
+			t.Errorf("machine %q: got %v", id, err)
+		}
+		for _, name := range []string{f.marker(), f.program(), f.configDir() + "/node.json", f.configDir() + "/node.key"} {
+			if exists(f.path(name)) {
+				t.Fatalf("machine %q: installed %s", id, name)
+			}
+		}
+	}
+}
+
+func TestStaleBootEntry(t *testing.T) {
+	f := newUserFixture(t, "abc")
+	if err := f.boot(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(f.path(f.configDir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{f.marker() + ".cron", f.marker() + ".pid"} {
+		if err := os.WriteFile(f.path(name), []byte("untouched"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"other", "", "uninitialized"} {
+		if err := os.WriteFile(f.path(f.marker()), []byte(id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if id != "other" {
+			f.become(id)
+		}
+		if f.belongsHere() {
+			t.Fatalf("claimed a shared installation with marker %q", id)
+		}
+		if err := f.boot(); err != nil {
+			t.Fatal(err)
+		}
+		if exists(f.path(f.marker()+".lock")) || f.read(f.marker()+".pid") != "untouched" {
+			t.Fatal("a stale boot entry touched the other installation")
+		}
+	}
+}
+
 func TestStandaloneNode(t *testing.T) {
 	f := newUserFixture(t, "abc")
 	t.Setenv("VLAN_TEST_DAEMON_ROOT", f.root)

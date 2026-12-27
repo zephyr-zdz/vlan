@@ -58,47 +58,70 @@ func ClientSocket() (string, error) {
 		system = ""
 	}
 	own, err := userSocket()
-	if err != nil && system == "" {
-		return "", err
-	}
-	return chooseSocket(system, own), nil
+	return chooseSocket(system, own, err)
 }
 
 // chooseSocket prefers the node of the system, unless it belongs to somebody else and this
 // user has one too.
-func chooseSocket(system, own string) string {
+func chooseSocket(system, own string, ownErr error) (string, error) {
 	if !isSocket(system) {
-		return own
+		return own, ownErr
 	}
 	if own != "" && isSocket(own) {
 		conn, err := net.DialTimeout("unix", system, time.Second)
 		if errors.Is(err, os.ErrPermission) {
-			return own
+			return own, nil
 		}
 		if err == nil {
 			conn.Close()
 		}
 	}
-	return system
+	return system, nil
+}
+
+// MachineID reads a Linux machine ID. An uninitialized image has no identity
+// with which to claim an installation in a shared home directory.
+func MachineID(path string) string {
+	data, err := os.ReadFile(path)
+	id := strings.TrimSpace(string(data))
+	if err != nil || id == "uninitialized" {
+		return ""
+	}
+	return id
 }
 
 // userSocket returns the socket for a node that an ordinary user runs. On Linux it is in a
 // directory that belongs to this machine, because some machines share the home directory.
 func userSocket() (string, error) {
+	var home string
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		home, _ = os.UserHomeDir()
+	}
+	return userSocketAt(home, RuntimeDir(), "/etc/machine-id")
+}
+
+func userSocketAt(home, dir, machineFile string) (string, error) {
 	// A standalone user node can start before login and outlive the runtime
 	// directory. Its installation is bound to this machine, even on shared homes.
-	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
-		if home, err := os.UserHomeDir(); err == nil {
-			dir := filepath.Join(home, ".config", "vlan")
-			if id, err := os.ReadFile(filepath.Join(dir, "daemon")); err == nil {
-				machine, _ := os.ReadFile("/etc/machine-id")
-				if string(id) == strings.TrimSpace(string(machine)) {
-					return filepath.Join(dir, "control.sock"), nil
-				}
+	if home != "" {
+		shared := filepath.Join(home, ".config", "vlan")
+		if id, err := os.ReadFile(filepath.Join(shared, "daemon")); err == nil {
+			machine := MachineID(machineFile)
+			if machine == "" || len(id) == 0 || string(id) == "uninitialized" {
+				return "", errors.New("cannot confirm that the standalone node belongs to this machine")
 			}
+			if string(id) == machine {
+				return filepath.Join(shared, "control.sock"), nil
+			}
+			// A different host can run its own node with a local runtime
+			// directory. Never fall back to the other host's socket.
+			if dir == "" || filepath.Join(dir, "vlan") == shared {
+				return "", errors.New("another machine owns the shared node; a local runtime directory is required")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
 	}
-	dir := RuntimeDir()
 	if dir == "" {
 		var err error
 		if dir, err = os.UserConfigDir(); err != nil {

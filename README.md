@@ -125,8 +125,10 @@ curl -fLo vlan https://github.com/zephyr-zdz/vlan-releases/releases/latest/downl
 This puts the program in `~/.local/bin` and the rest in `~/.config/vlan`. With user systemd,
 the installer tries to keep the node running without a login and reports if this fails.
 
-If the installer cannot reach user systemd, it starts a built-in supervisor. It detaches
-from the terminal and restarts the node five seconds after it exits. Some hosts still
+If the installer cannot reach user systemd, it starts a built-in supervisor. This needs
+a machine ID in `/etc/machine-id` to keep a second computer sharing your home directory
+from starting the same node. The supervisor detaches from the terminal and restarts
+the node five seconds after it exits. Some hosts still
 stop all user processes at logout. To start at boot on a host that allows `crontab`
 and supports `@reboot`, add `-reboot` to the install command. This is optional.
 

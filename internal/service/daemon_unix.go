@@ -70,9 +70,9 @@ func (s *system) daemonLogs(follow bool) []string {
 	return append(args, s.configDir()+"/vlan.log")
 }
 
-func (s *system) installDaemon() error {
+func (s *system) installDaemon(host string) error {
 	if !s.daemon() {
-		if err := WriteFile(s.path(s.marker()), []byte(s.machine()), 0o600); err != nil {
+		if err := WriteFile(s.path(s.marker()), []byte(host), 0o600); err != nil {
 			return err
 		}
 		if err := s.removeFile(s.definition(Node)); err != nil {
