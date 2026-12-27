@@ -759,6 +759,9 @@ func (n *Node) chooseServerAddr(now time.Time) {
 		if !n.answeredBy[addr].Before(n.lastRegister) {
 			n.cfg.Log.Info("using another address of the server", "address", addr)
 			n.serverUsed = addr
+			if n.self.Relay {
+				n.registerSoon(registerRetry) // tell the server which return path works
+			}
 			return
 		}
 	}
@@ -939,6 +942,9 @@ func (n *Node) handleRegistered(r wire.Registered) {
 		n.answeredBy[answered.to] = n.lastAck
 		if !n.serverUsed.IsValid() {
 			n.serverUsed = answered.to
+			if r.Relay && len(n.serverAddrs) > 1 {
+				n.registerSoon(registerRetry) // the first request may have taken a one-way path
+			}
 		}
 	}
 	// The answer over the other address family may still come.
@@ -1316,7 +1322,9 @@ func (n *Node) register(now time.Time) {
 		n.lastTime = max(n.lastTime+1, now.UnixNano())
 		n.unanswered = append(n.unanswered, registration{n.lastTime, addr, now})
 		n.unanswered = n.unanswered[max(0, len(n.unanswered)-maxUnanswered):]
-		packet, err := n.server.SealJSON(wire.TypeRegister, wire.Register{Time: n.lastTime, Endpoints: endpoints})
+		packet, err := n.server.SealJSON(wire.TypeRegister, wire.Register{
+			Time: n.lastTime, Endpoints: endpoints, Preferred: n.self.Relay && addr == n.serverUsed,
+		})
 		if err != nil {
 			n.cfg.Log.Error("encode failed", "err", err)
 			return

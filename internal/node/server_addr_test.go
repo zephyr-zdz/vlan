@@ -3,6 +3,7 @@ package node_test
 import (
 	"encoding/binary"
 	"errors"
+	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -38,9 +39,13 @@ type arrival struct {
 }
 
 func newDual(network *simnet.Network) *dual {
+	return dualAt(network, server4.Addr(), server6.Addr())
+}
+
+func dualAt(network *simnet.Network, v4, v6 netip.Addr) *dual {
 	d := &dual{in: make(chan arrival), closed: make(chan struct{}), via: map[netip.AddrPort]*simnet.Host{}}
-	for i, addr := range []netip.AddrPort{server4, server6} {
-		h := network.Host(addr.Addr().String(), simnet.Open)
+	for i, addr := range []netip.Addr{v4, v6} {
+		h := network.Host(addr.String(), simnet.Open)
 		d.hosts[i] = h
 		go func() {
 			for {
@@ -65,8 +70,12 @@ func newDual(network *simnet.Network) *dual {
 }
 
 func (d *dual) ReadFromUDPAddrPort(buf []byte) (int, netip.AddrPort, error) {
-	a := <-d.in
-	return copy(buf, a.data), a.from, a.err
+	select {
+	case a := <-d.in:
+		return copy(buf, a.data), a.from, a.err
+	case <-d.closed:
+		return 0, netip.AddrPort{}, net.ErrClosed
+	}
 }
 
 func (d *dual) WriteToUDPAddrPort(data []byte, to netip.AddrPort) (int, error) {
@@ -83,6 +92,52 @@ func (d *dual) SetReadDeadline(at time.Time) error {
 func (d *dual) Close() error {
 	d.once.Do(func() { close(d.closed) })
 	return errors.Join(d.hosts[0].Close(), d.hosts[1].Close())
+}
+
+type dualClient struct{ *dual }
+
+func (d dualClient) WriteToUDPAddrPort(data []byte, to netip.AddrPort) (int, error) {
+	if to.Addr().Is6() {
+		return d.hosts[1].WriteToUDPAddrPort(data, to)
+	}
+	return d.hosts[0].WriteToUDPAddrPort(data, to)
+}
+
+// The faster registration arrives first but only the other route carries replies.
+func TestRelayWithOneWayIPv4(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var network simnet.Network
+		v6 := netip.MustParseAddr("2001:db8::2")
+		network.SetLatency(func(from, to netip.Addr) time.Duration {
+			if from.Is6() || to.Is6() {
+				return 50 * time.Millisecond
+			}
+			return 10 * time.Millisecond
+		})
+		network.SetDrop(func(from, to netip.AddrPort) bool {
+			if from == server4 && to.Addr() == hostB || from.Addr() == hostA && to == server6 {
+				return true
+			}
+			return from != server4 && to != server4 && from != server6 && to != server6
+		})
+		var arrived atomic.Bool
+		nodes := startWith(t, options{
+			serverRelays: true,
+			resolve:      func() []netip.AddrPort { return []netip.AddrPort{server4, server6} },
+			onTunnel: func(i int, _ []byte, _ node.Source) {
+				if i == 1 {
+					arrived.Store(true)
+				}
+			},
+		}, newDual(&network), server4, network.Host(hostA.String(), simnet.Open), dualClient{dualAt(&network, hostB, v6)})
+		time.Sleep(8 * time.Second)
+		wantPath(t, nodes[0], node.PathRelay)
+		nodes[0].SendTunnel(path(t, nodes[0], "n1").Key, [][]byte{append([]byte{4}, make([]byte, 40)...)})
+		time.Sleep(time.Second)
+		if !arrived.Load() {
+			t.Fatal("the server did not forward over the working return path")
+		}
+	})
 }
 
 // Two devices reach each other only through the server, one of whose addresses may not

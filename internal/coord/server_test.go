@@ -164,6 +164,75 @@ func TestIntroducesPeersAndRelays(t *testing.T) {
 	}
 }
 
+func TestDualStackRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, a, b, keyB := setup(t)
+		var conn recorder
+		s.handle(&conn, addrA, register(t, a, 1))
+		v6 := netip.MustParseAddrPort("[2001:db8::2]:6000")
+		var seq int64
+		announce := func(src netip.AddrPort) {
+			t.Helper()
+			seq++
+			conn.sent = nil
+			s.handle(&conn, src, register(t, b, seq))
+			// Both the acknowledgement and the peer list take the return path.
+			if len(conn.sent) < 2 || conn.sent[0].to != src || conn.sent[1].to != src {
+				t.Fatalf("missing reply to %v", src)
+			}
+		}
+		check := func(want netip.AddrPort) {
+			t.Helper()
+			conn.sent = nil
+			inner := a.Seal(wire.TypePing, nil)
+			s.handle(&conn, addrA, a.Seal(wire.TypeRelay, wire.RelayBody(keyB, inner)))
+			message := append([]byte{4}, make([]byte, 40)...)
+			s.handle(&conn, addrA, a.SealTunnel(wire.TypeRelay, keyB, message))
+			if len(conn.sent) != 2 {
+				t.Fatalf("forwarded %d packets, want 2", len(conn.sent))
+			}
+			for _, p := range conn.sent {
+				if p.to != want {
+					t.Errorf("forwarded to %v, want %v", p.to, want)
+				}
+			}
+		}
+
+		announce(addrB)
+		announce(v6)
+		check(addrB)
+		time.Sleep(25 * time.Second)
+		announce(v6)
+		check(addrB)
+		rebound := netip.AddrPortFrom(addrB.Addr(), 6001)
+		announce(rebound)
+		check(rebound)
+		time.Sleep(25 * time.Second)
+		announce(v6)
+		time.Sleep(6 * time.Second) // IPv4 has missed a registration
+		check(v6)
+		announce(rebound)
+		check(v6)
+
+		// New nodes can say which family actually delivered their replies.
+		seq++
+		preferred, err := b.SealJSON(wire.TypeRegister, wire.Register{Time: seq, Preferred: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.handle(&conn, rebound, preferred)
+		announce(v6)
+		check(rebound)
+		s.handle(&conn, addrB, preferred) // stale registration cannot move the port
+		check(rebound)
+
+		time.Sleep(onlineFor)
+		s.handle(&conn, addrA, register(t, a, 2))
+		announce(v6)
+		check(v6)
+	})
+}
+
 func TestNewRejectsBadMembership(t *testing.T) {
 	id, k1, k2 := newID(t), newID(t).Public(), newID(t).Public()
 	ip := netip.MustParseAddr

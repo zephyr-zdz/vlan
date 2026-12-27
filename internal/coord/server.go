@@ -22,6 +22,8 @@ import (
 const (
 	// onlineFor covers three missed registrations.
 	onlineFor = 80 * time.Second
+	// Allow five seconds of jitter on the 25-second registration interval.
+	relayFreshFor = 30 * time.Second
 	// maxLocalEndpoints bounds what one node can make the others probe.
 	maxLocalEndpoints = 12
 	unknownInterval   = 30 * time.Second
@@ -58,10 +60,12 @@ type Config struct {
 
 type member struct {
 	NodeConfig
-	channel  *wire.Channel
-	lastSeen time.Time
-	addr     netip.AddrPort // source of the latest registration
-	local    []netip.AddrPort
+	channel   *wire.Channel
+	lastSeen  time.Time
+	addr      netip.AddrPort // source of the latest registration
+	relayAddr netip.AddrPort // source selected for relaying
+	relaySeen time.Time      // latest registration on that family
+	local     []netip.AddrPort
 	// Indexed by address family: 0 for IPv4, 1 for IPv6. The two families take
 	// different routes, so ordering is only meaningful within one of them.
 	observed [2]netip.AddrPort
@@ -204,7 +208,7 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 		to := s.members[key]
 		origin, sealed := wire.Sender(inner)
 		if ok && sealed && origin == from.PublicKey && to != nil && to != from && to.online() {
-			s.write(conn, to.addr, to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
+			s.write(conn, to.relayTarget(), to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
 		}
 	}
 }
@@ -222,8 +226,17 @@ func (s *Server) relayTunnel(conn Conn, from *member, frame []byte) {
 	typ, key, message, ok := from.channel.OpenTunnel(frame)
 	to := s.members[key]
 	if ok && typ == wire.TypeRelay && to != nil && to != from && to.online() {
-		s.write(conn, to.addr, to.channel.SealTunnel(wire.TypeRelayed, from.PublicKey, message))
+		s.write(conn, to.relayTarget(), to.channel.SealTunnel(wire.TypeRelayed, from.PublicKey, message))
 	}
+}
+
+// A registration over the other family can arrive before the usual one. Keep
+// using the same family until it misses a refresh or the node chooses another.
+func (m *member) relayTarget() netip.AddrPort {
+	if time.Since(m.relaySeen) > relayFreshFor && m.lastSeen.After(m.relaySeen) {
+		m.relayAddr, m.relaySeen = m.addr, m.lastSeen
+	}
+	return m.relayAddr
 }
 
 func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Register) {
@@ -243,6 +256,9 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	m.lastTime[family] = r.Time
 	m.lastSeen = time.Now()
 	m.addr = src
+	if !wasOnline || r.Preferred || m.relayAddr.Addr().Is6() == src.Addr().Is6() {
+		m.relayAddr, m.relaySeen = src, m.lastSeen
+	}
 	m.observed[family] = src
 	m.local = m.local[:0]
 	for _, e := range r.Endpoints {
