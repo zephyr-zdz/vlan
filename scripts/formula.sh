@@ -120,7 +120,7 @@ class Vlan < Formula
     text = <<~EOS
       To add this device to a virtual LAN, run this in an empty directory:
         vlan init node SERVER-KEY@ADDRESS
-        sudo vlan service install
+        sudo #{command} service install
 
       The background service runs a copy of its own, which only administrators can
       change. "brew upgrade" does not update that one. This updates everything:
