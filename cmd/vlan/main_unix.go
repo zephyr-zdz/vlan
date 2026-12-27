@@ -12,11 +12,14 @@ import (
 )
 
 func supervise(program func(context.Context) error) error {
-	if len(os.Args) == 2 && service.Daemon() {
+	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case "_boot":
 			return service.Boot()
 		case "_supervise":
+			if !service.Daemon() {
+				return interactive(program)
+			}
 			syscall.Umask(0o077)
 			log, err := openLog(filepath.Join(filepath.Dir(service.ConfigFile(service.Node)), "vlan.log"))
 			if err != nil {

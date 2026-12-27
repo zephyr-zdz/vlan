@@ -94,7 +94,7 @@ const machineID = "/etc/machine-id"
 func (s *system) belongsHere() bool {
 	if s.daemon() {
 		id, err := os.ReadFile(s.path(s.marker()))
-		return err == nil && string(id) == s.machine()
+		return err == nil && len(id) != 0 && string(id) == s.machine()
 	}
 	definition, err := os.ReadFile(s.path(s.definition(Node)))
 	if err != nil {
@@ -109,13 +109,7 @@ func (s *system) belongsHere() bool {
 }
 
 // machine returns the ID of the machine, or nothing if it has none.
-func (s *system) machine() string {
-	id, err := os.ReadFile(s.path(machineID))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(id))
-}
+func (s *system) machine() string { return control.MachineID(s.path(machineID)) }
 
 // Linger lets the service of the user run without a login, from the start of the machine.
 // Whether users may allow that themselves is up to the machine.
@@ -362,6 +356,7 @@ func (s *system) install(o Options) error {
 		return err
 	}
 	standalone := false
+	var host string
 	if s.home != "" { // where others could look into it
 		if err := os.MkdirAll(s.path(s.configDir()), 0o700); err != nil {
 			return err
@@ -381,6 +376,10 @@ func (s *system) install(o Options) error {
 		standalone, err = s.useDaemon()
 		if err != nil {
 			return err
+		}
+		host = s.machine()
+		if standalone && host == "" {
+			return errors.New("the standalone user node requires a machine ID in /etc/machine-id; check with the administrator")
 		}
 	}
 	dirs := []string{s.configDir(), filepath.Dir(s.program())}
@@ -404,14 +403,14 @@ func (s *system) install(o Options) error {
 		}
 	}
 	if standalone {
-		return s.installDaemon()
+		return s.installDaemon(host)
 	}
 	text := unit(o)
 	switch {
 	case s.goos == "darwin":
 		text = plist(o)
 	case s.home != "":
-		text = userUnit(s.machine())
+		text = userUnit(host)
 	}
 	installed := s.installed(o.Role)
 	if err := WriteFile(s.path(s.definition(o.Role)), []byte(text), 0o644); err != nil {

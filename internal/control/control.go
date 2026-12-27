@@ -82,6 +82,17 @@ func chooseSocket(system, own string) string {
 	return system
 }
 
+// MachineID reads a Linux machine ID. An uninitialized image has no identity
+// with which to claim an installation in a shared home directory.
+func MachineID(path string) string {
+	data, err := os.ReadFile(path)
+	id := strings.TrimSpace(string(data))
+	if err != nil || id == "uninitialized" {
+		return ""
+	}
+	return id
+}
+
 // userSocket returns the socket for a node that an ordinary user runs. On Linux it is in a
 // directory that belongs to this machine, because some machines share the home directory.
 func userSocket() (string, error) {
@@ -91,10 +102,12 @@ func userSocket() (string, error) {
 		if home, err := os.UserHomeDir(); err == nil {
 			dir := filepath.Join(home, ".config", "vlan")
 			if id, err := os.ReadFile(filepath.Join(dir, "daemon")); err == nil {
-				machine, _ := os.ReadFile("/etc/machine-id")
-				if string(id) == strings.TrimSpace(string(machine)) {
-					return filepath.Join(dir, "control.sock"), nil
+				if len(id) == 0 || string(id) != MachineID("/etc/machine-id") {
+					return "", errors.New("cannot confirm that the standalone node belongs to this machine")
 				}
+				return filepath.Join(dir, "control.sock"), nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", err
 			}
 		}
 	}

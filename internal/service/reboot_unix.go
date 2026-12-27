@@ -36,12 +36,24 @@ func Boot() error {
 	if err != nil {
 		return err
 	}
-	release, err := LockConfig(s.marker())
+	return s.boot()
+}
+
+func (s *system) boot() error {
+	// A stale entry can run after uninstall or on a different host. Do not
+	// create a lock there. Recheck after waiting for a concurrent uninstall.
+	enabled := func() bool {
+		return s.daemon() && s.belongsHere() && exists(s.path(s.marker()+".cron"))
+	}
+	if !enabled() {
+		return nil
+	}
+	release, err := LockConfig(s.path(s.marker()))
 	if err != nil {
 		return err
 	}
 	defer release()
-	if !s.daemon() || !s.belongsHere() || !exists(s.marker()+".cron") {
+	if !enabled() {
 		return nil
 	}
 	return s.restartDaemon()
