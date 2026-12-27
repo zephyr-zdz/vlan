@@ -119,6 +119,9 @@ func (w Way) lookup(ctx context.Context, s system, network, host string) ([]neti
 	if past, problem := s.lookupPast(ctx, w.Bypass, network, host); problem == nil && len(past) > 0 {
 		return past, nil
 	}
+	if slices.ContainsFunc(ips, func(ip netip.Addr) bool { return fakeRange.Contains(ip.Unmap()) }) {
+		return nil, errors.New("the proxy made up the address of " + host + ", and no DNS server past it answers")
+	}
 	return ips, err // perhaps a name that only the VPN knows
 }
 
@@ -138,6 +141,7 @@ type Keeper struct {
 	held    string    // the interface on which nobody answered
 	holdEnd time.Time
 	problem string // the latest one, to report it only once
+	bound   bool   // whether the socket is tied to an interface
 
 	mu      sync.Mutex
 	way     Way
@@ -227,13 +231,19 @@ func (k *Keeper) check(now time.Time) {
 		way.Bypass = ""
 	}
 	// Bind again each time, because an interface can come back under the same name.
-	if way.Bypass != "" || old.Bypass != "" {
+	if way.Bypass != "" || k.bound {
 		problem := ""
 		if err := k.system.bind(way.Bypass); err != nil {
 			problem, way.Bypass = err.Error(), ""
 			if problem != k.problem {
 				k.Log.Warn("cannot go past the VPN or proxy", "proxy", way.Proxy, "err", err)
 			}
+			// The socket may still be tied to the interface before.
+			if k.bound && k.system.bind("") == nil {
+				k.bound = false
+			}
+		} else {
+			k.bound = way.Bypass != ""
 		}
 		k.problem = problem
 	}

@@ -148,6 +148,31 @@ func TestKeeperChangesNothing(t *testing.T) {
 	}
 }
 
+// TestKeeperLetsGo does not leave the socket tied to an interface when another one fails.
+func TestKeeperLetsGo(t *testing.T) {
+	for _, stuck := range []bool{false, true} { // whether letting go fails at first too
+		m := newMachine()
+		m.proxy = "utun7"
+		tied, broken := "", false
+		m.system.bind = func(name string) error {
+			if broken && (name != "" || stuck) {
+				return errors.New("no")
+			}
+			tied = name
+			return nil
+		}
+		m.after(0)
+		m.network, broken = "en5", true
+		if way := m.after(checkEvery); way.Bypass != "" || !stuck && tied != "" {
+			t.Errorf("stuck %v: %+v, tied to %q", stuck, way, tied)
+		}
+		m.proxy, broken = "", false
+		if way := m.after(checkEvery); way != (Way{}) || tied != "" {
+			t.Errorf("stuck %v, after the proxy: %+v, tied to %q", stuck, way, tied)
+		}
+	}
+}
+
 func TestLookup(t *testing.T) {
 	past := Way{"utun7", "en0"}
 	no := errors.New("no such host")
@@ -162,6 +187,7 @@ func TestLookup(t *testing.T) {
 		"no proxy":              {Way{}, "vps.example.com", []netip.Addr{inside}, nil, []netip.Addr{server}, inside},
 		"real answer":           {past, "vps.example.com", []netip.Addr{server}, nil, nil, server},
 		"made-up answer":        {past, "vps.example.com", []netip.Addr{fake}, nil, []netip.Addr{server}, server},
+		"made up, no other":     {past, "vps.example.com", []netip.Addr{fake}, nil, nil, netip.Addr{}},
 		"no answer":             {past, "vps.example.com", nil, no, []netip.Addr{server}, server},
 		"known only to the VPN": {past, "vps.corp", []netip.Addr{inside}, nil, nil, inside},
 		"address":               {past, "10.1.2.3", []netip.Addr{inside}, nil, []netip.Addr{server}, inside},

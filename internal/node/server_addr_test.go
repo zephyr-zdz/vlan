@@ -186,3 +186,29 @@ func TestRelayAfterServerMoves(t *testing.T) {
 		wantPath(t, nodes[0], node.PathRelay)
 	})
 }
+
+// TestMovedResolvesAgain gives a node an address of the server that does not work, like one
+// that a proxy made up, and the right one only after the node has moved.
+func TestMovedResolvesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var network simnet.Network
+		var right atomic.Bool
+		nodes := startWith(t, options{resolve: func() []netip.AddrPort {
+			if right.Load() {
+				return []netip.AddrPort{server4}
+			}
+			return []netip.AddrPort{netip.MustParseAddrPort("198.18.0.7:1000")}
+		}}, network.Host(server4.Addr().String(), simnet.Open), server4, network.Host("198.51.100.1", simnet.PortRestricted))
+		time.Sleep(5 * time.Second)
+		right.Store(true)
+		time.Sleep(5 * time.Second)
+		if nodes[0].Status().Connected {
+			t.Fatal("looked the server up without a reason")
+		}
+		nodes[0].Moved()
+		time.Sleep(time.Second)
+		if !nodes[0].Status().Connected {
+			t.Error("still uses the address from before")
+		}
+	})
+}
