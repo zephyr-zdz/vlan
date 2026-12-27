@@ -685,6 +685,12 @@ each peer, only in memory, with names but without keys, addresses or traffic. A 
 addresses of the direct path does not count. `vlan-ui` draws it, and exports it with numbers
 instead of names.
 
+The same ten-minute window keeps up to 100 network rechecks for the whole node
+(#34). The optional `rechecks` array contains only `time` and `reason` (`route`,
+`link` or `wake`), oldest first, including in the redacted export. No interface
+or Wi-Fi names are recorded. The timeline marks each check once per time axis,
+even if all peers stayed on their previous paths.
+
 Expected result by NAT type, which the simulated-network tests check:
 
 | A | B | Path |

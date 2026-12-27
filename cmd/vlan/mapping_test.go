@@ -6,6 +6,7 @@ import (
 
 	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/underlay"
 )
 
 func TestDescribeMappings(t *testing.T) {
@@ -29,5 +30,22 @@ func TestDescribeMappings(t *testing.T) {
 		if got := peers[0].NameState; got != tc.state {
 			t.Errorf("got %q, want %q", got, tc.state)
 		}
+	}
+}
+
+func TestRecheckPaths(t *testing.T) {
+	var n node.Node
+	withdrawn := false
+	recheckPaths(&n, func() {
+		if len(n.History().Rechecks) != 0 {
+			t.Fatal("node rechecked before mapping withdrawal")
+		}
+		withdrawn = true
+	}, underlay.RouteChanged)
+	recheckPaths(&n, nil, underlay.LinkChanged)
+	recheckPaths(&n, nil, underlay.Woke)
+	got := n.History().Rechecks
+	if !withdrawn || len(got) != 3 || got[0].Reason != "route" || got[1].Reason != "link" || got[2].Reason != "wake" {
+		t.Fatalf("withdrawn=%v, rechecks=%+v", withdrawn, got)
 	}
 }

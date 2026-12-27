@@ -273,6 +273,14 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 	return server.Serve(ctx, conn)
 }
 
+// Withdraw the old mapping before the node can register on the new network.
+func recheckPaths(n *node.Node, withdraw func(), reason underlay.NetworkChange) {
+	if withdraw != nil {
+		withdraw()
+	}
+	n.Recheck(string(reason))
+}
+
 func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger) error {
 	config := nodeConfig{Listen: ":0"}
 	if err := loadConfig(path, &config); err != nil {
@@ -409,21 +417,19 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		func() error { return control.Serve(ctx, listener, source) },
 		func() error { return n.Run(ctx, conn) },
 	}
-	var keeper *upnp.Keeper
+	var withdraw func()
 	if !config.NoUPnP {
-		keeper = &upnp.Keeper{
+		keeper := &upnp.Keeper{
 			Port: port, Opened: n.SetMapped, Log: log,
 			Local: func() []netip.AddrPort { return node.InterfaceEndpoints(port, n.Status().Network) },
 		}
+		withdraw = keeper.Moved
 		parts = append(parts, func() error { keeper.Run(ctx); return nil })
 	}
 	parts = append(parts, func() error {
 		monitor.Run(ctx, func(reason underlay.NetworkChange) {
 			log.Debug("rechecking network paths", "reason", reason)
-			if keeper != nil {
-				keeper.Moved()
-			}
-			n.Moved()
+			recheckPaths(n, withdraw, reason)
 		})
 		return nil
 	})

@@ -157,3 +157,60 @@ func TestRedactedHistory(t *testing.T) {
 		t.Error("the original changed")
 	}
 }
+
+func TestRecheckHistory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var n node.Node
+		n.Moved()
+		n.Recheck("private-ssid")
+		if data, err := json.Marshal(n.History()); err != nil || strings.Contains(string(data), "rechecks") {
+			t.Fatalf("unexpected history %s, %v", data, err)
+		}
+		n.Recheck("link")
+		start := time.Now()
+		for range 100 {
+			time.Sleep(time.Second)
+			n.Recheck("route")
+		}
+		h := n.History()
+		if len(h.Rechecks) != 100 || h.Rechecks[0].Time != start.Add(time.Second) || h.Rechecks[99].Time != time.Now() {
+			t.Fatalf("wrong retention: %+v", h.Rechecks)
+		}
+		h.Rechecks[0].Reason = "private-ssid"
+		export := h.Redacted()
+		if len(export.Rechecks) != 99 || export.Rechecks[0].Reason != "route" || h.Rechecks[0].Reason != "private-ssid" ||
+			n.History().Rechecks[0].Reason != "route" {
+			t.Fatal("redaction leaked a label or modified the original history")
+		}
+		time.Sleep(10 * time.Minute)
+		if len(n.History().Rechecks) != 1 {
+			t.Fatal("expected only the event at the window boundary")
+		}
+		time.Sleep(time.Second)
+		if len(n.History().Rechecks) != 0 {
+			t.Fatal("expired event retained")
+		}
+	})
+}
+
+func TestRecheckActiveRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		trio := newTrio(t)
+		trio.network.SetDrop(between)
+		time.Sleep(3500 * time.Millisecond)
+		trio.want(node.PathRelay)
+		n := trio.nodes[0]
+		before := history(t, n, "n1")
+		n.Recheck("wake")
+		if gap, loss := trio.echo(time.Second); gap != 0 || loss != 0 {
+			t.Fatalf("relay interrupted for %v, loss %v", gap, loss)
+		}
+		trio.want(node.PathRelay)
+		if !slices.Equal(before.Changes, history(t, n, "n1").Changes) {
+			t.Error("recheck added a path change")
+		}
+		if got := n.History().Redacted().Rechecks; len(got) != 1 || got[0].Reason != "wake" {
+			t.Errorf("rechecks across two peers: %+v", got)
+		}
+	})
+}

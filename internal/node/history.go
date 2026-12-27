@@ -61,15 +61,42 @@ type PeerHistory struct {
 	Samples []Sample `json:"samples"`
 }
 
+// Recheck records a node-wide check, independent of any peer changing paths.
+type Recheck struct {
+	Time   time.Time `json:"time"`
+	Reason string    `json:"reason"`
+}
+
+func knownRecheck(reason string) bool {
+	switch reason {
+	case "route", "link", "wake":
+		return true
+	}
+	return false
+}
+
+func (n *Node) trimRechecks(from time.Time) {
+	i := 0
+	for i < len(n.rechecks) && (n.rechecks[i].Time.Before(from) || len(n.rechecks)-i > maxChanges) {
+		i++
+	}
+	n.rechecks = slices.Delete(n.rechecks, 0, i)
+}
+
 // History covers the time from From to To.
 type History struct {
-	From  time.Time     `json:"from"`
-	To    time.Time     `json:"to"`
-	Peers []PeerHistory `json:"peers"` // sorted by name
+	From     time.Time     `json:"from"`
+	To       time.Time     `json:"to"`
+	Peers    []PeerHistory `json:"peers"` // sorted by name
+	Rechecks []Recheck     `json:"rechecks,omitempty"`
 }
 
 // Redacted returns a copy without the names of the devices, to show to others.
 func (h History) Redacted() History {
+	// The UI may be exporting history from a different version.
+	h.Rechecks = slices.DeleteFunc(slices.Clone(h.Rechecks), func(r Recheck) bool {
+		return !knownRecheck(r.Reason)
+	})
 	names := map[string]string{}
 	for i, p := range h.Peers {
 		names[p.Name] = fmt.Sprint("device-", i+1)
@@ -109,6 +136,8 @@ func (n *Node) History() History {
 	if h.From.Before(n.started) {
 		h.From = n.started
 	}
+	n.trimRechecks(h.From)
+	h.Rechecks = slices.Clone(n.rechecks)
 	for _, p := range n.peers {
 		n.choose(p, now) // the path may have expired since the last tick
 		p.forget(now)
