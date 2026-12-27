@@ -47,7 +47,9 @@ func testMeteredRelay(t *testing.T, reason string) {
 		if err := allowance.Create(path, scope); err != nil {
 			t.Fatal(err)
 		}
-		p, err := allowance.Open(path, scope, new(uint64(64<<10)))
+		// Both scenarios compare hourly charges with counters for the entire run.
+		start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		p, err := allowance.OpenAtForTest(path, scope, new(uint64(64<<10)), start)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,10 +59,6 @@ func testMeteredRelay(t *testing.T, reason string) {
 				t.Error(err)
 			}
 		})
-	}
-	// Keep the short cap-crossing check within one UTC accounting hour.
-	if left := time.Until(time.Now().Truncate(time.Hour).Add(time.Hour)); reason == "limit" && left < 30*time.Second {
-		time.Sleep(left)
 	}
 	m := startConfigured(t, configure, sim.Host("203.0.113.1", simnet.Open), serverAddr,
 		sim.Host(a.String(), simnet.Open), sim.Host(b.String(), simnet.Open),

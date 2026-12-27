@@ -53,6 +53,18 @@ func Open(path string, scope Scope, hourly *uint64) (*Policy, error) {
 		r: r, limit: limit, charged: r.Reserved}, nil
 }
 
+// OpenAtForTest starts the ledger clock at the given instant for cross-package
+// tests that must run network timers in real time.
+func OpenAtForTest(path string, scope Scope, hourly *uint64, at time.Time) (*Policy, error) {
+	p, err := Open(path, scope, hourly)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	p.now = func() time.Time { return at.Add(time.Since(start)) }
+	return p, nil
+}
+
 // Requests coalesces refill requests for a caller-owned worker. Call Refresh
 // on each notification outside the node lock. StatusFor can prime a cold grant.
 func (p *Policy) Requests() <-chan struct{} { return p.wake }
