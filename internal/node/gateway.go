@@ -126,12 +126,17 @@ func (n *Node) GatewayGrants() []GatewayGrant {
 	return out
 }
 
+type gatewayPath struct {
+	server, observed netip.AddrPort
+}
+
 // All gateway state except grantLife is serialized by Node.mu.
 type gateway struct {
 	changed                      chan struct{}
 	active                       map[wire.Key]GatewayGrant
 	query                        wire.GatewayQuery
-	server, observed             netip.AddrPort
+	server                       netip.AddrPort
+	paths                        [2]gatewayPath
 	floor                        int64 // only registrations sent after the last reset
 	registered, sent, last, next time.Time
 }
@@ -169,6 +174,7 @@ func (g *gateway) clear() {
 		g.drop(k)
 	}
 	g.server = netip.AddrPort{}
+	g.paths = [2]gatewayPath{}
 	g.sent = time.Time{}
 }
 
@@ -207,12 +213,23 @@ func (n *Node) bindGateway(r registration, src netip.AddrPort, packet []byte) {
 		g.clear()
 		return
 	}
+	// Both families can legitimately apply in a single registration round.
+	// Replace the pending query every time, but compare endpoint changes
+	// only within a family. A different resolved address set resets both.
+	family := 0
+	if src.Addr().Is6() {
+		family = 1
+	}
+	path := gatewayPath{src, s.Observed}
+	old := g.paths[family]
+	rebound := old.server.IsValid() && old != path
+	g.paths[family] = path
 	for k, a := range g.active {
-		if g.server != src || g.observed != s.Observed || a.Local != s.IP || a.Network != s.Network || !s.Members.Contains(k) {
+		if rebound || a.Local != s.IP || a.Network != s.Network || !s.Members.Contains(k) {
 			g.drop(k)
 		}
 	}
-	g.server, g.observed, g.registered = src, s.Observed, r.at
+	g.server, g.registered = src, r.at
 	g.query.Binding = sha256.Sum256(packet)
 	g.sent = time.Time{}
 	g.next = g.last.Add(time.Second)
@@ -249,7 +266,8 @@ func (n *Node) queryGateway(now time.Time) {
 	default:
 	}
 	if n.restored || grantRemaining(g.registered, gatewayBinding, now) <= 0 {
-		n.resetGateway()
+		// A newer registration may already be in flight at expiry.
+		g.clear()
 		return
 	}
 	for k, a := range g.active {

@@ -475,18 +475,23 @@ func TestGatewayFamilies(t *testing.T) {
 		f := grants(t, 1)
 		v6 := netip.MustParseAddrPort("[2001:db8::1]:1000")
 		f.serverAddrs = append(f.serverAddrs, v6)
-		f.register(time.Now())
-		f.r.Time = f.unanswered[0].time
-		v4packet, err := f.channel.SealJSON(wire.TypeRegistered, f.r)
-		if err != nil {
-			t.Fatal(err)
+		round := func() ([]byte, []byte) {
+			f.r.Observed = netip.MustParseAddrPort("192.0.2.2:2000")
+			f.register(time.Now())
+			f.r.Time = f.unanswered[0].time
+			v4packet, err := f.channel.SealJSON(wire.TypeRegistered, f.r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.r.Time = f.unanswered[1].time
+			f.r.Observed = netip.MustParseAddrPort("[2001:db8::2]:2000")
+			v6packet, err := f.channel.SealJSON(wire.TypeRegistered, f.r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v4packet, v6packet
 		}
-		f.r.Time = f.unanswered[1].time
-		f.r.Observed = netip.MustParseAddrPort("[2001:db8::2]:2000")
-		v6packet, err := f.channel.SealJSON(wire.TypeRegistered, f.r)
-		if err != nil {
-			t.Fatal(err)
-		}
+		v4packet, v6packet := round()
 		f.handle(v6, v6packet)
 		f.handle(f.addr, v4packet)
 		f.addr = v6
@@ -507,6 +512,32 @@ func TestGatewayFamilies(t *testing.T) {
 		}
 		f.handle(v6, reply)
 		a := f.GatewayGrants()[0]
+		// The first family can also answer before the higher sequence
+		// number. Both registrations apply, but the assignment is unchanged.
+		time.Sleep(5 * time.Second)
+		v4packet, v6packet = round()
+		f.handle(f.serverAddrs[0], v4packet)
+		if !a.Valid() {
+			t.Fatal("first family rotated live assignment")
+		}
+		f.addr = f.serverAddrs[0]
+		v4query := f.ask(t)
+		deny := f.channel.Seal(wire.TypeGatewayGrant, v4query.Body([]wire.GatewayAccess{{}}))
+		f.handle(v6, v6packet)
+		f.handle(f.addr, deny)
+		if !a.Valid() {
+			t.Fatal("stale family revoked assignment")
+		}
+		f.addr = v6
+		time.Sleep(time.Second)
+		next := f.ask(t)
+		if next.Binding != sha256.Sum256(v6packet) {
+			t.Fatal("wrong latest binding")
+		}
+		f.handle(v6, f.reply(next))
+		if !a.Valid() || f.GatewayGrants()[0].Done != a.Done {
+			t.Fatal("dual-stack renewal rotated assignment")
+		}
 		f.Moved()
 		revoked(t, a)
 		f.handle(v6, reply)
@@ -544,6 +575,28 @@ func TestGatewayRestart(t *testing.T) {
 		b := f.GatewayGrants()
 		if len(b) != 1 || b[0].Done == a.Done {
 			t.Fatal("missing new generation")
+		}
+	})
+}
+
+func TestGatewayRecoveryAtExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := grants(t, 1)
+		f.bind(t)
+		time.Sleep(32*time.Second - time.Millisecond)
+		pending := f.registrationPacket(t)
+		time.Sleep(time.Millisecond)
+		f.queryGateway(time.Now())
+		if f.gateway.server.IsValid() {
+			t.Fatal("old binding did not expire")
+		}
+		f.handle(f.addr, pending)
+		if !f.gateway.server.IsValid() {
+			t.Fatal("old expiry discarded fresh registration")
+		}
+		f.handle(f.addr, f.reply(f.ask(t)))
+		if len(f.GatewayGrants()) != 1 {
+			t.Fatal("did not recover immediately")
 		}
 	})
 }

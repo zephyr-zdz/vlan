@@ -76,8 +76,12 @@ clock correction cannot be reliably detected by clocks alone. A network
 recheck revokes grants. No remote clock comparison is required.
 
 Denial, removal, conflicting assignments, coordinator goodbye, endpoint
-changes (including a family switch), shutdown and expiry end affected
-grants. An unchanged short-ID list cannot prove absence of a replacement
+changes within a family, shutdown and expiry end affected grants.
+Each applied registration replaces the pending challenge. IPv4 and IPv6
+observations are tracked separately so both can renew the same assignment
+without revoking it. Changing the resolved address set resets both families.
+
+An unchanged short-ID list cannot prove absence of a replacement
 across server restarts. Without a timely notification, revocation during
 a partition can take up to the remaining lease. Expiry callbacks can run
 late when suspended, so a consumer must also check validity on use.
