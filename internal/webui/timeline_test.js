@@ -85,7 +85,7 @@ test("no matching through expired, missing, ambiguous or replaced history", () =
 });
 
 const clients = [["en", "http:"], ["zh-CN", "http:"], ["en", "mygo:"]];
-for (const [language, protocol] of clients) test(language + " " + protocol + " download policy", () => {
+for (const [language, protocol] of clients) test(language + " " + protocol + " download policy", async () => {
   const handlers = {}, downloads = [];
   const element = () => ({
     dataset: {}, children: [], setAttribute() {}, append() {}, addEventListener() {},
@@ -139,6 +139,17 @@ views.devices = () => clipControls(chosenPeer());
   vm.runInContext("show({ ...status, peers: [] }, history)", context);
   click("download");
   assert.equal(vm.runInContext("mark === null && confirmedHistory === null && history === fixture.history", context), true);
+  // Simulate a failed poll with an active bookmark, then check the retry.
+  vm.runInContext("status = fixture.status; chosen = fixture.peer.key; historyRoster = roster; show(status, history)", context);
+  click("mark");
+  assert.ok(vm.runInContext("mark", context));
+  let retry;
+  context.fetch = async () => { throw new Error("fixture offline"); };
+  context.setTimeout = (fn) => { retry = fn; };
+  await vm.runInContext("refreshHistory()", context);
+  assert.equal(retry, vm.runInContext("refreshHistory", context));
+  assert.equal(vm.runInContext("chart(chosenPeer(), 88, true)", context), "");
+  assert.equal(vm.runInContext("selection(chosenPeer())", context), null);
   handlers.pagehide();
   assert.equal(vm.runInContext("history", context), null);
   click("download");

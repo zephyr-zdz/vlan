@@ -315,6 +315,7 @@ function latencyTop(samples) {
 
 // chart draws the latency to a device over time, in the style of the path at that time.
 function chart(p, height, full) {
+  if (!history) return "";
   const { changes, samples } = past(p) || { changes: [], samples: [] };
   const top = latencyTop(samples);
   const runs = [];
