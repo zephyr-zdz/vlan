@@ -79,10 +79,10 @@ const (
 	maxHold    = time.Minute
 	forgetHold = 5 * time.Minute
 
-	// Relays that are not in use are probed at these intervals, or as often as
-	// the path in use while that is lossy or missing.
+	// Normal refresh intervals for the coordinator and one measured backup.
+	// Exploration has a separate per-destination schedule in probeMembers.
 	serverScan = 5 * time.Second
-	relayScan  = time.Minute
+	relayScan  = 8 * time.Second // refresh before pathTimeout
 	lossy      = 0.02
 
 	// lossSmoothing is the weight of one probe in the loss estimate.
@@ -369,6 +369,7 @@ func (p *path) cost() time.Duration {
 type probe struct {
 	route route
 	sent  time.Time
+	cold  bool // first probe during an outage, without a path slot yet
 	lost  bool // counted as lost, but may still be answered
 }
 
@@ -394,6 +395,10 @@ type peer struct {
 	active     route
 	punchStart time.Time
 	lastPunch  time.Time
+
+	relayCursor wire.Key
+	lastExplore time.Time
+	demandStart time.Time // first discovery or renewed demand without a route
 
 	lastReflexive time.Time
 
@@ -454,6 +459,7 @@ type Node struct {
 	self         wire.Registered
 	observed     [2]netip.AddrPort // IPv4, IPv6
 	peers        map[wire.Key]*peer
+	relayPool    []wire.Key // eligible first hops shared by all destinations
 	changed      chan struct{}
 	wake         chan struct{} // makes Run look after the paths at once
 
@@ -488,6 +494,9 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	n.mu.Lock()
 	n.runDone = ctx.Done()
 	n.conn, n.started, n.running = conn, time.Now(), true
+	for _, p := range n.peers {
+		p.demandStart = n.started
+	}
 	n.mu.Unlock()
 
 	done := make(chan struct{})
@@ -578,6 +587,7 @@ func (n *Node) Recheck(reason string) {
 	}
 	for _, p := range n.peers {
 		clear(p.probes)
+		p.lastExplore = time.Time{}
 		p.direct.waiting, p.direct.lastPing = time.Time{}, time.Time{}
 		for via, r := range p.relays {
 			r.waiting = time.Time{}
@@ -664,7 +674,11 @@ func (n *Node) SendTunnel(to wire.Key, messages [][]byte) {
 	var addr netip.AddrPort
 	var relay *wire.Channel
 	if p := n.peers[to]; p != nil {
-		if now := time.Now(); now.Sub(p.heard) >= usePing {
+		now := time.Now()
+		if len(messages) > 0 && p.active.kind() == PathNone && now.Sub(p.demandStart) >= punchInterval {
+			p.demandStart = now
+		}
+		if now.Sub(p.heard) >= usePing {
 			n.check(p, now)
 		}
 		switch {
@@ -1099,7 +1113,7 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 			n.cfg.Log.Warn("ignored peer", "name", info.Name, "err", err)
 			return
 		}
-		p = &peer{channel: channel, probes: map[uint64]probe{}, relays: map[wire.Key]*path{},
+		p = &peer{channel: channel, demandStart: now, probes: map[uint64]probe{}, relays: map[wire.Key]*path{},
 			changes: []Change{{Time: now, Path: PathNone, Reason: ReasonNew}}}
 		n.peers[info.Key] = p
 	} else if info.Time <= p.info.Time {
@@ -1200,7 +1214,22 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		p.services, p.os = pong.Services, harmless(pong.OS)
 		p.version, p.country = harmless(pong.Version), harmless(pong.Country)
 		p.handleOffers(pong)
+		if sent.cold && p.relays[sent.route.via] == nil {
+			// Recheck room at reply time, protecting the current backup.
+			warm, _, _ := n.relayBackup(p, now)
+			if !n.makeRelayRoom(p, warm, now) {
+				return
+			}
+			r := &path{}
+			r.probed(sent.sent)
+			p.relays[sent.route.via] = r
+		}
 		n.confirm(p, sent, now)
+		// Peer information can trigger maintenance between ticks. Make
+		// the first available hop visible immediately during startup.
+		if len(n.relayPool) == 0 && p.canRelay(now) {
+			n.relayPool = append(n.relayPool, key)
+		}
 		n.choose(p, now)
 	case wire.TypeRelay:
 		if from.addr.IsValid() {
@@ -1465,6 +1494,7 @@ func (n *Node) tick(now time.Time) time.Duration {
 	n.relay.snapshot(now) // expire idle pairs even without a status reader
 	n.chooseServerAddr(now)
 	n.askSTUN(now)
+	n.refreshRelayPool(now)
 	next := tickInterval
 	for _, p := range n.peers {
 		n.maintain(p, now)
@@ -1588,11 +1618,7 @@ func (n *Node) maintain(p *peer, now time.Time) {
 	if n.self.Relay {
 		n.pingRelay(p, n.cfg.ServerKey, serverWait, now)
 	}
-	for via, relay := range n.peers {
-		if relay != p && relay.canRelay(now) {
-			n.pingRelay(p, via, scanWait, now)
-		}
-	}
+	n.probeMembers(p, scanWait, now)
 	if !directAlive && now.Sub(p.punchStart) >= punchInterval {
 		p.punchStart = now
 	}
@@ -1629,9 +1655,10 @@ func (n *Node) pingRelay(p *peer, via wire.Key, wait time.Duration, now time.Tim
 
 func (n *Node) ping(p *peer, over route, now time.Time) {
 	tx := rand.Uint64()
-	p.probes[tx] = probe{route: over, sent: now}
-	if over.kind() == PathRelay || over.addr == p.directAddr {
-		p.path(over).probed(now)
+	r := p.path(over)
+	p.probes[tx] = probe{route: over, sent: now, cold: over.kind() == PathRelay && r == nil}
+	if r != nil && (over.kind() == PathRelay || over.addr == p.directAddr) {
+		r.probed(now)
 	}
 	n.sendPeer(p, over, wire.TypePing, wire.Ping{Tx: tx, Offers: p.askOffers})
 }

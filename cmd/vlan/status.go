@@ -166,6 +166,18 @@ func writeRelayStatus(out io.Writer, relay *node.RelayStatus) {
 	}
 	fmt.Fprintf(out, "Relay:      %s (%s), %d active sessions, forwarded %d tunnel bytes and %d control bytes\n",
 		state, relay.Reason, relay.ActiveSessions, relay.TunnelBytes, relay.ControlBytes)
+	if a := relay.Allowance; a != nil {
+		if a.Limit != 0 {
+			left := "unknown"
+			if a.Remaining != nil {
+				left = fmt.Sprint(*a.Remaining)
+			}
+			fmt.Fprintf(out, "Budget:     %s bytes remaining of %d per UTC hour (%s)\n", left, a.Limit, a.Reason)
+		}
+		if !a.Until.IsZero() {
+			fmt.Fprintf(out, "Paused until: %s\n", a.Until.UTC().Format(time.RFC3339Nano))
+		}
+	}
 }
 
 func writeStatus(out io.Writer, s node.Status, style statusStyle) {
