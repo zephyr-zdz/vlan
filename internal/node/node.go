@@ -378,6 +378,8 @@ type peer struct {
 	punchStart time.Time
 	lastPunch  time.Time
 
+	lastReflexive time.Time
+
 	heard          time.Time // when the latest WireGuard message arrived
 	examineStart   time.Time
 	hold           time.Duration // see minHold
@@ -1043,8 +1045,7 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 			}
 		}
 		n.sendPeer(p, from, wire.TypePong, pong)
-		if from.addr.IsValid() && !p.direct.alive(now) {
-			p.addReflexive(from.addr)
+		if p.probeReflexive(from.addr, now) {
 			n.ping(p, from, now)
 		}
 	case wire.TypePong:
@@ -1101,14 +1102,27 @@ func (p *peer) handleOffers(pong wire.Pong) {
 	}
 }
 
-func (p *peer) addReflexive(src netip.AddrPort) {
-	if slices.Contains(p.info.Endpoints, src) || slices.Contains(p.reflexive, src) {
-		return
+// probeReflexive learns the source of an authenticated direct ping, even
+// while the previous NAT mapping still appears alive. Limit return probes
+// across all sources of one peer, including when both ends are punching.
+func (p *peer) probeReflexive(src netip.AddrPort, now time.Time) bool {
+	alive := p.direct.alive(now)
+	if !wire.UsableEndpoint(src) || alive && src == p.directAddr {
+		return false
 	}
-	if len(p.reflexive) == maxReflexive {
-		p.reflexive = slices.Delete(p.reflexive, 0, 1)
+	if !slices.Contains(p.info.Endpoints, src) && !slices.Contains(p.reflexive, src) {
+		if len(p.reflexive) == maxReflexive {
+			p.reflexive = slices.Delete(p.reflexive, 0, 1)
+		}
+		p.reflexive = append(p.reflexive, src)
+	} else if alive && !p.direct.suspect(now) {
+		return false
 	}
-	p.reflexive = append(p.reflexive, src)
+	if now.Sub(p.lastReflexive) < punchPing {
+		return false
+	}
+	p.lastReflexive = now
+	return true
 }
 
 // confirm records an answered probe. The path is the route that was probed, not
@@ -1127,7 +1141,8 @@ func (n *Node) confirm(p *peer, sent probe, now time.Time) {
 	case !alive:
 		p.directAddr = sent.route.addr
 		p.direct = path{rtt: rtt, loss: p.direct.recentLoss(now), lastLost: p.direct.lastLost, since: now, resumed: now, lastPong: now, lastPing: now, steady: now}
-	case p.direct.down(now) || n.better(p, sent.route.addr, rtt):
+	case p.direct.down(now) || n.better(p, sent.route.addr, rtt),
+		p.direct.suspect(now) && !sent.sent.Before(p.direct.waiting) && slices.Contains(p.reflexive, sent.route.addr):
 		// The addresses often share a link, so the loss stays until measured otherwise.
 		p.directAddr = sent.route.addr
 		p.direct = path{rtt: rtt, loss: p.direct.loss, lastLost: p.direct.lastLost, since: p.direct.since, resumed: p.direct.resumed, lastPong: now, lastPing: now, steady: now}

@@ -611,6 +611,10 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   servers of Cloudflare, but only when somebody runs it.
 - A path counts as usable only after a `Pong` that echoes a random transaction
   ID, so spoofed or replayed packets cannot redirect traffic.
+- An authenticated direct ping from a new address can reveal a changed NAT
+  mapping even while the server is down. Keep up to four such addresses and
+  send at most one return probe per peer every 500 ms. If the old path is
+  overdue, a fresh answer to our own probe can confirm the new mapping.
 - Among several addresses that work, one that the peer has in the local network is used
   unless another takes less than half the time and saves 10 ms. Otherwise the node changes
   only for one that is a fifth faster.

@@ -153,6 +153,55 @@ func TestIdleFailover(t *testing.T) {
 	})
 }
 
+func TestPeerRebindWithoutServer(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			var network simnet.Network
+			a := network.Host(hostA.String(), simnet.Open)
+			b := network.Host(hostB.String(), simnet.FullCone)
+			var received atomic.Bool
+			nodes := startWith(t, options{onTunnel: func(i int, _ []byte, _ node.Source) {
+				if i == 1 {
+					received.Store(true)
+				}
+			}}, network.Host(serverAddr.Addr().String(), simnet.Open), serverAddr, a, b)
+			time.Sleep(time.Minute)
+			offline := func(from, to netip.AddrPort) bool { return from == serverAddr || to == serverAddr }
+			network.SetDrop(offline)
+			time.Sleep(time.Minute)
+			before := path(t, nodes[0], "n1")
+			if before.Path != node.PathDirect || nodes[0].Status().Connected {
+				t.Fatal("expected a direct path without a server")
+			}
+			if blocked {
+				network.SetDrop(func(from, to netip.AddrPort) bool {
+					return offline(from, to) || from.Addr() == hostA && to.Addr() == hostB
+				})
+			}
+			b.Rebind()
+			time.Sleep(3500 * time.Millisecond)
+			if blocked {
+				if path(t, nodes[0], "n1").Endpoint != before.Endpoint {
+					t.Fatal("an incoming ping alone moved the direct path")
+				}
+				network.SetDrop(offline)
+				time.Sleep(time.Second)
+			}
+			after := path(t, nodes[0], "n1")
+			if after.Path != node.PathDirect || after.Endpoint == before.Endpoint {
+				t.Fatalf("blocked=%v: did not follow the new port, path %s via %s", blocked, after.Path, after.Endpoint)
+			}
+			message := make([]byte, 64)
+			message[0] = 4
+			nodes[0].SendTunnel(before.Key, [][]byte{message})
+			time.Sleep(100 * time.Millisecond)
+			if !received.Load() {
+				t.Fatal("no data arrived at the new port")
+			}
+		})
+	}
+}
+
 // A burst of loss can look like a complete outage. The first reply afterwards
 // does not mean that the direct path has stopped losing packets.
 func TestLossAfterOutage(t *testing.T) {
