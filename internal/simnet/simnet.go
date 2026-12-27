@@ -45,6 +45,10 @@ type Host struct {
 	nextPort uint16
 	mappings map[netip.AddrPort]uint16 // destination (zero for cones) to port
 	allowed  map[uint16]map[netip.AddrPort]bool
+
+	forwarded uint16
+	until     time.Time
+	replies   map[netip.AddrPort]bool
 }
 
 type datagram struct {
@@ -106,7 +110,23 @@ func (h *Host) mapPort(to netip.AddrPort) uint16 {
 	return port
 }
 
+// Forward models a finite static UDP mapping to this socket. Only a
+// remote endpoint that used it gets replies from the forwarded port.
+// Unsolicited outbound traffic (including registration) retains normal NAT.
+func (h *Host) Forward(port uint16, until time.Time) {
+	h.network.mu.Lock()
+	defer h.network.mu.Unlock()
+	if port != h.forwarded || !time.Now().Before(h.until) {
+		h.replies = make(map[netip.AddrPort]bool)
+	}
+	h.forwarded, h.until = port, until
+}
+
 func (h *Host) accepts(port uint16, from netip.AddrPort) bool {
+	if port != 0 && port == h.forwarded && time.Now().Before(h.until) {
+		h.replies[from] = true
+		return true
+	}
 	allowed, mapped := h.allowed[port]
 	return mapped && (h.nat == Open || h.nat == FullCone || allowed[from])
 }
@@ -116,6 +136,8 @@ func (h *Host) accepts(port uint16, from netip.AddrPort) bool {
 func (h *Host) Rebind() {
 	h.network.mu.Lock()
 	defer h.network.mu.Unlock()
+	h.forwarded = 0
+	clear(h.replies)
 	clear(h.mappings)
 	clear(h.allowed)
 	if h.nat == Open {
@@ -128,8 +150,11 @@ func (h *Host) WriteToUDPAddrPort(data []byte, to netip.AddrPort) (int, error) {
 	n := h.network
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	port := h.mapPort(to)
-	h.allowed[port][to] = true
+	port := h.forwarded
+	if !h.replies[to] || !time.Now().Before(h.until) {
+		port = h.mapPort(to)
+		h.allowed[port][to] = true
+	}
 	from := netip.AddrPortFrom(h.ip, port)
 	if n.tap != nil {
 		n.tap(data)

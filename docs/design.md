@@ -645,8 +645,8 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   Direct punching and relay selection are independent. Tests use fake
   clocks, synthetic packets and loopback. Status and netcheck take a
   local control snapshot. Only legacy UPnP populates the old mapped field.
-  Hardware interoperability and comparative connection rates and latency
-  on shared fixtures remain unverified.
+  See the [simnet comparison](router-connectivity.md) for direct rates
+  and latency on shared fixtures. Hardware interoperability remains unverified.
 - On a change of network the node registers again and rechecks working
   direct paths and active relays without restarting the tunnel. Missing
   direct paths start punching. The node drops old observations, unanswered
