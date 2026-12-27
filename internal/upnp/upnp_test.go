@@ -200,6 +200,86 @@ func TestKeeper(t *testing.T) {
 	}
 }
 
+func TestKeeperMovesWithSameAddress(t *testing.T) {
+	first, second := newRouter(t), newRouter(t)
+	second.external = "203.0.113.8"
+	oldRouter, newRouter := first.find(t), second.find(t)
+	parent, cancel := context.WithCancel(t.Context())
+	opened := make(chan netip.AddrPort, 8)
+	started, release := make(chan struct{}), make(chan struct{})
+	k := Keeper{
+		Port: 6000, Log: slog.New(slog.DiscardHandler),
+		Local:  func() []netip.AddrPort { return []netip.AddrPort{netip.MustParseAddrPort("192.168.1.2:6000")} },
+		Opened: func(a netip.AddrPort) { opened <- a },
+	}
+	calls := 0
+	k.find = func(ctx context.Context) *Router {
+		calls++
+		switch calls {
+		case 1:
+			return oldRouter
+		case 2:
+			close(started)
+			select {
+			case <-release:
+			case <-parent.Done():
+				return nil
+			}
+			if ctx.Err() == nil {
+				t.Error("old discovery was not cancelled")
+			}
+			// An operation can finish just as it is being cancelled.
+			k.set(netip.MustParseAddrPort("203.0.113.9:6000"), "stale")
+			return oldRouter
+		default:
+			return newRouter
+		}
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); k.Run(parent) }()
+	defer func() { cancel(); <-done }()
+	want := func(endpoint string) {
+		t.Helper()
+		var expected netip.AddrPort
+		if endpoint != "" {
+			expected = netip.MustParseAddrPort(endpoint)
+		}
+		select {
+		case got := <-opened:
+			if got != expected {
+				t.Fatalf("published %v, want %v", got, expected)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no update for %v", expected)
+		}
+	}
+	want("203.0.113.7:6000")
+	k.Moved()
+	want("") // withdraw before the next discovery returns
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not start another discovery")
+	}
+	for range 100 {
+		k.Moved()
+	}
+	close(release)
+	want("203.0.113.8:6000")
+	cancel()
+	<-done
+	if calls != 3 || len(opened) != 0 {
+		t.Fatalf("%d discoveries, %d unexpected announcements", calls, len(opened))
+	}
+	first.mu.Lock()
+	defer first.mu.Unlock()
+	second.mu.Lock()
+	defer second.mu.Unlock()
+	if len(first.ports) != 1 || len(second.ports) != 0 {
+		t.Error("shutdown must close only the current router's port")
+	}
+}
+
 func TestGateways(t *testing.T) {
 	if binary.NativeEndian.Uint16([]byte{1, 0}) != 1 {
 		t.Skip("the table is from a little-endian machine")
