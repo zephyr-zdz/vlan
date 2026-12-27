@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"testing"
@@ -284,4 +285,54 @@ func TestLeaseSingleRun(t *testing.T) {
 			t.Fatal("owner restarted")
 		}
 	})
+}
+
+func TestLeaseLongMove(t *testing.T) {
+	for _, protocol := range []string{"nat-pmp", "pcp"} {
+		t.Run(protocol, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				x := newOwner(t, protocol)
+				x.pcp.seconds = 0xffffffff
+				binary.BigEndian.PutUint32(x.pmp.mapping[12:], 0xffffffff)
+				defer x.start(t)()
+				if x.public.IsValid() {
+					t.Fatal("published oversized lease")
+				}
+				x.lan.Routes = fmt.Sprintf("eth0 00000000 %08X 0003 0 0 100 00000000\n", binary.NativeEndian.Uint32([]byte{192, 168, 1, 3}))
+				calls := 0
+				other := func(_ context.Context, _ netip.Addr, to netip.AddrPort, b []byte) ([]byte, error) {
+					if to.String() != "192.168.1.3:5351" {
+						t.Error("contacted excluded gateway")
+					}
+					if b[0] == 2 {
+						calls++
+						return mapAnswer(b, x.pcp.external, 50, 8), nil
+					}
+					if len(b) == 2 {
+						return newPMP().address, nil
+					}
+					calls++
+					return newPMP().mapping, nil
+				}
+				x.owner.pmp.exchange, x.owner.pcp.exchange = other, other
+				x.Moved()
+				synctest.Wait()
+				x.tick(lease - time.Millisecond)
+				if calls != 0 {
+					t.Fatal("skipped global hold")
+				}
+				x.tick(time.Millisecond)
+				if calls != 1 || !x.public.IsValid() {
+					t.Fatal("stranded other network")
+				}
+				x.lan = testLAN()
+				x.Moved()
+				synctest.Wait()
+				x.tick(lease)
+				if calls != 1 || x.public.IsValid() {
+					t.Fatal("forgot original exclusion")
+				}
+			})
+		})
+	}
 }

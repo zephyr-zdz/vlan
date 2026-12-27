@@ -626,7 +626,8 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   for a new network with identical addresses. The owner rechecks the
   path before publication and between NAT-PMP address discovery and
   allocation. Moves cancel work and withdraw candidates immediately.
-  Neither a move nor a new polling cycle discards exclusion deadlines.
+  Even a same-address move drops NAT-PMP renewal authority here, skipping
+  the backend's optional same-path recheck. Exclusion deadlines survive.
 - Renew the working protocol by half its grant or ten minutes, whichever
   comes first. A lost renewal can retain the candidate only until its
   confirmed expiry, even during a blocked exchange. PCP keeps its random
@@ -635,8 +636,9 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   protocol once any previous hold ends. After one failed pass, wait at
   least fifteen minutes. A lost write holds off all allocations for the
   requested hour. Even an unusable correlated oversized grant excludes
-  replacement for its reported lifetime across moves. This conservative
-  tradeoff can delay automatic mapping on another LAN. Holds are in memory
+  replacement on its original interface, prefix and gateway for the full
+  reported lifetime, even after leaving and returning. Other paths wait
+  only the requested hour for that grant. Holds are in memory
   only and cannot protect across a process restart.
 - LeaseStatus reports a protocol and expiry for a candidate, or a zero
   expiry without one, with fixed reasons and no addresses. It does not

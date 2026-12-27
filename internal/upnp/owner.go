@@ -78,15 +78,24 @@ func (o *leaseOwner) forget() {
 	o.current = pmpGrant{}
 }
 
+// An oversized grant excludes the reporting path for the full lifetime,
+// but cannot strand a different network beyond the requested hour.
+func recordLong(grants map[pmpPath]time.Time, path pmpPath, now time.Time, lifetime time.Duration) map[pmpPath]time.Time {
+	if grants == nil {
+		grants = make(map[pmpPath]time.Time)
+	}
+	for old, until := range grants {
+		if !now.Before(until) {
+			delete(grants, old)
+		}
+	}
+	grants[path] = now.Add(lifetime)
+	return grants
+}
+
 func (o *leaseOwner) blocked() time.Time {
-	until := o.pmp.holdUntil
-	if o.pmp.excess.After(until) {
-		until = o.pmp.excess
-	}
-	if o.pcp.holdUntil.After(until) {
-		until = o.pcp.holdUntil
-	}
-	for _, end := range o.pcp.longGrants {
+	until := o.pcp.blockedUntil(o.path)
+	for _, end := range []time.Time{o.pmp.holdUntil, o.pmp.longGrants[o.path]} {
 		if end.After(until) {
 			until = end
 		}
@@ -192,6 +201,7 @@ func (k *Keeper) step(ctx context.Context, n pmpNetwork) time.Time {
 		if o.current.endpoint.IsValid() {
 			k.report(ctx, pmpGrant{}, "expired")
 		}
+		// lost schedules expiry itself when there is no retry window left.
 		if o.current.endpoint.IsValid() && o.current.renewAt.Equal(o.current.expires) {
 			o.index = (o.index + 1) % len(o.order)
 			o.reason = "renewal lost"

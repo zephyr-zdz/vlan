@@ -83,8 +83,8 @@ type pmpLease struct {
 	observed   time.Time
 	// Do not try another mapping (including another protocol) before
 	// this time. NAT-PMP has no ownership nonce, so never send deletes.
-	holdUntil time.Time
-	excess    time.Time // correlated oversized grant, for cross-protocol exclusion
+	holdUntil  time.Time
+	longGrants map[pmpPath]time.Time
 }
 
 type pmpGrant struct {
@@ -220,7 +220,7 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	lifetime := time.Duration(binary.BigEndian.Uint32(answer[12:])) * time.Second
 	if lifetime > lease && external != 0 && binary.BigEndian.Uint16(answer[8:]) == l.port &&
 		!pmpRestarted(epoch, mapped, time.Since(observed)) {
-		l.excess = time.Now().Add(lifetime)
+		l.longGrants = recordLong(l.longGrants, path, time.Now(), lifetime)
 	}
 	// Uncorrelated replies cannot set an arbitrary exclusion interval.
 	if binary.BigEndian.Uint16(answer[8:]) != l.port || external == 0 || lifetime == 0 ||

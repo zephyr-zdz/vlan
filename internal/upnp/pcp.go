@@ -131,15 +131,7 @@ func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	// A correlated success can grant more than we requested. Do not
 	// publish it, but exclude replacements for its actual lifetime.
 	if reply.lifetime > lease {
-		if l.longGrants == nil {
-			l.longGrants = make(map[pmpPath]time.Time)
-		}
-		for old, until := range l.longGrants {
-			if !received.Before(until) {
-				delete(l.longGrants, old)
-			}
-		}
-		l.longGrants[path] = received.Add(reply.lifetime)
+		l.longGrants = recordLong(l.longGrants, path, received, reply.lifetime)
 		l.withdraw()
 		return pmpGrant{}, errPCPReply
 	}
@@ -168,6 +160,7 @@ func (l *pcpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if ctx.Err() != nil {
 		return pmpGrant{}, ctx.Err()
 	}
+	// Only a validated success supersedes the prior binding lifetime.
 	l.holdUntil = until
 	l.path, l.internal, l.generation = path, l.port, n.generation
 	l.epoch, l.observed = reply.epoch, received
