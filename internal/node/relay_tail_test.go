@@ -233,3 +233,33 @@ func TestRelayColdAdmission(t *testing.T) {
 		}
 	})
 }
+
+func TestRelayColdFullTable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n, p, hop, sender := relayFixture(t)
+		now := time.Now()
+		p.active, p.demandStart = route{}, now
+		p.relayCursor = wire.Key{2}
+		for i := 3; i < 3+maxMemberPaths; i++ {
+			key := wire.Key{byte(i)}
+			n.peers[key] = &peer{info: wire.Peer{Key: key}, directAddr: scaleAddr(i), channel: hop.channel}
+			p.relays[wire.Key{byte(i + 20)}] = &path{lastPing: now.Add(-probeExpiry + time.Millisecond)}
+		}
+		refreshHops(n, now)
+		n.probeMembers(p, pathPing, now)
+		if len(p.probes) != coldBatch || len(p.relays) != maxMemberPaths {
+			t.Fatal("protected slots blocked first attempts")
+		}
+		time.Sleep(20 * time.Millisecond)
+		for tx, sent := range p.probes {
+			packet, err := sender.SealJSON(wire.TypePong, wire.Pong{Tx: tx})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n.handlePeer(p.info.Key, sent.route, packet)
+			if !p.relays[sent.route.via].alive(time.Now()) || len(p.relays) != maxMemberPaths {
+				t.Fatal("reply did not reclaim an expired slot")
+			}
+		}
+	})
+}

@@ -33,9 +33,7 @@ func (n *Node) refreshRelayPool(now time.Time) {
 	slices.SortFunc(n.relayPool, compareKeys)
 }
 
-// probeMembers keeps one measured backup warm independently of the active
-// route. Exploration never changes the selected path. Only choose can do so.
-func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
+func (n *Node) relayBackup(p *peer, now time.Time) (wire.Key, *path, time.Time) {
 	var warm wire.Key
 	var best *path
 	var latest time.Time
@@ -50,6 +48,13 @@ func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
 			warm, best = via, r
 		}
 	}
+	return warm, best, latest
+}
+
+// probeMembers keeps one measured backup warm independently of the active
+// route. Exploration never changes the selected path. Only choose can do so.
+func (n *Node) probeMembers(p *peer, wait time.Duration, now time.Time) {
+	warm, best, latest := n.relayBackup(p, now)
 	if n.relayPool == nil { // before the first tick
 		n.refreshRelayPool(now)
 	}
@@ -127,12 +132,11 @@ next:
 					continue next
 				}
 			}
-			if !n.makeRelayRoom(p, warm, now) {
-				p.relayCursor = previous // retry this member when a slot clears
-				break
-			}
 			if cold {
 				n.ping(p, route{via: via}, now)
+			} else if !n.makeRelayRoom(p, warm, now) {
+				p.relayCursor = previous // retry this member when a slot clears
+				break
 			} else {
 				n.pingRelay(p, via, wait, now)
 			}
@@ -157,7 +161,7 @@ func (p *peer) memberPaths(server wire.Key) int {
 }
 
 // Keep recent loss history even after a probe expires. Under pressure only
-// consider spares whose transactions maintain has expired. Prefer replacing
+// consider spares whose transaction lifetimes have elapsed. Prefer replacing
 // unavailable or unanswered paths, then the least recently probed.
 func (n *Node) makeRelayRoom(p *peer, warm wire.Key, now time.Time) bool {
 	server := n.cfg.ServerKey

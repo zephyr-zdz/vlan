@@ -384,7 +384,7 @@ type peer struct {
 
 	relayCursor wire.Key
 	lastExplore time.Time
-	demandStart time.Time // rate-limit relay search when sending without a route
+	demandStart time.Time // first discovery or renewed demand without a route
 
 	lastReflexive time.Time
 
@@ -478,6 +478,9 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	defer cancel(nil)
 	n.mu.Lock()
 	n.conn, n.started, n.running = conn, time.Now(), true
+	for _, p := range n.peers {
+		p.demandStart = n.started
+	}
 	n.mu.Unlock()
 
 	done := make(chan struct{})
@@ -1082,7 +1085,7 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 			n.cfg.Log.Warn("ignored peer", "name", info.Name, "err", err)
 			return
 		}
-		p = &peer{channel: channel, probes: map[uint64]probe{}, relays: map[wire.Key]*path{},
+		p = &peer{channel: channel, demandStart: now, probes: map[uint64]probe{}, relays: map[wire.Key]*path{},
 			changes: []Change{{Time: now, Path: PathNone, Reason: ReasonNew}}}
 		n.peers[info.Key] = p
 	} else if info.Time <= p.info.Time {
@@ -1183,10 +1186,10 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 		p.services, p.os = pong.Services, harmless(pong.OS)
 		p.version, p.country = harmless(pong.Version), harmless(pong.Country)
 		p.handleOffers(pong)
-		if sent.cold {
-			// Several alternatives can answer together. Admit the first
-			// replies into free slots without displacing measured paths.
-			if p.memberPaths(n.cfg.ServerKey) >= maxMemberPaths {
+		if sent.cold && p.relays[sent.route.via] == nil {
+			// Recheck room at reply time, protecting the current backup.
+			warm, _, _ := n.relayBackup(p, now)
+			if !n.makeRelayRoom(p, warm, now) {
 				return
 			}
 			r := &path{}

@@ -43,11 +43,7 @@ func relayOnly(t *testing.T, sending bool) {
 	n := m.nodes[0]
 	msg := make([]byte, 64)
 	msg[0], msg[4] = 4, 37
-	limit := 35 * time.Second
-	if sending {
-		limit = 6 * time.Second
-	}
-	for time.Since(start) < limit {
+	for time.Since(start) < 6*time.Second {
 		n.mu.Lock()
 		found := n.peers[m.key(1)].active.via == last
 		n.mu.Unlock()
