@@ -125,6 +125,8 @@ type Ping struct {
 // Pong answers the Ping with the same transaction ID.
 type Pong struct {
 	Tx uint64 `json:"tx"`
+	// Relay reports willingness to forward for other members. Older peers omit it.
+	Relay *bool `json:"relay,omitempty"`
 	// Services are the ports of the services that others may find on this device.
 	Services []uint16 `json:"services,omitempty"`
 	// OS is the operating system, as Go calls it. It is only told with Services.

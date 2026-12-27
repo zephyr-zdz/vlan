@@ -366,7 +366,7 @@ services that the other devices show, on every system.
   not know this list yet asks for it in its next probe (`Ping`). So the list costs nothing
   while it stays the same, and a lost packet only delays it. An answer without the number, as
   from an older version, empties the list.
-- With 8 services and names of 40 bytes, the longest answer has 1049 bytes when it is relayed,
+- With 8 services and names of 40 bytes, the longest answer has 1063 bytes when it is relayed,
   headers included.
 - The receiver checks the list like the sender: a name can only have printable
   characters, and the protocol has to be `tcp`, `udp`, `http` or `https`. The address is always
@@ -655,6 +655,16 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   depends on them. The country comes from the host of the mailbox, asked again only when
   the public address changes. Without a mailbox nobody is asked. `vlan netcheck` asks
   servers of Cloudflare, but only when somebody runs it.
+- A member's authenticated `Pong` includes an optional JSON boolean `relay`.
+  Only answers to outstanding probes at most 3 s old count. The newest probe's
+  send time orders the answers. After 12 s, or if an older sender omits the
+  field, willingness is unknown and normal probing is allowed. Older receivers
+  ignore the field. A false answer cancels routes and pending probes through
+  that member immediately. A true answer still requires a live direct hop and
+  end-to-end measurements. It gives no preference in route selection.
+  `no_relay` blocks forwarding both control and tunnel traffic locally, even
+  for callers that ignore this signal. The member can still use other relays.
+  The coordinator's registration flag is independent.
 - A path counts as usable only after a `Pong` that echoes a random transaction
   ID, so spoofed or replayed packets cannot redirect traffic.
 - An authenticated direct ping from a new address can reveal a changed NAT
