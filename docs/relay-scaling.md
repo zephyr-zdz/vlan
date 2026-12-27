@@ -47,7 +47,7 @@ The matching p95 values describe this run only. A 50 ms send cadence limits reso
 
 ```sh
 BASE=9288c19aedb07bd19124af6fb0b5fc8ec8a3993e
-CANDIDATE=945b4dcd6128138340fbf362db0aaed3072330e0
+CANDIDATE=6f41cd1c47e448b22bbffe3ea8e9a6df968da4bf
 git diff --exit-code "$BASE" "$CANDIDATE" -- go.mod go.sum internal/node/relay_scale_test.go internal/node/relay_scale_unix_test.go internal/simnet
 export GOPROXY=off GOTOOLCHAIN=local
 VLAN_RELAY_SCALE=1 GOMAXPROCS=1 go test ./internal/node -run '^TestRelayScaleBaseline$' -count=3 -timeout=3m -v
@@ -60,24 +60,24 @@ Run at each revision. Both include #91 and #90 with identical #89 fixtures and d
 | Base 5 | 132 / 13355 | 132 / 15071 | 288 / 33130 | 2.20 / 222.58 |
 | Base 20 | 912 / 117433 | 912 / 129289 | 2508 / 380686 | 15.20 / 1957.22 |
 | Base 70 | 6762 / 1079936 | 6762 / 1167842 | 22908 / 4086114 | 112.70 / 17998.93 |
-| Bounded 5 | 144 / 15639 | 144 / 17511 | 336 / 42554 | 2.40 / 260.65 |
-| Bounded 20 | 836 / 103044 | 836 / 113912 | 2204 / 321180 | 13.93 / 1717.40 |
-| Bounded 70 | 3036 / 374204 | 3036 / 413672 | 8004 / 1166276 | 50.60 / 6236.73 |
+| Bounded 5 | 144 / 15638 | 144 / 17510 | 336 / 42560 | 2.40 / 260.63 |
+| Bounded 20 | 836 / 103065 | 836 / 113933 | 2204 / 321218 | 13.93 / 1717.75 |
+| Bounded 70 | 3036 / 374190 | 3036 / 413658 | 8004 / 1166250 | 50.60 / 6236.50 |
 
 | Members | Entries | Idle process CPU ms (range) | Idle wall ms | 200 ticks CPU ms |
 | --- | ---: | ---: | ---: | ---: |
 | Base 5 | 12 | 0.988 (0.987–1.238) | 0.987 | 0.352 |
 | Base 20 | 342 | 9.744 (9.481–10.180) | 9.760 | 4.449 |
 | Base 70 | 4692 | 114.514 (111.624–116.496) | 114.522 | 51.855 |
-| Bounded 5 | 12 | 1.203 (1.162–1.205) | 1.202 | 0.386 |
-| Bounded 20 | 152 | 7.233 (7.215–7.435) | 7.257 | 2.363 |
-| Bounded 70 | 552 | 28.040 (27.113–28.820) | 28.050 | 8.909 |
+| Bounded 5 | 12 | 1.165 (1.132–1.410) | 1.165 | 0.380 |
+| Bounded 20 | 152 | 7.028 (6.988–7.113) | 7.046 | 2.411 |
+| Bounded 70 | 552 | 27.369 (27.060–27.692) | 27.381 | 8.848 |
 
 All 360 trials delivered within 5 s. At each size the three baseline p95s were 1.260285, 1.210285 and 1.260285 simulated seconds. Every candidate p95 was 1.210285 s. Differences fit within one send interval. The short CPU samples include scheduling and GC noise, with overlapping ranges at five members.
 
-At five members the previous separate refresh and exploration schedules (`bd8ac2dc7c92`) cost 157 TX packets / 18104 B per minute (120 direct and 37 relay). Sharing the budget cuts relay probes to 24. BASE used 12. The remaining increase is 2284 B/min (+17.1%, about 38 B/s), plus forwarding and return traffic. Three probes per destination per minute cannot keep a measured backup continuously live under the strict 12 s expiry. Six at 10 s intervals leave 2 s for delays and retry. The small-mesh test checks live evidence every 500 ms and a full rotation. It makes no claim of faster typical delivery.
+At five members the previous separate refresh and exploration schedules (`bd8ac2dc7c92`) cost 157 TX packets / 18104 B per minute (120 direct and 37 relay). Sharing the budget cuts relay probes to 24. BASE used 12. The remaining increase is 2283 B/min (+17.1%, about 38 B/s), plus forwarding and return traffic. Three probes per destination per minute cannot keep a measured backup continuously live under the strict 12 s expiry. Six at 10 s intervals leave 2 s for delays and retry. The small-mesh test checks live evidence every 500 ms and a full rotation. It makes no claim of faster typical delivery.
 
-TX bytes fell 12.3% at 20 and 65.3% at 70. The idle window samples part of a rotation. With one stable backup and 67 alternatives, checking one every 8 s can take 536 s to revisit a newly improved alternative.
+TX bytes fell 12.2% at 20 and 65.4% at 70. The idle window samples part of a rotation. With one stable backup and 67 alternatives, checking one every 8 s can take 536 s to revisit a newly improved alternative.
 
 ### Last working second hop
 
@@ -86,6 +86,8 @@ VLAN_RELAY_SCALE=1 GOMAXPROCS=1 go test ./internal/node -run '^Test(SmallRelayBu
 ```
 
 Separate diagnostic using the same 70-member responders. Isolate member 1 from all other responders for 15.25 s, then cut its direct link to the selector and allow only the last of 68 reachable first hops in cursor order to reach it. Count authenticated outbound relay Pings for that destination until the first tagged relay DATA callback. Send DATA every 50 ms. At 40 ms end-to-end probe RTT, delivery took 5.27–5.32 s and 76 probes. At 2.8 s RTT it took 9.35–9.40 s and 130 probes. Zero failures in three trials per RTT. A fresh direct Ping after restoration produced direct proof within 50 ms in both cases.
+
+At 20 members the same cut starts with a full table and the cursor set to an untracked winner (rank 18). Three runs each delivered in 1.77 s / 20 probes and 5.85–5.90 s / 43 probes respectively. Other runs may vary with key order. Cold search reserves a slot when possible. If every spare is protected, pause spare refreshes while probing new candidates so short rotations cannot keep all slots occupied. BASE has no rotation, so these last-hop figures describe the candidate only.
 
 Before allowing first probes to wait outside the path table (`4212d2923845`), the corresponding results were 26.82 s / 68 probes and 30.95–31.00 s / 77 probes. Faster cold search costs more traffic during a confirmed outage. The eight-path history stays bounded. Up to 56 additional transactions per destination can overlap for 3 s. Replies can reclaim expired spares. A fully protected table can defer a later alternative to another rotation.
 
