@@ -426,6 +426,8 @@ type Node struct {
 	serverUsed   netip.AddrPort               // the one for relaying, once one has answered
 	unresolved   bool                         // the latest attempt failed
 	moved        bool                         // the addresses may not suit the way out any more
+	generation   uint64                       // changes on every move, even during a lookup
+	stopLookup   context.CancelFunc
 	lastRegister time.Time
 	lastAck      time.Time
 	lastTime     int64
@@ -524,7 +526,32 @@ func (n *Node) SetMapped(public netip.AddrPort) {
 func (n *Node) Moved() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.generation++
+	if n.stopLookup != nil {
+		n.stopLookup()
+	}
 	n.moved = true
+	n.unanswered = nil
+	n.observed = [2]netip.AddrPort{}
+	n.self.Observed = netip.AddrPort{}
+	n.mail = mail{lastTime: n.mail.lastTime}
+	// Keep membership and proven paths. A late reply or timeout for an
+	// old probe says nothing about the new network. Make the next tick
+	// check each live direct path and the relay in use right away.
+	now := time.Now()
+	for _, p := range n.peers {
+		clear(p.probes)
+		p.direct.waiting, p.direct.lastPing = time.Time{}, time.Time{}
+		for via, r := range p.relays {
+			r.waiting = time.Time{}
+			if via == p.active.via {
+				r.lastPing = time.Time{}
+			}
+		}
+		if !p.direct.alive(now) {
+			p.punchStart, p.lastPunch = now, time.Time{}
+		}
+	}
 	n.registerSoon(0)
 	n.wakeUp()
 }
@@ -720,14 +747,17 @@ func (n *Node) resolve(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	n.mu.Lock()
-	moved := n.moved
-	n.moved = false // it may move again during the lookup
+	generation := n.generation
+	n.stopLookup = cancel
 	n.mu.Unlock()
 	addrs, err := n.cfg.Resolve(ctx)
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.stopLookup = nil
+	if n.generation != generation {
+		return
+	}
 	if err != nil {
-		n.moved = n.moved || moved
 		if !n.unresolved { // once per outage, which can last for days
 			n.cfg.Log.Warn("cannot resolve the server address, will keep trying", "err", err)
 		}
@@ -737,7 +767,7 @@ func (n *Node) resolve(ctx context.Context) {
 	if !slices.Equal(addrs, n.serverAddrs) {
 		n.registerSoon(0)
 	}
-	n.serverAddrs, n.unresolved = addrs, false
+	n.serverAddrs, n.unresolved, n.moved = addrs, false, false
 	maps.DeleteFunc(n.answeredBy, func(a netip.AddrPort, _ time.Time) bool { return !slices.Contains(addrs, a) })
 	if !slices.Contains(addrs, n.serverUsed) {
 		n.serverUsed = netip.AddrPort{}

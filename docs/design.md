@@ -602,11 +602,20 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   addresses of authenticated pings (peer-reflexive), and a port that the router opened.
 - That port comes from UPnP (`internal/upnp`). It is for UDP and leads to the socket of the
   node, if possible under the same number. The lease is one hour and is renewed every 10
-  minutes. The node looks for a router again when its IPv4 addresses change, or after 15
-  minutes without success. It uses no port that already leads elsewhere, and none if the
+  minutes. The node looks for a router again when its IPv4 addresses or the way
+  out change, or after 15 minutes without success. A network change withdraws
+  the old endpoint at once, cancels discovery and ignores late results even if
+  the private address stayed the same. The old lease is left to expire.
+  It uses no port that already leads elsewhere, and none if the
   router has no public address itself. On Linux it also asks the default gateway directly,
   because a firewall such as ufw drops answers to the multicast. Only the URL of the
   device that answered is asked.
+- On a change of network the node registers again and rechecks working
+  direct paths and active relays without restarting the tunnel. Missing
+  direct paths start punching. The node drops old observations, unanswered
+  probes and pending registrations. A lookup or mailbox reply that started
+  on the old network cannot supply addresses for the new one. Membership
+  and the timestamps used to order messages survive the move.
 - Interfaces of other VPNs (ZeroTier, Tailscale, WireGuard and generic tunnels) are
   skipped, by name. A path through one would look direct but depend on it.
 - On macOS, a VPN or proxy that takes all traffic would also take that of the node

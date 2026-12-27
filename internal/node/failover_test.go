@@ -13,6 +13,7 @@ import (
 
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/simnet"
+	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
 const echoEvery = 50 * time.Millisecond
@@ -153,6 +154,60 @@ func TestIdleFailover(t *testing.T) {
 	})
 }
 
+func TestMoveWithoutServer(t *testing.T) {
+	for _, tc := range []struct{ rebind, signal bool }{
+		{true, false}, {true, true}, {false, true},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			var network simnet.Network
+			network.SetLatency(func(_, _ netip.Addr) time.Duration { return 10 * time.Millisecond })
+			a := network.Host(hostA.String(), simnet.Open)
+			b := network.Host(hostB.String(), simnet.FullCone)
+			var received atomic.Bool
+			nodes := startWith(t, options{onTunnel: func(i int, _ []byte, _ node.Source) {
+				if i == 1 {
+					received.Store(true)
+				}
+			}}, network.Host(serverAddr.Addr().String(), simnet.Open), serverAddr, a, b)
+			time.Sleep(time.Minute)
+			var sent atomic.Int32
+			network.SetDrop(func(from, to netip.AddrPort) bool {
+				if from.Addr() == hostB && to.Addr() == hostA {
+					sent.Add(1)
+				}
+				return from == serverAddr || to == serverAddr
+			})
+			time.Sleep(time.Minute + 800*time.Millisecond)
+			first := path(t, nodes[0], "n1")
+			wantPath(t, nodes[1], node.PathDirect)
+			if tc.rebind {
+				b.Rebind()
+			}
+			sent.Store(0)
+			start := time.Now()
+			if tc.signal {
+				nodes[1].Moved()
+			}
+			data := make([]byte, 64)
+			data[0] = 4
+			for !received.Load() && time.Since(start) < 4*time.Second {
+				nodes[0].SendTunnel(first.Key, [][]byte{data})
+				time.Sleep(20 * time.Millisecond)
+			}
+			elapsed := time.Since(start)
+			if !received.Load() || tc.signal && elapsed > 500*time.Millisecond {
+				t.Errorf("%+v: did not recover in time, waited %v", tc, elapsed)
+			}
+			time.Sleep(10*time.Second - elapsed)
+			t.Logf("%+v: first data within %v, returning control packets in 10s: %d", tc, elapsed, sent.Load())
+			if !tc.rebind && sent.Load() > 12 {
+				t.Error("rechecking a working path triggered a probe burst")
+			}
+			wantPath(t, nodes[1], node.PathDirect)
+		})
+	}
+}
+
 func TestPeerRebindWithoutServer(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
@@ -262,6 +317,44 @@ func (n *trio) drop(percent int, seed uint64) {
 	})
 }
 
+// Losses of n0's probes and of its replies to n1 must not depend on which
+// goroutine happens to send first. They cross the same one-way link, but
+// feed two different estimators. Give each stream its own seeded draw.
+func (n *trio) dropByType(percent int, seed uint64) func() {
+	classify := node.Classifier(n.nodes[1], path(n.t, n.nodes[1], "n0").Key)
+	probes := rand.New(rand.NewPCG(seed, 1))
+	replies := rand.New(rand.NewPCG(seed, 2))
+	other := rand.New(rand.NewPCG(seed, 3))
+	var kind wire.Type
+	var sawProbe, sawReply bool
+	// The simulator taps a packet and applies its filter under one lock.
+	n.network.SetTap(func(packet []byte) {
+		n.packets.Add(1)
+		kind = classify(packet)
+	})
+	n.network.SetDrop(func(from, to netip.AddrPort) bool {
+		if !between(from, to) || to.Addr() != hostB {
+			return false
+		}
+		switch kind {
+		case wire.TypePing:
+			sawProbe = true
+			return probes.IntN(100) < percent
+		case wire.TypePong:
+			sawReply = true
+			return replies.IntN(100) < percent
+		}
+		return other.IntN(100) < percent
+	})
+	return func() {
+		n.network.SetDrop(nil)
+		n.network.SetTap(func([]byte) { n.packets.Add(1) })
+		if !sawProbe || !sawReply {
+			n.t.Error("expected both direct probes and replies on the lossy link")
+		}
+	}
+}
+
 // The 200 ms direct path and the 210 ms relay cross the same distance.
 // Only the direct path starts losing packets.
 func TestLossAcrossRegionsAndBack(t *testing.T) {
@@ -277,13 +370,13 @@ func TestLossAcrossRegionsAndBack(t *testing.T) {
 			time.Sleep(2 * time.Minute)
 			n.want(node.PathDirect)
 			began := time.Now()
-			n.drop(10, seed)
+			restore := n.dropByType(10, seed)
 			time.Sleep(3 * time.Minute)
 			n.want(node.PathRelay)
 			if _, loss := n.echo(10 * time.Second); loss > 0 {
 				t.Errorf("lost %.1f%% through the relay", 100*loss)
 			}
-			n.network.SetDrop(nil)
+			restore()
 			time.Sleep(time.Minute)
 			n.want(node.PathDirect)
 			changes := after(history(t, n.nodes[0], "n1"), began)

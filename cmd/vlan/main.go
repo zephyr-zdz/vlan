@@ -403,7 +403,6 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	if stack != nil {
 		source.Connect = func(ctx context.Context, to netip.AddrPort) (pipe.Conn, error) { return connectTo(ctx, n, stack, to) }
 	}
-	way.Start()
 	parts = []func() error{
 		func() error { way.Run(ctx); return nil },
 		func() error { return control.Serve(ctx, listener, source) },
@@ -414,8 +413,13 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 			Port: port, Opened: n.SetMapped, Log: log,
 			Local: func() []netip.AddrPort { return node.InterfaceEndpoints(port, n.Status().Network) },
 		}
+		way.Changed = func() {
+			keeper.Moved()
+			n.Moved()
+		}
 		parts = append(parts, func() error { keeper.Run(ctx); return nil })
 	}
+	way.Start()
 	if data != nil {
 		parts = append(parts, func() error { return data.Run(ctx, n) })
 	}
