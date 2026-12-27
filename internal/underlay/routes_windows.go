@@ -9,7 +9,7 @@ import (
 
 // Read both families in one call. Include the per-family metrics, since
 // the preferred adapter can change without losing either gateway.
-func observeNetwork() snapshot {
+func observeNetwork(own string) snapshot {
 	size := uint32(15 << 10)
 	for range 3 {
 		buf := make([]byte, size)
@@ -29,10 +29,9 @@ func observeNetwork() snapshot {
 			if a.OperStatus != windows.IfOperStatusUp || a.IfType == windows.IF_TYPE_SOFTWARE_LOOPBACK {
 				continue
 			}
-			s.links = append(s.links, fmt.Sprint(a.Luid))
-			for u := a.FirstUnicastAddress; u != nil; u = u.Next {
-				if ip := u.Address.IP(); ip.IsGlobalUnicast() {
-					s.links = append(s.links, fmt.Sprint(a.Luid, "/", ip, "/", u.OnLinkPrefixLength))
+			if a.IfType != windows.IF_TYPE_TUNNEL && watchLink(windows.UTF16PtrToString(a.FriendlyName), own) {
+				for u := a.FirstUnicastAddress; u != nil; u = u.Next {
+					s.links = addLink(s.links, fmt.Sprint(a.Luid), u.Address.IP(), int(u.OnLinkPrefixLength))
 				}
 			}
 			for g := a.FirstGatewayAddress; g != nil; g = g.Next {

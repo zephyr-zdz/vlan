@@ -3,8 +3,10 @@ package underlay
 import (
 	"context"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/node"
@@ -37,6 +39,7 @@ func (old *snapshot) update(next snapshot) NetworkChange {
 			return
 		}
 		slices.Sort(after)
+		after = slices.Compact(after)
 		if *before != nil && !slices.Equal(*before, after) {
 			reason = why
 		}
@@ -50,11 +53,13 @@ func (old *snapshot) update(next snapshot) NetworkChange {
 // Monitor handles explicit socket binding changes, network notifications
 // and a periodic fallback for missed or unsupported notifications.
 type Monitor struct {
+	own   string
 	moved chan struct{}
 }
 
-func NewMonitor() *Monitor {
-	return &Monitor{moved: make(chan struct{}, 1)}
+// NewMonitor excludes the node's own tunnel interface, if any.
+func NewMonitor(own string) *Monitor {
+	return &Monitor{own: own, moved: make(chan struct{}, 1)}
 }
 
 // Moved is the Changed callback of a Keeper. A change of socket binding
@@ -70,14 +75,14 @@ func (m *Monitor) Run(ctx context.Context, changed func(NetworkChange)) {
 	events := make(chan struct{}, 1)
 	stop := listen(events)
 	defer stop()
-	m.watch(ctx, events, observeNetwork, time.Now, changed)
+	m.watch(ctx, events, func() snapshot { return observeNetwork(m.own) }, time.Now, changed)
 }
 
 func (m *Monitor) watch(ctx context.Context, events <-chan struct{}, read func() snapshot, clock func() time.Time, changed func(NetworkChange)) {
 	var previous snapshot
 	previous.update(read())
 	last := clock().Round(0) // the monotonic clock may stop during sleep
-	var delivered time.Time
+	var delivered, scanned time.Time
 	for ctx.Err() == nil {
 		force := false
 		select {
@@ -93,7 +98,7 @@ func (m *Monitor) watch(ctx context.Context, events <-chan struct{}, read func()
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(max(settleFor, time.Until(delivered.Add(rescanEvery)))):
+		case <-time.After(max(settleFor, time.Until(scanned.Add(time.Second)), time.Until(delivered.Add(rescanEvery)))):
 		}
 		select {
 		case <-m.moved:
@@ -104,6 +109,7 @@ func (m *Monitor) watch(ctx context.Context, events <-chan struct{}, read func()
 		case <-events:
 		default:
 		}
+		scanned = time.Now()
 		reason := previous.update(read())
 		now := clock().Round(0)
 		if force {
@@ -120,14 +126,45 @@ func (m *Monitor) watch(ctx context.Context, events <-chan struct{}, read func()
 	}
 }
 
-func links() []string {
+// Watch usable addresses rather than carrier changes on idle adapters.
+// Virtual links created for containers, VMs and local discovery are
+// especially short lived. Their default routes are still monitored.
+func watchLink(name, own string) bool {
+	if strings.EqualFold(name, own) || node.IsTunnel(name) {
+		return false
+	}
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{"awdl", "llw", "docker", "br-", "veth", "vmnet", "vboxnet"} {
+		if strings.HasPrefix(lower, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+func addLink(links []string, id string, ip net.IP, bits int) []string {
+	if !ip.IsGlobalUnicast() {
+		return links
+	}
+	addr, _ := netip.AddrFromSlice(ip)
+	addr = addr.Unmap()
+	// Privacy addresses rotate within the same IPv6 subnet. Compare
+	// prefixes, deduplicated in update, and let registration refresh them.
+	if addr.Is6() {
+		bits = min(64, bits)
+		addr = netip.PrefixFrom(addr, bits).Masked().Addr()
+	}
+	return append(links, id+"/"+addr.String()+"/"+strconv.Itoa(bits))
+}
+
+func links(own string) []string {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
 	links := []string{}
 	for _, i := range interfaces {
-		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 || node.IsTunnel(i.Name) {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 || !watchLink(i.Name, own) {
 			continue
 		}
 		addrs, err := i.Addrs()
@@ -135,10 +172,10 @@ func links() []string {
 			return nil // an interface can vanish between the calls
 		}
 		id := strconv.Itoa(i.Index) + "/" + strconv.FormatBool(i.Flags&net.FlagRunning != 0)
-		links = append(links, id)
 		for _, a := range addrs {
-			if ip, ok := a.(*net.IPNet); ok && ip.IP.IsGlobalUnicast() {
-				links = append(links, id+"/"+ip.String())
+			if ip, ok := a.(*net.IPNet); ok {
+				bits, _ := ip.Mask.Size()
+				links = addLink(links, id, ip.IP, bits)
 			}
 		}
 	}

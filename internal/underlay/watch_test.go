@@ -2,6 +2,7 @@ package underlay
 
 import (
 	"context"
+	"net"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -30,11 +31,37 @@ func TestNetworkSnapshots(t *testing.T) {
 	}
 }
 
+func TestMonitorLinkSelection(t *testing.T) {
+	for _, name := range []string{"VLAN", "vlan-net", "utun1", "awdl0", "veth123", "docker0", "vmnet8", "br-123"} {
+		if watchLink(name, "vlan") {
+			t.Errorf("tracked %s", name)
+		}
+	}
+	if !watchLink("eth0", "vlan-net") || !watchLink("Wi-Fi", "") {
+		t.Fatal("ignored ordinary interfaces")
+	}
+	var old snapshot
+	update := func(ips ...string) NetworkChange {
+		links := []string{}
+		for _, ip := range ips {
+			links = addLink(links, "1", net.ParseIP(ip), 64)
+		}
+		return old.update(snapshot{links: links})
+	}
+	update("2001:db8:1::1", "2001:db8:1::2")
+	if update("fe80::1", "2001:db8:1::7") != "" {
+		t.Fatal("rotating a temporary address triggered a move")
+	}
+	if update("2001:db8:2::1") != LinkChanged || update("fe80::1") != LinkChanged || update() != "" {
+		t.Fatal("expected a change of IPv6 subnet and loss of the last usable address")
+	}
+}
+
 func TestMonitor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		m := NewMonitor()
+		m := NewMonitor("")
 		events := make(chan struct{}, 1)
 		changes := make(chan NetworkChange, 10)
 		var slept atomic.Int64
@@ -93,7 +120,7 @@ func TestMonitorStops(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		NewMonitor().Run(ctx, func(NetworkChange) {})
+		NewMonitor("").Run(ctx, func(NetworkChange) {})
 	}()
 	cancel()
 	select {

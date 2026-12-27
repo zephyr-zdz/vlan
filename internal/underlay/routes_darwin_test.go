@@ -35,7 +35,10 @@ func TestDarwinDefaultRoutes(t *testing.T) {
 	if !slices.Equal(before, parseRoutes(append(record(2, 255), record(1, 0)...))) {
 		t.Fatal("included a more specific route")
 	}
-	if parseRoutes(record(1, 0)[:50]) != nil {
-		t.Fatal("accepted a truncated table")
+	b := record(1, 0)
+	for _, n := range []int{50, len(b) - 1} {
+		if parseRoutes(b[:n]) != nil {
+			t.Fatalf("accepted a table cut at byte %d", n)
+		}
 	}
 }

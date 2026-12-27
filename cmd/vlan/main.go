@@ -376,7 +376,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	if err != nil {
 		return err
 	}
-	monitor := underlay.NewMonitor()
+	monitor := underlay.NewMonitor(name)
 	way.Changed = monitor.Moved
 	way.Reached = func() bool {
 		s := n.Status()

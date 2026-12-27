@@ -617,6 +617,8 @@ A Worker can receive UDP itself since December 2026, but only in a zone with a p
   is off. Linux and macOS routing notifications prompt a fresh snapshot.
   All systems, including Windows, also check every few seconds. A gap of
   eight seconds or more on the wall clock suggests a wake or a long pause.
+  A forward clock correction can cause the same recheck. The node's own
+  tunnel and rotation of temporary addresses in one IPv6 subnet do not.
   Changes settle for 250 ms and cause at most one recheck every two seconds.
   A failed read does not stand for a missing interface. The monitor does
   not inspect Wi-Fi names, log routes or change the routing table.

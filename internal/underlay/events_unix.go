@@ -3,6 +3,7 @@
 package underlay
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -24,13 +25,14 @@ func listen(events chan<- struct{}) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer f.Close()
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := f.Read(buf)
-			if err != nil {
+			if err != nil && !errors.Is(err, unix.ENOBUFS) {
 				return // the periodic check still runs
 			}
-			if routeEvent(buf[:n]) {
+			if err != nil || routeEvent(buf[:n]) {
 				select {
 				case events <- struct{}{}:
 				default:
@@ -44,6 +46,6 @@ func listen(events chan<- struct{}) func() {
 	}
 }
 
-func observeNetwork() snapshot {
-	return snapshot{links: links(), routes: defaultRoutes()}
+func observeNetwork(own string) snapshot {
+	return snapshot{links: links(own), routes: defaultRoutes()}
 }
