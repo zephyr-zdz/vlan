@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zephyr-zdz/vlan/internal/allowance"
 	"github.com/zephyr-zdz/vlan/internal/mailbox"
 	"github.com/zephyr-zdz/vlan/internal/stun"
 	"github.com/zephyr-zdz/vlan/internal/wire"
@@ -137,6 +138,9 @@ type Config struct {
 	LocalEndpoints func(overlay netip.Prefix) []netip.AddrPort
 	// NoRelay stops this node from relaying for others.
 	NoRelay bool
+	// Allowance optionally gates peer transit. Supply an exclusively owned
+	// open policy and close it only after Run returns. Nil is unlimited.
+	Allowance *allowance.Policy
 	// Services returns the ports of the services to tell other nodes about, if set. It
 	// must not block.
 	Services func() []uint16
@@ -452,6 +456,7 @@ type Node struct {
 	mail      mail
 	relay     relayStats
 	running   bool
+	runDone   <-chan struct{}
 }
 
 // New returns a node that is not running yet.
@@ -471,6 +476,7 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	n.mu.Lock()
+	n.runDone = ctx.Done()
 	n.conn, n.started, n.running = conn, time.Now(), true
 	n.mu.Unlock()
 
@@ -481,6 +487,9 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	}()
 
 	var background sync.WaitGroup
+	if n.cfg.Allowance != nil && !n.cfg.NoRelay {
+		background.Go(func() { n.refreshAllowance(ctx) })
+	}
 	background.Go(func() { n.resolveLoop(ctx) })
 	background.Go(func() { n.mailLoop(ctx) })
 	background.Go(func() { n.locateLoop(ctx) })
@@ -915,21 +924,17 @@ func (n *Node) handleRelayed(via wire.Key, body []byte) {
 	}
 }
 
-// willingToRelay is the local policy for both forwarding paths and Pongs.
-// Call with n.mu held so future pauses and budgets can use the same decision.
-func (n *Node) willingToRelay() bool { return !n.cfg.NoRelay }
-
 // forward relays a packet from one peer to another. Both must be connected to
 // this node directly, so a packet crosses at most one peer and cannot loop.
 func (n *Node) forward(from *peer, body []byte, now time.Time) {
 	key, inner, ok := wire.ParseRelayBody(body)
 	sender, sealed := wire.Sender(inner)
 	to := n.peers[key]
-	if !n.willingToRelay() || !ok || !sealed || sender != from.info.Key || to == nil || to == from || !to.direct.alive(now) {
+	if n.cfg.NoRelay || !ok || !sealed || sender != from.info.Key || to == nil || to == from || !to.direct.alive(now) {
 		return
 	}
 	packet := to.channel.Seal(wire.TypeRelayed, wire.RelayBody(sender, inner))
-	if n.writeTo(n.conn, to.directAddr, packet) {
+	if finish := n.admitTransit(len(packet)); finish != nil && n.writeTransit(n.conn, to.directAddr, packet, finish) {
 		n.relay.control += uint64(len(packet))
 	}
 }
@@ -957,8 +962,13 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 	now := time.Now()
 	conn, other := n.conn, n.peers[key]
 	var next netip.AddrPort
-	if typ == wire.TypeRelay && other != nil && n.willingToRelay() && other.direct.alive(now) {
+	var finish func(bool)
+	if typ == wire.TypeRelay && sender != n.cfg.ServerKey && other != nil && other.direct.alive(now) {
 		next = other.directAddr
+		if next.IsValid() && (n.cfg.Allowance == nil || epoch == n.relay.epoch) {
+			// Reframing changes the hop keys and MAC but preserves length.
+			finish = n.admitTransit(len(frame))
+		}
 	}
 	if other != nil && typ == wire.TypeRelayed {
 		if other.active.kind() == PathDirect {
@@ -973,9 +983,9 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 		if n.cfg.OnTunnel != nil {
 			n.cfg.OnTunnel(message, Source{Origin: key})
 		}
-	case sender != n.cfg.ServerKey && next.IsValid():
+	case finish != nil:
 		packet := other.channel.SealTunnel(wire.TypeRelayed, sender, message)
-		if n.writeTo(conn, next, packet) {
+		if n.writeTransit(conn, next, packet, finish) {
 			n.relay.forwarded(epoch, sender, key, len(packet), message)
 		}
 	}
@@ -1430,6 +1440,9 @@ func (n *Node) tick(now time.Time) time.Duration {
 	}
 	if n.restored && now.Sub(n.confirmed) > keepFor {
 		n.expire()
+	}
+	if n.cfg.Allowance != nil {
+		n.allowanceStatus(time.Now()) // recheck after registration, pause or rollover
 	}
 	n.relay.snapshot(now) // expire idle pairs even without a status reader
 	n.chooseServerAddr(now)
