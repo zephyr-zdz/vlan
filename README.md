@@ -371,6 +371,7 @@ Uninstalling has not been tested on Windows yet.
 | `server.json` | `mailbox` | URL of a mailbox that the devices use while the VPS is down; see [below](#if-the-vps-is-down). Default: none. |
 | `node.json` | `no_relay` | Do not relay for other machines. Default `false`. |
 | `node.json` | `no_interface` | Create no network interface and only relay for others. Needs no root rights. Default `false`. |
+| `node.json` | `mtu` | Virtual IPv4 packet size in bytes, 576–1420. Default 1280. Applies to the interface and to userspace. Omit on a relay-only node. |
 | `node.json` | `userspace` | Do without a network interface and root rights; see [above](#on-linux-without-root-rights). `services` then decides what others can reach. Default `false`. |
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
 | `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
@@ -579,6 +580,10 @@ Start with `vlan doctor DEVICE`, and add `-tcp PORT` if only one service is miss
 - **`ping` works but programs cannot connect**: the service does not run, listens only on
   127.0.0.1, or the firewall of the other machine blocks it; see [Firewalls](#firewalls).
   If that machine uses `userspace`, the port has to be in its `services`.
+- **Small pings work but a large SSH transfer stalls.** A cellular link or a
+  second tunnel may drop full-size packets. Try `"mtu": 1080` in `node.json` on
+  both ends and restart the nodes. This leaves room for relay headers on a
+  1280-byte path. Values above the default require more room on the path.
 - **The connection was bad a moment ago**: `vlan-ui` shows when the path to each device changed
   in the last 10 minutes and why. "Export the history without names" saves this as a file without names,
   addresses and keys, to show to others.

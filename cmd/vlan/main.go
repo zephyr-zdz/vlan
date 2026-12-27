@@ -65,6 +65,7 @@ type nodeConfig struct {
 	// Userspace replaces the interface with a network stack in the node. It needs no root
 	// rights, but other programs have to go through the node.
 	Userspace bool `json:"userspace,omitempty"`
+	MTU       *int `json:"mtu,omitempty"` // IPv4 packet size on the virtual network
 	// CaptureBroadcast sends general broadcasts to the virtual network.
 	CaptureBroadcast bool `json:"capture_broadcast,omitempty"`
 	NoHosts          bool `json:"no_hosts,omitempty"` // do not add names to the hosts file
@@ -87,8 +88,21 @@ type nodeConfig struct {
 
 func (c nodeConfig) bypassAllowed() bool { return c.AllowBypass && !c.NoBypass }
 
+func (c nodeConfig) mtu() int {
+	if c.MTU == nil {
+		return tunnel.MTU
+	}
+	return *c.MTU
+}
+
 // check finds mistakes in the services, and fields that contradict each other.
 func (c nodeConfig) check() error {
+	if c.MTU != nil && c.NoInterface {
+		return errors.New("mtu: a relay with no_interface has no tunnel of its own")
+	}
+	if mtu := c.mtu(); mtu < 576 || mtu > 1420 {
+		return errors.New("mtu: expected an integer from 576 to 1420 bytes")
+	}
 	if err := wire.CheckOffers(c.Services); err != nil {
 		return fmt.Errorf("services: %w", err)
 	}
@@ -315,9 +329,10 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 	var local discovery.Local
 	var stack *userspace.Stack
 	var n *node.Node
+	mtu := config.mtu()
 	switch {
 	case config.Userspace:
-		stack, err = userspace.New(tunnel.MTU, config.ports(), func(from netip.AddrPort, port uint16, err error) {
+		stack, err = userspace.New(mtu, config.ports(), func(from netip.AddrPort, port uint16, err error) {
 			reportConnection(n.Names(), from, port, err, log)
 		})
 		if err != nil {
@@ -335,7 +350,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 			nodeSettings.Services = func() []uint16 { return known }
 		}
 	case !config.NoInterface:
-		device, err := netif.Create(tunnel.MTU)
+		device, err := netif.Create(mtu)
 		if err != nil {
 			return err
 		}
@@ -349,7 +364,7 @@ func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger)
 		}
 		data = tunnel.New(id, device, func(ip netip.Addr, network netip.Prefix) error {
 			return netif.Configure(netif.Config{
-				Name: name, IP: ip, Network: network, MTU: tunnel.MTU, CaptureBroadcast: config.CaptureBroadcast,
+				Name: name, IP: ip, Network: network, MTU: mtu, CaptureBroadcast: config.CaptureBroadcast,
 			})
 		}, log)
 		nodeSettings.OnTunnel = data.Deliver

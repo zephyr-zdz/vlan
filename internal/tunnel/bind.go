@@ -12,7 +12,8 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-// maxMessage exceeds the largest WireGuard message that MTU allows for.
+// maxMessage covers the largest configurable MTU plus a broadcast wrapper,
+// padding and WireGuard framing.
 const maxMessage = 2048
 
 // bind carries WireGuard messages over the paths that the node maintains. It

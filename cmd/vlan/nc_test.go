@@ -23,11 +23,15 @@ import (
 
 // TestUserspace runs a server and two nodes without rights, as a user would.
 func TestUserspace(t *testing.T) {
-	t.Run("discovery", func(t *testing.T) { testUserspace(t, false) })
-	t.Run("no_discovery", func(t *testing.T) { testUserspace(t, true) })
+	t.Run("discovery", func(t *testing.T) { testUserspace(t, false, nil) })
+	t.Run("no_discovery", func(t *testing.T) { testUserspace(t, true, nil) })
+	t.Run("small_mtu", func(t *testing.T) {
+		mtu := 1080
+		testUserspace(t, true, &mtu)
+	})
 }
 
-func testUserspace(t *testing.T, noDiscovery bool) {
+func testUserspace(t *testing.T, noDiscovery bool, mtu *int) {
 	dir, err := os.MkdirTemp("", "vlan") // t.TempDir can be too long for a socket
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +116,7 @@ func testUserspace(t *testing.T, noDiscovery bool) {
 	for _, name := range []string{"lab", "home"} {
 		config := nodeConfig{Listen: "127.0.0.1:0", PrivateKeyFile: name + ".key", ControlSocket: name + ".sock", Userspace: true, NoUPnP: true, NoBypass: true}
 		config.NoDiscovery = noDiscovery
+		config.MTU = mtu
 		if name == "lab" {
 			config.Services = []wire.Offer{{Name: "Echo", Port: listed, Protocol: "tcp"}, {Name: "SSH", Port: 22, Protocol: "tcp"}}
 		}
@@ -194,6 +199,37 @@ func testUserspace(t *testing.T, noDiscovery bool) {
 	}
 	if err != nil || !strings.Contains(string(log), "device=home") {
 		t.Errorf("the log does not name the device: %v\n%s", err, log)
+	}
+}
+
+func TestNodeMTU(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		want   int // zero for an invalid configuration
+	}{
+		{`{}`, 1280},
+		{`{"no_interface":true}`, 1280},
+		{`{"mtu":576}`, 576},
+		{`{"userspace":true,"mtu":1080}`, 1080},
+		{`{"mtu":1420}`, 1420},
+		{`{"mtu":0}`, 0},
+		{`{"mtu":-1}`, 0},
+		{`{"mtu":575}`, 0},
+		{`{"userspace":true,"mtu":1421}`, 0},
+		{`{"no_interface":true,"mtu":1080}`, 0},
+	} {
+		var config nodeConfig
+		if err := json.Unmarshal([]byte(tc.config), &config); err != nil {
+			t.Fatal(err)
+		}
+		err := config.check()
+		if tc.want == 0 {
+			if err == nil || !strings.Contains(err.Error(), "mtu") {
+				t.Errorf("%s: expected an mtu error, got %v", tc.config, err)
+			}
+		} else if err != nil || config.mtu() != tc.want {
+			t.Errorf("%s: got %d, %v, want %d", tc.config, config.mtu(), err, tc.want)
+		}
 	}
 }
 
