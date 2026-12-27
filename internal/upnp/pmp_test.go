@@ -306,6 +306,43 @@ func TestPMPUncertain(t *testing.T) {
 	}
 }
 
+func TestPMPCancelRenewal(t *testing.T) {
+	for _, reply := range []bool{false, true} {
+		t.Run(fmt.Sprint(reply), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, n := newPMP(), pmpLAN()
+				l := f.owner(t)
+				first, err := l.refresh(t.Context(), n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Until(first.renewAt))
+				f.address[7], f.mapping[7] = 54, 54
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				f.onMap = func() error {
+					cancel()
+					if reply {
+						return nil
+					}
+					return ctx.Err()
+				}
+				if g, err := l.refresh(ctx, n); !errors.Is(err, context.Canceled) || g.endpoint.IsValid() || l.grant.endpoint.IsValid() ||
+					l.grant.expires != first.expires || time.Until(l.holdUntil) != lease {
+					t.Fatal(g, err, l.grant, l.holdUntil)
+				}
+				n.generation++
+				f.onMap = nil
+				f.address[11] = 9
+				if g, err := l.refresh(t.Context(), n); err != nil || g.endpoint.String() != "8.8.8.9:43981" ||
+					len(f.suggestions) != 3 || f.suggestions[2] != 0 {
+					t.Fatal(g, err, f)
+				}
+			})
+		})
+	}
+}
+
 func TestPMPCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	f := newPMP()

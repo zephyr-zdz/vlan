@@ -180,7 +180,9 @@ func (l *pmpLease) refresh(ctx context.Context, n pmpNetwork) (pmpGrant, error) 
 	if err := ctx.Err(); err != nil {
 		return pmpGrant{}, err
 	}
-	l.grant = pmpGrant{}
+	// Even cancellation during the write must leave a confirmed
+	// renewal window intact. Never restore an endpoint on cancellation.
+	l.grant = pmpGrant{expires: previous.expires}
 	start := time.Now()
 	answer, err = exchange(ctx, path.local.Addr(), to, request[:])
 	if err == nil && pmpRefused(answer, l.port) {
