@@ -111,7 +111,16 @@ param([string]$Join = '')
     if (Test-Path Env:ProgramW6432) { $programFiles = $env:ProgramW6432 }
     $dir = Join-Path $programFiles 'vlan'
     $config = Join-Path $dir 'config\node.json'
+    $registered = Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\vlan'
     $installed = Test-Path -LiteralPath $config
+    if ($Join -eq 'restore-node') {
+        if (-not $installed) { throw "Missing $config" }
+        $Join = ''
+    } elseif ($registered -and -not $installed) {
+        throw "Missing $config"
+    } elseif ($installed -and -not $registered) {
+        throw "Found a saved configuration. To restore it, run: & ([scriptblock]::Create((irm $BaseUrl/install.ps1))) restore-node"
+    }
     if ($installed) {
         if ($Join) { Write-Host 'This machine is set up already and keeps its configuration; the argument is not used.' }
     } else {

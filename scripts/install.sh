@@ -32,9 +32,9 @@ main() {
 	join=${1:-$JOIN}
 
 	find_platform
-	find_installed
+	find_installed "${1:-}"
 	if [ -n "$installed" ]; then
-		if [ $# -gt 0 ]; then
+		if [ $# -gt 0 ] && [ -z "$restore" ]; then
 			say "This machine is set up already and keeps its configuration; the argument is not used."
 		fi
 	elif [ -z "$join" ]; then
@@ -120,17 +120,38 @@ find_platform() {
 	ui=vlan-ui-$os-$arch
 }
 
-# find_installed sets the services whose configuration is on this machine.
+# Uninstall leaves the configuration and key behind. Only restore them on request.
 find_installed() {
 	if [ -d "$config_dir" ] && [ ! -x "$config_dir" ]; then
 		die "only root can look into $config_dir; run this again as root, with \"| sudo sh\" at the end"
 	fi
 	installed=
+	restore=
+	case $1 in
+	restore-node) restore=node ;;
+	restore-server) [ "$os" = linux ] || die "only Linux supports the server"; restore=server ;;
+	esac
+	saved=
 	for role in $roles; do
-		if [ -e "$config_dir/$role.json" ]; then
+		case $os-$role in
+		darwin-node) definition=$ROOT/Library/LaunchDaemons/io.github.zephyr-zdz.vlan.plist ;;
+		linux-node) definition=$ROOT/etc/systemd/system/vlan.service ;;
+		linux-server) definition=$ROOT/etc/systemd/system/vlan-server.service ;;
+		esac
+		if [ -n "$restore" ] && [ "$restore" != "$role" ]; then
+			continue
+		fi
+		if [ -e "$definition" ] || [ -n "$restore" ]; then
+			[ -f "$config_dir/$role.json" ] || die "missing $config_dir/$role.json"
 			installed="$installed $role"
+		elif [ -e "$config_dir/$role.json" ]; then
+			saved=$role
+			say "Found a saved $role configuration. To restore it, run: curl -fsSL $BASE_URL/install.sh | sh -s -- restore-$role"
 		fi
 	done
+	if [ -z "$installed" ] && [ -n "$saved" ]; then
+		die "no service is installed; nothing was changed"
+	fi
 }
 
 explain_join() {

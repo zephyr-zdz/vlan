@@ -73,6 +73,8 @@ func TestPowerShellUpdate(t *testing.T) {
 		want     string // in the output, or empty if it works in the end
 	}{
 		{"success", 0, nil, ""},
+		{"saved", 0, nil, "restore-node"},
+		{"restore", 0, nil, ""},
 		{"stalled", 100, stall, "it took too long"},
 		{"stalled once", 1, stall, ""},
 		{"partial", 100, func(w http.ResponseWriter, _ *http.Request) {
@@ -110,7 +112,12 @@ func TestPowerShellUpdate(t *testing.T) {
 			}))
 			defer server.Close()
 			script := string(template)
+			registered := "$true"
+			if test.name == "saved" || test.name == "restore" {
+				registered = "$false"
+			}
 			for _, v := range [][2]string{
+				{`Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\vlan'`, registered},
 				{"$BaseUrl = ''", "$BaseUrl = '" + server.URL + "'"}, {"$ProgramTime = 900", "$ProgramTime = 8"},
 				{"$StallTime = 30", "$StallTime = 1"}, {"$RetryDelay = 2", "$RetryDelay = 1"},
 			} {
@@ -124,6 +131,9 @@ func TestPowerShellUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file)
+			if test.name == "restore" {
+				cmd.Args = append(cmd.Args, "restore-node")
+			}
 			cmd.Env = append(os.Environ(), "ProgramFiles="+dir, "ProgramW6432="+dir, "TEMP="+temp, "TMP="+temp, "TEST_LOG="+log)
 			began := time.Now()
 			out, err := cmd.CombinedOutput()

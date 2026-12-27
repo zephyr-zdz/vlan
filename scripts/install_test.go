@@ -375,8 +375,20 @@ func TestUpdate(t *testing.T) {
 			t.Run(test.name, func(t *testing.T) {
 				m := newMachine(t, shell, test.system, "arm64")
 				m.join = join // has to be ignored
+				if test.system == "Linux" {
+					// Both configurations remain even if one role was removed.
+					m.write("/etc/vlan/node.json", "saved")
+					m.write("/etc/vlan/server.json", "saved")
+				}
 				want := []string{callVersion}
 				for _, role := range test.roles {
+					if test.system == "Darwin" {
+						m.write("/Library/LaunchDaemons/io.github.zephyr-zdz.vlan.plist", "")
+					} else if role == "server" {
+						m.write("/etc/systemd/system/vlan-server.service", "")
+					} else {
+						m.write("/etc/systemd/system/vlan.service", "")
+					}
 					m.write(test.dir+"/"+role+".json", "installed")
 					m.write(test.dir+"/"+role+".key", "identity")
 					want = append(want, callInstall(role, test.dir+"/"+role+".json")...)
@@ -397,6 +409,24 @@ func TestUpdate(t *testing.T) {
 					t.Errorf("with an argument: ok %v, output:\n%s", ok, out)
 				}
 			})
+		}
+	})
+}
+
+func TestRestore(t *testing.T) {
+	eachShell(t, func(t *testing.T, shell string) {
+		for _, role := range []string{"node", "server"} {
+			m := newMachine(t, shell, "Linux", "amd64")
+			path := "/etc/vlan/" + role + ".json"
+			m.write(path, "saved")
+			if out, ok := m.run(); ok || len(m.requests) != 0 || !strings.Contains(out, "restore-"+role) {
+				t.Fatalf("unexpected update: %s", out)
+			}
+			out, ok := m.run("restore-" + role)
+			if !ok {
+				t.Fatal(out)
+			}
+			m.wantCalls(out, append([]string{callVersion}, callInstall(role, path)...)...)
 		}
 	})
 }
