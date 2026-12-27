@@ -510,10 +510,11 @@ reboot with lingering. Then SOCKS5, and `vlan ping` if it is missed. The install
    for 1 s and this one has not, the node changes to the other one.
 2. The server records the source address it saw (the NAT mapping) and answers
    `Registered` on the same path with the observed endpoint and the node's virtual IP.
-   A node marks the registration on the route it uses for relaying. The server
+   A node marks the registration on the route it uses for relaying. The latest
+   preference by the node's sequence number wins across both families. The server
    forwards both probes and data back that way. It follows a port change in that
-   family at once and falls back to a more recent registration after 30 s without
-   a refresh. Until a node indicates a preference, including for older nodes,
+   family at once. After 30 s without a refresh it can fall back to a registration
+   received in the last 30 s. Until a node indicates a preference, including for older nodes,
    the server keeps using the source of the latest registration.
 3. The server sends one `Peer` message for each other online node. Using one
    message per peer keeps datagrams below the MTU.

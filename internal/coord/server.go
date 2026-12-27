@@ -65,9 +65,10 @@ type member struct {
 	addr      netip.AddrPort // source of the latest registration
 	relayAddr netip.AddrPort // source selected for relaying
 	relaySeen time.Time      // latest registration on that family
+	relayTime int64          // newest explicit preference across both families
 	local     []netip.AddrPort
-	// Indexed by address family: 0 for IPv4, 1 for IPv6. The two families take
-	// different routes, so ordering is only meaningful within one of them.
+	// Track observations independently for IPv4 (0) and IPv6 (1). A slower
+	// registration on one family still tells us its own observed endpoint.
 	observed [2]netip.AddrPort
 	lastTime [2]int64
 }
@@ -236,7 +237,8 @@ func (m *member) relayTarget() netip.AddrPort {
 	if !m.relayAddr.IsValid() {
 		return m.addr
 	}
-	if time.Since(m.relaySeen) > relayFreshFor && m.lastSeen.After(m.relaySeen) {
+	now := time.Now()
+	if now.Sub(m.relaySeen) > relayFreshFor && now.Sub(m.lastSeen) <= relayFreshFor {
 		m.relayAddr, m.relaySeen = m.addr, m.lastSeen
 	}
 	return m.relayAddr
@@ -260,7 +262,11 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	m.lastTime[family] = r.Time
 	m.lastSeen = time.Now()
 	m.addr = src
-	if r.Preferred || m.relayAddr.IsValid() && m.relayAddr.Addr().Is6() == src.Addr().Is6() {
+	// A node numbers its registrations across both families. Only an
+	// explicit preference can supersede one from the other family.
+	if r.Preferred && r.Time > m.relayTime {
+		m.relayTime, m.relayAddr, m.relaySeen = r.Time, src, m.lastSeen
+	} else if m.relayAddr.IsValid() && m.relayAddr.Addr().Is6() == src.Addr().Is6() {
 		m.relayAddr, m.relaySeen = src, m.lastSeen
 	}
 	m.observed[family] = src

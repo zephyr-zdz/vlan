@@ -243,6 +243,33 @@ func TestDualStackRelay(t *testing.T) {
 	})
 }
 
+func TestDualStackDelayedPreference(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _, _, key := setup(t)
+		m := s.members[key]
+		var conn recorder
+		v6 := netip.MustParseAddrPort("[2001:db8::2]:6000")
+		s.register(&conn, m, addrB, wire.Register{Time: 2, Preferred: true})
+		s.register(&conn, m, v6, wire.Register{Time: 1, Preferred: true})
+		if got := m.relayTarget(); got != addrB {
+			t.Errorf("delayed preference moved the relay to %s", got)
+		}
+		// A newer preference can move the relay. When both families miss
+		// a cycle, a slightly later arrival is no evidence of recovery.
+		s.register(&conn, m, v6, wire.Register{Time: 3, Preferred: true})
+		time.Sleep(time.Millisecond)
+		s.register(&conn, m, addrB, wire.Register{Time: 4})
+		time.Sleep(relayFreshFor + time.Second)
+		if got := m.relayTarget(); got != v6 {
+			t.Errorf("fell back to an equally stale %s", got)
+		}
+		s.register(&conn, m, addrB, wire.Register{Time: 5})
+		if got := m.relayTarget(); got != addrB {
+			t.Errorf("ignored a fresh fallback and stayed on %s", got)
+		}
+	})
+}
+
 func TestNewRejectsBadMembership(t *testing.T) {
 	id, k1, k2 := newID(t), newID(t).Public(), newID(t).Public()
 	ip := netip.MustParseAddr
