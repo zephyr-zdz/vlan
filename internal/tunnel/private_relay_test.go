@@ -62,9 +62,10 @@ func TestPrivateRelay(t *testing.T) {
 		conn := sim.Host(serverAddr.Addr().String(), simnet.Open)
 		return run(func(ctx context.Context) error { return s.Serve(ctx, conn) })
 	}
+	var nas *node.Node
 	startNode := func(i int, ip string, client *member) func() {
 		cfg := node.Config{
-			Identity: ids[i], ServerKey: server.Public(), Log: log,
+			Identity: ids[i], ServerKey: server.Public(), Log: log, Version: "test",
 			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{serverAddr}, nil },
 			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
 		}
@@ -83,6 +84,8 @@ func TestPrivateRelay(t *testing.T) {
 		if client != nil {
 			client.node = n
 			run(func(ctx context.Context) error { return tun.Run(ctx, n) })
+		} else {
+			nas = n
 		}
 		return stop
 	}
@@ -120,25 +123,62 @@ func TestPrivateRelay(t *testing.T) {
 	exchange := func(kind node.PathKind, via, payload string) {
 		t.Helper()
 		waitForPair(kind, via)
+		before := nas.Status()
+		if before.Version != "test" || before.Relay == nil || !before.Relay.Ready {
+			t.Fatalf("relay not ready: %s %+v", before.Version, before.Relay)
+		}
+		if kind == node.PathRelay && (before.Relay.ActiveSessions != 0 || before.Relay.TunnelBytes != 0 || before.Relay.ControlBytes == 0) {
+			t.Fatalf("want only control traffic on a fresh relay, got %+v", before.Relay)
+		}
 		request := udp(alice.ip, bob.ip, payload)
 		alice.fromOS <- request
 		bob.expect(t, request)
 		reply := udp(bob.ip, alice.ip, payload+" reply")
 		bob.fromOS <- reply
 		alice.expect(t, reply)
+		after := nas.Status().Relay
+		t.Logf("%s: %+v", payload, after)
+		if kind == node.PathRelay {
+			if after.TunnelBytes <= before.Relay.TunnelBytes || after.ActiveSessions != 1 {
+				t.Fatalf("missing relayed data: %+v", after)
+			}
+		} else if after.TunnelBytes != before.Relay.TunnelBytes {
+			t.Fatal("direct traffic counted as relayed")
+		}
 	}
 	exchange(node.PathRelay, "nas", "approved")
 	stopServer()
 	stopServer = serve(members[:2])
 	waitForPair(node.PathNone, "")
+	before := nas.Status().Relay.TunnelBytes
 	alice.fromOS <- udp(alice.ip, bob.ip, "removed")
 	bob.expectNothing(t)
+	if nas.Status().Relay.TunnelBytes != before {
+		t.Fatal("removed relay still forwarded tunnel traffic")
+	}
 
 	stopRelay()
 	stopServer()
-	serve(members)
+	stopServer = serve(members)
 	startNode(2, relay, nil)
 	exchange(node.PathRelay, "nas", "reapproved and restarted")
 	sim.SetDrop(nil)
 	exchange(node.PathDirect, "", "direct again")
+
+	// A recent pair can outlive the route. Removing one endpoint from
+	// the relay's own member list must drop it without waiting for idle.
+	stopServer()
+	serve([]coord.NodeConfig{members[0], members[2]})
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		s := nas.Status()
+		if len(s.Peers) == 1 && s.Peers[0].Name == "alice" {
+			if s.Relay.ActiveSessions != 0 {
+				t.Fatal("removed member still counted")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("relay did not learn of member removal")
+		}
+	}
 }
