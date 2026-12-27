@@ -85,16 +85,20 @@ test("no matching through expired, missing, ambiguous or replaced history", () =
 });
 
 const clients = [["en", "http:"], ["zh-CN", "http:"], ["en", "mygo:"]];
-for (const [language, protocol] of clients) test(language + " " + protocol + " download policy", async () => {
+for (const [language, protocol] of clients) test(language + " " + protocol + " local transfer and comparison", async () => {
   const handlers = {}, downloads = [];
-  const element = () => ({
-    dataset: {}, children: [], setAttribute() {}, append() {}, addEventListener() {},
+  const elements = [];
+  const element = (tag) => ({
+    tag, dataset: {}, children: [], attrs: {}, addEventListener() {}, focus() {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    append(...nodes) { this.children.push(...nodes); elements.push(this); },
     click() { downloads.push(this.download); },
   });
   let blob, focus;
   const context = vm.createContext({
     location: { protocol }, navigator: { language, userAgent: "" }, matchMedia: () => ({}),
-    document: { querySelector: (selector) => ({ focus() { focus = selector; } }), createElement: element, getElementById: element, documentElement: element(),
+    document: { createElementNS: (_, tag) => element(tag), querySelector: (selector) => ({ focus() { focus = selector; } }), createElement: element,
+      getElementById: (id) => elements.findLast((e) => e.attrs.id === id) || element(), documentElement: element(),
       addEventListener(type, fn) { (handlers[type] ??= []).push(fn); } },
     window: { addEventListener(type, fn) { handlers[type] = fn; } }, performance: { now: () => 0 }, Date: class extends Date { static now() { return now; } },
     URL: { createObjectURL(b) { blob = b; return "blob:fixture"; }, revokeObjectURL() {} },
@@ -107,7 +111,10 @@ for (const [language, protocol] of clients) test(language + " " + protocol + " d
 views.devices = () => clipControls(chosenPeer());
     update = setServer = setNotice = () => {};
     status = fixture.status; history = fixture.history; chosen = fixture.peer.key;`, context);
-  const click = (clip) => handlers.click[0]({ target: { dataset: { clip } } });
+  const click = (clip) => {
+    handlers.click[0]({ target: { dataset: { clip } } });
+  };
+  const transfer = () => context.document.getElementById("transfer");
   vm.runInContext("show(status, history)", context);
   click("mark");
   assert.equal(vm.runInContext("mark", context), null); // history belongs to an earlier roster
@@ -115,14 +122,58 @@ views.devices = () => clipControls(chosenPeer());
   click("mark");
   assert.equal(blob, undefined);
   assert.equal(downloads.length, 0);
+  assert.equal(focus, "[data-bound=before]");
+  assert.ok(!elements.some((e) => e.tag === "textarea"));
+  click("reveal");
+  assert.ok(transfer().attrs.readonly);
+  assert.deepEqual(JSON.parse(transfer().children[0]), expected);
+  click("closeText");
+  click("paste");
+  transfer().value = "<script>bad</script>";
+  click("apply");
+  assert.ok(vm.runInContext("mark.invalid && !mark.remote", context));
+  assert.ok(!elements.some((e) => e.children.includes("<script>bad</script>")));
+  click("paste");
+  transfer().value = JSON.stringify({ ...expected, changes: [], samples: [[0, 12, 0]], startUTC: at(-28000) });
+  click("apply");
+  assert.ok(vm.runInContext("mark.remote && !mark.invalid", context));
+  handlers.input[0]({ target: { dataset: { bound: "shift" }, valueAsNumber: -2 } });
+  const graph = elements.findLast((e) => e.attrs.class === "compare");
+  const labels = JSON.stringify(graph);
+  assert.match(labels, /RTT 12 ms/);
+  assert.match(labels, /RTT 32 ms/);
+  assert.match(labels, /12.5%/);
+  assert.match(labels, /"class":"relay"/);
+  assert.doesNotMatch(labels, /private|synthetic-a|fixture-a/);
+  assert.ok(elements.some((e) => e.attrs.class === "peer-tick" && e.attrs.d === "M0 32.5v-4"));
+  click("clearRemote");
+  assert.ok(vm.runInContext("mark && !mark.remote", context));
+  handlers.keydown[0]({ key: "ArrowDown", target: { dataset: { bound: "before" } } });
   if (protocol === "mygo:") {
     click("download");
-    assert.equal(vm.runInContext("mark", context), null);
+    assert.ok(!elements.some((e) => e.attrs.type === "file"));
     assert.equal(blob, undefined);
     return;
   }
-  assert.equal(focus, "[data-bound=before]");
-  handlers.keydown[0]({ key: "ArrowDown", target: { dataset: { bound: "before" } } });
+  const load = (size, text) => handlers.change[0]({ target: { dataset: { import: "timeline" }, files: [{ size, text }] } });
+  let read = false;
+  await load(32769, () => { read = true; });
+  assert.equal(read, false);
+  await load(300, async () => JSON.stringify(expected));
+  assert.ok(vm.runInContext("mark.remote", context));
+  vm.runInContext("choose('')", context);
+  assert.equal(vm.runInContext("mark", context), null);
+  vm.runInContext("choose(fixture.peer.key)", context);
+  click("mark");
+  let finish;
+  const pending = load(300, () => new Promise((resolve) => { finish = resolve; }));
+  await load(300, () => { read = true; });
+  assert.equal(read, false);
+  click("clearMark");
+  click("mark");
+  finish(JSON.stringify(expected));
+  await pending;
+  assert.ok(!vm.runInContext("mark.remote", context));
   const before = (valueAsNumber) => handlers.input[0]({ target: { dataset: { bound: "before" }, valueAsNumber } });
   before(601);
   click("download");

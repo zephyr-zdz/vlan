@@ -742,15 +742,17 @@ or Wi-Fi names are recorded. Each check must also fall within the last ten
 minutes of wall time, even after sleep or a clock adjustment. The timeline
 marks each check once per time axis, even if all peers kept their paths.
 
-**Local bookmark and selected download (#33).** In the vlan-ui browser
+**Local bookmark and comparison (#33).** In the window or vlan-ui browser
 page, open Devices, select one peer and choose Mark now. Set whole seconds
 before and after it (1–585 s total, reserving 15 s for polling and confirmation).
 Wait for the entire interval to appear in history. The page shows UTC bounds
-without assuming that the two clocks agree. Only Download anonymous JSON
-creates a file. The UTC time and traffic quality can still be recognizable.
-The existing full history export is separate. The native app points to
-the browser for selected downloads because its custom scheme may not
-support the download attribute.
+without assuming that the two clocks agree. In a browser, Download anonymous
+JSON creates a file and Choose peer JSON file reads a manually shared file.
+Both the browser and the native window support Show text to copy and Paste
+peer text. Select and copy the read-only text manually. The paste box opens
+only on request. Neither action uses the clipboard API. The native custom
+scheme does not use file controls. The full history export is separate.
+UTC times and quality patterns may still identify an incident.
 
 One mark lives in page memory for at most ten minutes by both wall and
 elapsed time, checked on render and download. Changing selection or membership,
@@ -769,8 +771,23 @@ window or null), `changes` (up to 100 [offsetMs, path] pairs) and `samples`
 points] triples). Offsets include both boundaries. Paths are direct, relay
 or none. Samples are sparse, with no interpolation across gaps. RTT is
 bounded to 60 s and loss to 0–10000 basis points. No names, relay labels,
-addresses, keys, recheck reasons or user text are included. Import and clock
-alignment are separate work.
+addresses, keys, recheck reasons or user text are included.
+
+Import accepts only the compact v1 serialization in the order above (up to
+32 KiB, ignoring surrounding ASCII whitespace). It checks depth before
+parsing, validates integer ranges, exact row sizes, UTC and ordering, then
+requires an exact re-encoding. It never opens a URL or interprets markup.
+One imported series belongs to the live local mark and expires with it.
+Clear peer data removes just the comparison. No device identity is in the
+file, so the user must choose the correct peer. File times are observations,
+not a trusted clock or proof of origin.
+
+Both paths share an adjusted UTC axis. RTT and loss use paired measurement
+ticks without connecting lines. Blank spans mean no samples, not zero loss.
+The ordered list preserves simultaneous events and shows adjusted UTC even
+for disjoint intervals. The original windows remain visible. The manual
+shift adds −300 to +300 whole seconds to the imported coordinates only.
+There is no automatic synchronization or matching of nearby events.
 
 Expected result by NAT type, which the simulated-network tests check:
 
