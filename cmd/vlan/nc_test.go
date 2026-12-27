@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
@@ -197,5 +199,62 @@ func TestUserspaceConfig(t *testing.T) {
 	}
 	if err := checkRights("other.json"); err == nil || !strings.Contains(err.Error(), "userspace") {
 		t.Errorf("a node with an interface, but without rights: %v", err)
+	}
+}
+
+type exchangeConn struct {
+	net.Conn
+	writeErr, closeErr error
+}
+
+func (c exchangeConn) Write(p []byte) (int, error) {
+	if c.writeErr != nil {
+		return 0, c.writeErr
+	}
+	return c.Conn.Write(p)
+}
+func (c exchangeConn) CloseWrite() error { return c.closeErr }
+
+func TestExchangeFailures(t *testing.T) {
+	failure := errors.New("stream failed")
+	for _, tt := range []struct {
+		name               string
+		input              io.Reader
+		writeErr, closeErr error
+	}{
+		{"read", iotest.ErrReader(failure), nil, nil},
+		{"write", strings.NewReader("data"), failure, nil},
+		{"half-close", strings.NewReader(""), nil, failure},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := net.Pipe()
+			defer b.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if err := exchange(ctx, exchangeConn{a, tt.writeErr, tt.closeErr}, tt.input, io.Discard); !errors.Is(err, failure) {
+				t.Fatalf("got %v, want stream failure", err)
+			}
+		})
+	}
+}
+
+func TestExchangeIdleInput(t *testing.T) {
+	for _, stop := range []string{"peer EOF", "cancel"} {
+		t.Run(stop, func(t *testing.T) {
+			a, b := net.Pipe()
+			defer b.Close()
+			in, w := io.Pipe()
+			defer w.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if stop == "cancel" {
+				cancel()
+			} else {
+				b.Close()
+			}
+			if err := exchange(ctx, exchangeConn{Conn: a}, in, io.Discard); err != nil || ctx.Err() == context.DeadlineExceeded {
+				t.Fatalf("exchange: %v, context: %v", err, ctx.Err())
+			}
+		})
 	}
 }
