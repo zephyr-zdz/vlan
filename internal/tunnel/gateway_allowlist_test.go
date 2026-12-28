@@ -141,9 +141,27 @@ func (a *allowlistTest) exercise(t *testing.T, ctx context.Context, sim *simnet.
 	case <-time.After(time.Second):
 		t.Fatal("no pending work")
 	}
-	// Send an authenticated conflicting assignment while one admission is
-	// pending. Restore the report immediately so the next real grant can
-	// reauthorize n1. A report alone can revoke, never grant.
+	// Hold coordinator replies until the partial removal is observable.
+	// Otherwise a concurrent refresh could replace the device before
+	// the test sees the intermediate state. Simnet serializes tap and
+	// drop under its network lock. Inject bypasses this outbound filter.
+	gatewayAddr := netip.MustParseAddrPort("198.51.100.1:1000")
+	var packet []byte
+	var held [][]byte
+	sim.SetTap(func(p []byte) { packet = p })
+	sim.SetDrop(func(from, to netip.AddrPort) bool {
+		if from != serverAddr || to != gatewayAddr {
+			return false
+		}
+		if len(held) < 32 {
+			held = append(held, append([]byte(nil), packet...))
+		} else {
+			t.Error("unexpected coordinator burst during removal")
+		}
+		return true
+	})
+	// An authenticated conflicting assignment revokes access while a
+	// preparation is pending. A peer report alone can never grant access.
 	stamp := time.Now().UnixNano()
 	report := func(ip netip.Addr) {
 		stamp++
@@ -154,10 +172,9 @@ func (a *allowlistTest) exercise(t *testing.T, ctx context.Context, sim *simnet.
 		if err != nil {
 			t.Fatal(err)
 		}
-		sim.Inject(serverAddr, netip.MustParseAddrPort("198.51.100.1:1000"), packet)
+		sim.Inject(serverAddr, gatewayAddr, packet)
 	}
 	report(addr("10.77.0.99"))
-	report(old.peer)
 	select {
 	case err := <-a.canceled:
 		if !errors.Is(err, context.Canceled) {
@@ -171,12 +188,17 @@ func (a *allowlistTest) exercise(t *testing.T, ctx context.Context, sim *simnet.
 	case <-time.After(5 * time.Second):
 		t.Fatal("workers survived retirement")
 	}
-	wait(func() bool { return lookup(1) != old })
+	wait(func() bool { return lookup(1) == nil })
 	if old.valid() || owner.current.Load() != d || lookup(2) != stable {
 		t.Fatal("wrong grant retired")
 	}
+	report(old.peer)
+	sim.SetDrop(nil)
+	sim.SetTap(nil)
+	for _, p := range held {
+		sim.Inject(serverAddr, gatewayAddr, p)
+	}
 	probe(two, 2)
-
 	wait(func() bool { return lookup(1) != nil })
 	if lookup(1) == old || lookup(2) != stable || owner.current.Load() == d {
 		t.Fatal("unsafe address reuse or lost healthy stack")
