@@ -300,3 +300,32 @@ func TestFailoverDuringLookup(t *testing.T) {
 		wantPath(t, nodes[0], node.PathRelay)
 	})
 }
+
+// Only the newer IPv6 list can be reported if its reply wins the race.
+func TestReceiptDualStackReordering(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var network simnet.Network
+		var v4, v6 atomic.Int32
+		network.SetLatency(func(from, to netip.Addr) time.Duration {
+			if from == server4.Addr() {
+				return 500 * time.Millisecond
+			}
+			return 10 * time.Millisecond
+		})
+		network.SetDrop(func(from, to netip.AddrPort) bool {
+			switch to {
+			case server4:
+				v4.Add(1)
+			case server6:
+				v6.Add(1)
+			}
+			return false
+		})
+		client := dualClient{dualAt(&network, hostA, netip.MustParseAddr("2001:db8::2"))}
+		nodes := startWith(t, options{resolve: func() []netip.AddrPort { return []netip.AddrPort{server4, server6} }}, newDual(&network), server4, client)
+		time.Sleep(time.Second)
+		if !nodes[0].Status().Connected || v4.Load() != 1 || v6.Load() != 2 {
+			t.Fatalf("want one registration per path and one IPv6 report, got %d/%d", v4.Load(), v6.Load())
+		}
+	})
+}
