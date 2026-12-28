@@ -43,7 +43,7 @@ func (s wakeSocket) WriteWake(ctx context.Context, p []byte, to netip.AddrPort) 
 func TestWakeTransport(t *testing.T) {
 	for _, test := range []string{
 		"return", "asleep", "no helper", "loss", "failed", "cancel", "revoke", "blocked", "duplicate", "legacy",
-		"forged", "relay", "mismatch", "no ack", "wrong ack", "shutdown", "restart", "old helper", "alias", "late",
+		"forged", "relay", "mismatch", "no ack", "wrong ack", "shutdown", "restart", "old helper", "unsupported", "alias", "late",
 		"interrupt", "target mismatch", "reorder", "late observed", "duplicate written", "renewal", "stale nonce",
 	} {
 		t.Run(test, func(t *testing.T) {
@@ -147,8 +147,30 @@ func runWakeLab(t *testing.T, l *wakeLab, test string) {
 			}
 		}
 		sock.send = func(step context.Context, p []byte, to netip.AddrPort) bool {
-			if _, ok := step.Deadline(); !ok {
+			if deadline, ok := step.Deadline(); !ok || time.Until(deadline) > 250*time.Millisecond {
 				t.Error("unbounded write")
+			}
+			if test == "return" && id == l.self {
+				// Decode at the actual recipient. No local link metadata
+				// belongs in either the fixed coordinator or peer body.
+				receiver := requester
+				if to == server {
+					receiver = l.server
+				}
+				rx, _ := receiver.Channel(id.Public())
+				kind, body, err := rx.Open(p)
+				if err != nil {
+					t.Error("unauthenticated helper response")
+					return false
+				}
+				if to == server {
+					q, ok := wire.ParseWake(body)
+					if !ok || q.WakeParties != r.parties || (kind != wire.TypeWakeRedeem && kind != wire.TypeWakeSent) {
+						t.Error("unexpected coordinator body")
+					}
+				} else if len(body) != 32 || (kind != wire.TypeWakeAccepted && kind != wire.TypeWakeWritten) {
+					t.Error("unexpected peer body")
+				}
 			}
 			if id == l.self && to == server && (test == "blocked" || test == "shutdown") {
 				fault.Add(1)
@@ -223,8 +245,12 @@ func runWakeLab(t *testing.T, l *wakeLab, test string) {
 			size, err := sock.WriteToUDPAddrPort(p, to)
 			return size == len(p) && err == nil
 		}
+		var conn node.Conn = sock
+		if id == l.self && test == "unsupported" {
+			conn = sock.Host
+		}
 		wg.Go(func() {
-			if err := n.Run(run, sock); err != nil {
+			if err := n.Run(run, conn); err != nil {
 				t.Error(err)
 			}
 		})

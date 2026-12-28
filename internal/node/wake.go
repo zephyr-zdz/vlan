@@ -25,6 +25,8 @@ type wakeWriter interface {
 	WriteWake(context.Context, []byte, netip.AddrPort) bool
 }
 
+const wakeWriteLimit = 250 * time.Millisecond
+
 type wakeBinding struct {
 	digest [32]byte
 	server netip.AddrPort
@@ -96,9 +98,8 @@ type wakeCall struct {
 func (n *Node) startWake(alias string, p *peer) *wakeCall {
 	w := n.wol
 	r, ok := w.aliases[alias]
-	writer, capable := n.conn.(wakeWriter)
 	now := time.Now()
-	if !ok || !capable || !n.running || w.run == nil || w.run.Err() != nil ||
+	if !ok || !n.running || w.run == nil || w.run.Err() != nil ||
 		w.active != nil && !w.active.done.Load() || now.Sub(w.last) < 250*time.Millisecond {
 		return nil
 	}
@@ -110,10 +111,18 @@ func (n *Node) startWake(alias string, p *peer) *wakeCall {
 		return nil
 	}
 	w.last = now
-	c := &wakeCall{n: n, run: w.run, epoch: w.epoch, b: w.binding, writer: writer, peer: p, addr: p.directAddr, ip: p.info.IP,
+	c := &wakeCall{n: n, run: w.run, epoch: w.epoch, b: w.binding, peer: p, addr: p.directAddr, ip: p.info.IP,
 		local: n.self.IP, network: n.self.Network, alias: alias, ask: wire.Wake{WakeParties: r}, start: now, replies: make(chan wakeReply, 4)}
 	if !c.valid(now) {
 		return nil
+	}
+	// Synthetic connections implement the bounded write themselves.
+	c.writer, _ = n.conn.(wakeWriter)
+	if c.writer == nil {
+		c.writer = registeredWakeWriter(n.conn, c.run, n.cfg.Identity.Public())
+		if c.writer == nil {
+			return nil
+		}
 	}
 	w.active = c
 	return c
@@ -219,7 +228,7 @@ func (c *wakeCall) send(ctx context.Context, b wakeBinding, typ wire.Type, body 
 	if peer {
 		ch, to = c.peer.channel, c.addr
 	}
-	write, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	write, cancel := context.WithTimeout(ctx, wakeWriteLimit)
 	defer cancel()
 	return c.writer.WriteWake(write, ch.Seal(typ, body), to) && write.Err() == nil && c.run.Err() == nil
 }

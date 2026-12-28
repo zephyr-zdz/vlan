@@ -86,9 +86,17 @@ forward clock jumps or changes between unrecorded samples across reboot.
 ## Internal node transport
 
 The [coordinator exchange](wake-authorization.md) and the delivery boundary
-can now be exercised together in simnet. Only tests implement the required
-cancellable datagram writer on the registered socket. Production sockets
-remain ineligible. No shared socket deadlines are changed.
+are exercised together in simnet. Configuration still does not enable
+them. For a future opted-in node, Linux can use the original registered
+UDP socket for sealed control datagrams. Only the node selects a checked
+coordinator or measured direct peer. No new socket or listener is opened.
+
+The adapter makes one nonblocking send under descriptor lifetime protection.
+It accepts normalized unicast IPv4 and unzoned IPv6, mapping IPv4 back on
+dual-stack sockets. Loopback, link-local, unsupported families, contention,
+short writes and expired or cancelled calls fail closed. No shared deadlines,
+background writes or retries. A racing cancellation cannot recall a datagram
+already submitted to the kernel. This adapter never emits Ethernet frames.
 
 Each opted-in node has one role and at most 32 static aliases. Bind each
 alias on both sides to the same three full keys. A checked local registration
