@@ -82,7 +82,6 @@ func TestReadiness(t *testing.T) {
 		{"bad network", "invalid", func(s *State) { s.Self.Network = netip.MustParsePrefix("0.0.0.0/0") }},
 		{"address", "invalid", func(s *State) { s.Peers[0].IP = s.Self.IP }},
 		{"duplicate", "invalid", func(s *State) { s.Peers[1].Key = s.Peers[0].Key }},
-		{"case alias", "invalid", func(s *State) { s.Peers[0].Name = "nas"; s.Peers[1].Name = "NAſ" }},
 		{"duplicate name", "invalid", func(s *State) { s.Peers[1].Name = s.Peers[0].Name }},
 		{"missing member", "revoked", func(s *State) { s.Self.Members = s.Self.Members[:16] }},
 		{"removed self", "revoked", func(s *State) { s.Self.Members = s.Self.Members[8:] }},
@@ -110,6 +109,13 @@ func TestReadiness(t *testing.T) {
 			}
 		})
 	}
+	// The coordinator allows Work and work in one roster.
+	n.peers[other].info.Name = "Work"
+	mixed, _ := n.state()
+	if got := n.Readiness(&mixed); got.Snapshot.State != "compatible" || len(got.Snapshot.Peers) != 2 || got.Snapshot.Peers[0].Endpoint || !got.Snapshot.Peers[1].Endpoint {
+		t.Fatal("rejected case-distinct names or lost endpoint association")
+	}
+	n.peers[other].info.Name = "archive"
 	n.self.Members = n.self.Members[:16]
 	if r := n.Readiness(&disk); r.Snapshot.State != "revoked" {
 		t.Fatal(r)

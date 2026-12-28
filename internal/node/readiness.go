@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/mailbox"
@@ -118,21 +117,16 @@ func inspect(s *State, server wire.Key, id *wire.Identity, current State, now ti
 		}
 	}
 	ips := map[netip.Addr]bool{}
-	var names []string
+	names := map[string]bool{}
 	var keys wire.Members
 	check := func(k wire.Key, ip netip.Addr, name string) bool {
-		for _, other := range names {
-			if strings.EqualFold(name, other) {
-				return false
-			}
-		}
 		if k == (wire.Key{}) || k == server || keys.Contains(k) || !self.Network.Contains(ip) ||
-			ip == self.Network.Addr() || ip == wire.Broadcast(self.Network) || ips[ip] || name == "" || len(name) > 63 {
+			ip == self.Network.Addr() || ip == wire.Broadcast(self.Network) || ips[ip] || name == "" || len(name) > 63 || names[name] {
 			return false
 		}
 		keys = keys.With(k)
 		ips[ip] = true
-		names = append(names, name)
+		names[name] = true
 		return true
 	}
 	if !check(s.Node, self.IP, self.Name) {
@@ -181,7 +175,7 @@ func inspect(s *State, server wire.Key, id *wire.Identity, current State, now ti
 				return reject("revoked")
 			}
 			for _, q := range current.Peers {
-				if p.Key == q.Key && (p.IP != q.IP || p.Name != q.Name) || p.Key != q.Key && (p.IP == q.IP || strings.EqualFold(p.Name, q.Name)) {
+				if p.Key == q.Key && (p.IP != q.IP || p.Name != q.Name) || p.Key != q.Key && (p.IP == q.IP || p.Name == q.Name) {
 					return reject("roster_mismatch")
 				}
 			}
