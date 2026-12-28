@@ -9,10 +9,10 @@ do not establish interoperability or field performance.
 - **Default.** Keep routed IPv4 (L3), UDP discovery and the existing default
   route and DNS. One coordinator admits members and exchanges addresses.
   Its data relay is off unless enabled. Members can forward by default.
-  The selector compares direct UDP with paths through one relay, penalizes
-  switching and requires evidence to leave a stalled path. Check actual
-  delivery before relying on a route. Consider more hops only with measured
-  reachability gains and evidence on loops and convergence.
+  The selector compares direct UDP with paths through one relay, favors
+  a working relay over switching between relays and requires proof during
+  a stall. Check delivery before relying on a route. Consider more hops only
+  with measured reachability gains and evidence on loops and convergence.
 - **Failure and diagnosis.** UPnP cleanup follows the granting router
   (#22, #50). Moves trigger path rechecks (#34, #82, #84, #88). Failed
   cache writes are retried (#23, #52). Before an outage run
@@ -24,7 +24,9 @@ do not establish interoperability or field performance.
   instead of default UPnP (#35, #98, #101). For a [private relay](private-relay.md)
   (#38, #87), verify both UDP legs. Set `no_relay` to refuse transit while
   retaining access to other relays. [Hourly limits and pause](relay-allowance.md)
-  require provisioning (#19, #97, #100). For one printer or NAS use a
+  require provisioning (#19, #97, #100). Check `vlan help relay init` first.
+  The older pinned relay example lacks these controls.
+  For one printer or NAS use a
   [fixed TCP gateway](service-gateway.md) with coordinator and gateway consent
   and fresh grants (#36, #122, #129). A listing grants no access.
   [Linux wake](wake-helper.md) (#17, #136) requires explicit consent and
@@ -44,7 +46,7 @@ traffic without hiding unfamiliar lobbies before adding subscriptions.
 [Bounded probes](relay-scaling.md) (#37, #86, #89, #92) trade cold search
 time for lower large-network cost. The two fixtures count different populations.
 
-| Fan-out recipients excluding sender | Copies / wrapped bytes | Selector members including sender | Idle TX packets / bytes per minute, baseline → bounded |
+| Fan-out recipients excluding sender | Copies / wrapped bytes | Members including selector | Idle TX packets / bytes per simulated minute, baseline → bounded |
 | ---: | ---: | ---: | ---: |
 | 5 | 5 / 710 | 5 | 132 / 13,355 → 144 / 15,638 |
 | 20 | 20 / 2,840 | 20 | 912 / 117,433 → 836 / 103,065 |
@@ -53,19 +55,23 @@ time for lower large-network cost. The two fixtures count different populations.
 Idle figures are three-run medians for one selector's outbound UDP payload
 traffic in simnet. All 360 warm cuts delivered authenticated relay DATA
 within 5 simulated seconds. Bounded p95 was 1.210285 s, within one 50 ms
-send interval of baseline. At 70, median idle process CPU including responders
-fell from 114.514 to 27.369 ms. With no direct path and only
-the last of 68 relays viable, startup took 5.77 s versus 0.57 s. At five, keeping
-backup evidence within its 12 s lifetime costs 17.1% more TX bytes (~38 B/s).
+send interval of baseline. At 70 members, median process CPU including all
+responders fell from 114.514 to 27.369 ms per 60 simulated seconds of
+idle time. With no direct path and only the last of 68 relays viable, startup
+took 5.77 s versus 0.57 s. At five members, keeping backup evidence within
+its 12 s lifetime costs 17.1% more TX bytes (~38 B/s).
 
 **Keep one path.** In [paired simulations](path-duplication.md) (#120), a
 one-second window capped at 30,000 copy bytes under independent 20%
 loss cut missing messages from 224 to 192 of 1,200, with 105 repeats
 and 40.7% more DATA bytes across all hops.
-For first-second sends, p95 of first arrivals rose from 8 to 26 ms.
+For first-second sends, p95 of first arrivals rose from 8 to 26 ms. This
+excludes missing messages and includes deliveries rescued by the relay.
 A slower relay saved none by 40 ms. With shared loss, copies saved none
-at all (+41.4% bytes). Copies expose
-timing and peer relationships to another member. Require measured independence,
+at all (+41.4% bytes). At 1% independent loss, 182 repeats saved none.
+The largest gain came with 5% loss and a direct cut. Missing messages fell
+from 464 to 270 at 26.5% more bytes. Relaying copies also reveals timing
+and peer relationships to another member. Require measured independence,
 a reliable trigger, relay consent and limits covering total cost including
 selector feedback before reconsidering.
 
@@ -74,11 +80,18 @@ endpoints but cannot register a cold UDP-blocked client or carry DATA.
 The [private HTTPS prototype](private-https.md#paired-session-measurements)
 (#39, #124, #130, #133, #135, #137) verified registration and two-way
 WireGuard delivery with UDP blocked for one or both clients. Eight sessions
-with sequential sends delivered 312/320 messages. Delivered p95 was 14.19–19.43 ms
-clean and 186.95–191.32 ms with imposed erasures and 150 ms application
-retry waits. Below TLS the pipes carried 31,260–83,824 bytes per session
+with sequential sends delivered 312/320 messages. Each clean session
+delivered 40/40. In each impaired session the fixture erased six attempts
+and retried four at the application layer, deliberately leaving two lost.
+Under the race detector on in-memory pipes, wall-clock p95 for delivered
+messages was 14.19–19.43 ms clean and 186.95–191.32 ms impaired, dominated
+in the latter case by imposed 150 ms waits. These delays exclude startup.
+One clean mixed session needed 4.56 s for relay readiness despite registering
+in 42 ms. Two earlier runs also took about 4.54 s. The cause is unknown.
+
+Below TLS the pipes carried 31,260–83,824 bytes per session
 in both directions combined, excluding simulated UDP. These pipes model
-no TCP or WAN loss. One queue overflow retired both pipes. In a separate
+neither TCP nor WAN loss. One queue overflow retired both pipes. In a separate
 [backoff trial](private-https.md#automatic-registration-retries-in-the-lab),
 restoring UDP after the first relay pair yielded a verified direct pair
 2.213 s from controller start. Persistent outage exhausted four probes.
