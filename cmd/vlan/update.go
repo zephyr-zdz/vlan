@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"debug/buildinfo"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -32,18 +31,16 @@ const (
 
 // updater replaces the installed program. Tests replace its parts.
 type updater struct {
-	url       string
-	homebrew  string       // directory with the programs of Homebrew, to take these instead
-	keys      release.Keys // that may sign a version
-	platform  string       // as in the names of the published files
-	byUser    bool         // the service belongs to the user who runs this
-	program   string       // the installed one
-	ui        string       // where the graphical front end belongs, if this machine should have it
-	roles     []service.Role
-	builtAt   func(program string) time.Time
-	versionOf func(program string) string
-	state     string // file that lists the roles which an update has not finished
-	previous  string // where the program that worked before stays until then
+	url      string
+	homebrew string       // directory with the programs of Homebrew, to take these instead
+	keys     release.Keys // that may sign a version
+	platform string       // as in the names of the published files
+	byUser   bool         // the service belongs to the user who runs this
+	program  string       // the installed one
+	ui       string       // where the graphical front end belongs, if this machine should have it
+	roles    []service.Role
+	state    string // file that lists the roles which an update has not finished
+	previous string // where the program that worked before stays until then
 	// install lets the new program install itself for a role.
 	install func(ctx context.Context, program string, role service.Role) error
 }
@@ -71,7 +68,7 @@ func updateCommand(flags *flag.FlagSet) runner {
 			return err
 		}
 		u := updater{
-			url: updateURL, homebrew: homebrew, keys: keys, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), builtAt: builtAt, versionOf: fileVersion, byUser: service.ByUser(),
+			url: updateURL, homebrew: homebrew, keys: keys, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), byUser: service.ByUser(),
 			state: service.UpdateState(), previous: service.PreviousProgram(),
 			install: func(ctx context.Context, program string, role service.Role) error {
 				args := []string{"service", "install", string(role), "-config", service.ConfigFile(role)}
@@ -130,51 +127,92 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 	if want[name] == "" {
 		return fmt.Errorf("there is no published program for %s; nothing was changed", u.platform)
 	}
-	installed, err := os.ReadFile(u.program)
+	installed, err := readUpdateFile(u.program, maxProgram)
 	if err != nil {
 		return err
 	}
-	newest := release.Checksum(installed) == want[name]
-	// The roles share the program. So if the last update did not get to all of them, one
-	// may still run an old version although the program is new.
+	// The roles share a program. After an interruption only the unfinished
+	// roles need a restart if the CLI already matches the signed payload.
 	unfinished, err := u.unfinished()
 	if err != nil {
 		return err
 	}
+
+	// Validate the entire selected pair before staging either program. Even
+	// an unchanged UI can belong to a different build in a mixed inventory.
+	cli, err := u.candidate(ctx, out, name, "vlan", want[name], installed)
+	if err != nil {
+		return err
+	}
+	var frontend []byte
+	if u.ui != "" && want[ui] != "" {
+		present, err := readUpdateFile(u.ui, maxProgram)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		gui, err := u.candidate(ctx, out, ui, "vlan-ui", want[ui], present)
+		if err != nil {
+			return err
+		}
+		if gui.build != cli.build {
+			return errors.New("vlan and vlan-ui have different release builds; nothing was changed")
+		}
+		if !gui.current {
+			previous, _ := readUpdateBuild(present, "vlan-ui", u.platform)
+			if gui.build.olderThan(previous) {
+				return errors.New("refusing an older vlan-ui build; nothing was changed")
+			}
+			frontend = gui.data
+		}
+	}
 	roles := u.roles
-	if newest && len(unfinished) > 0 {
-		newest, roles = false, unfinished
+	next := cli.build
+	if cli.current && len(unfinished) > 0 {
+		roles = unfinished
 		if check {
 			fmt.Fprintf(out, "The last update was interrupted before the %s was done. Finish it with: vlan update\n", unfinished[0])
 			return nil
 		}
 		fmt.Fprintln(out, "Finishing the last update, which was interrupted.")
-	}
-	files := []string{name}
-	if u.ui != "" && want[ui] != "" { // not published for every platform
-		present, err := os.ReadFile(u.ui)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if release.Checksum(present) != want[ui] {
-			files = append(files, ui)
-		}
-	}
-	if newest && len(files) == 1 {
-		if u.homebrew != "" {
-			fmt.Fprintf(out, "The service runs the version that Homebrew has installed, %s.\n"+
-				"To get a newer one, if there is any, run first: brew upgrade vlan\n", u.versionOf(u.program))
+	} else if cli.current {
+		if frontend == nil {
+			if u.homebrew != "" {
+				fmt.Fprintf(out, "The service runs the version that Homebrew has installed, %s.\n"+
+					"To get a newer one, if there is any, run first: brew upgrade vlan\n", next.tag)
+			} else {
+				fmt.Fprintln(out, "This is the newest version.")
+			}
 			return nil
 		}
-		fmt.Fprintln(out, "This is the newest version.")
+		if check {
+			fmt.Fprintln(out, "This is the newest version, but its graphical front end vlan-ui is not installed.\nAn update adds it.")
+			return nil
+		}
+	}
+	from, _ := readUpdateBuild(installed, "vlan", u.platform)
+	describe := func(b updateBuild) string {
+		tag := b.tag
+		if releaseNumber(tag) == "" {
+			tag = "unknown version"
+		}
+		if b.at.IsZero() {
+			return tag
+		}
+		return tag + " of " + b.at.Format(dateFormat)
+	}
+	installedOne, published := describe(from), describe(next)
+	if next.olderThan(from) {
+		if u.homebrew != "" {
+			fmt.Fprintf(out, "The installed version, %s, is newer than the one of Homebrew, %s.\nNothing was changed. To update Homebrew's, run: brew upgrade vlan\n", installedOne, published)
+		} else {
+			fmt.Fprintf(out, "The installed version, %s, is newer than the published one, %s.\nNothing was changed.\n", installedOne, published)
+		}
 		return nil
 	}
-	if newest && check {
-		fmt.Fprintln(out, "This is the newest version, but its graphical front end vlan-ui is not installed.\n"+
-			"An update adds it.")
+	if check {
+		fmt.Fprintf(out, "There is a new version, %s. The installed one is %s.\n", published, installedOne)
 		return nil
 	}
-
 	// Other users may not change the program before it runs.
 	dir, err := os.MkdirTemp("", "vlan-update-")
 	if err != nil {
@@ -182,41 +220,13 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 	}
 	defer os.RemoveAll(dir)
 	file := filepath.Join(dir, "vlan"+extension)
-	targets := map[string]string{name: file, ui: filepath.Join(dir, "vlan-ui"+extension)}
-	for _, name := range files {
-		if u.homebrew != "" {
-			fmt.Fprintf(out, "Taking %s from Homebrew\n", filepath.Base(targets[name]))
-		} else {
-			fmt.Fprintf(out, "Downloading %s from %s\n", name, u.url)
-		}
-		program, err := u.fetch(ctx, name, maxProgram)
-		if err != nil {
+	if err := os.WriteFile(file, cli.data, 0o700); err != nil {
+		return err
+	}
+	if frontend != nil {
+		if err := os.WriteFile(filepath.Join(dir, "vlan-ui"+extension), frontend, 0o700); err != nil {
 			return err
 		}
-		if release.Checksum(program) != want[name] {
-			return fmt.Errorf("the checksum of %s is wrong; nothing was changed.\n"+
-				"If a new version is being published right now, try again in a moment", name)
-		}
-		if err := os.WriteFile(targets[name], program, 0o700); err != nil {
-			return err
-		}
-	}
-	from, to := u.builtAt(u.program), u.builtAt(file)
-	describe := func(program string, built time.Time) string {
-		return strings.TrimSpace(u.versionOf(program) + " of " + built.UTC().Format(dateFormat))
-	}
-	installedOne, published := describe(u.program, from), describe(file, to)
-	if to.Before(from) && u.homebrew != "" {
-		fmt.Fprintf(out, "The installed version, %s, is newer than the one of Homebrew, %s.\nNothing was changed. To update Homebrew's, run: brew upgrade vlan\n", installedOne, published)
-		return nil
-	}
-	if to.Before(from) {
-		fmt.Fprintf(out, "The installed version, %s, is newer than the published one, %s.\nNothing was changed.\n", installedOne, published)
-		return nil
-	}
-	if check {
-		fmt.Fprintf(out, "There is a new version, %s. The installed one is %s.\n", published, installedOne)
-		return nil
 	}
 	// On Windows the program needs a library, which has to be beside it.
 	const library = "wintun.dll"
@@ -293,38 +303,65 @@ func remove(file string) error {
 	return nil
 }
 
-// builtAt returns the time of the commit that a program was built from, or the zero
-// time if that is unknown.
-func builtAt(program string) time.Time {
-	info, err := buildinfo.ReadFile(program)
-	if err != nil {
-		return time.Time{}
-	}
-	for _, s := range info.Settings {
-		if s.Key == "vcs.time" {
-			t, _ := time.Parse(time.RFC3339, s.Value)
-			return t
-		}
-	}
-	return time.Time{}
+type updateCandidate struct {
+	data    []byte
+	build   updateBuild
+	current bool
 }
 
-func fileVersion(program string) string {
-	info, err := buildinfo.ReadFile(program)
-	if err != nil {
-		return ""
+func (u updater) candidate(ctx context.Context, out io.Writer, asset, command, digest string, present []byte) (updateCandidate, error) {
+	current := release.Checksum(present) == digest
+	if !current {
+		if u.homebrew != "" {
+			fmt.Fprintln(out, "Taking", command, "from Homebrew")
+		} else {
+			fmt.Fprintf(out, "Downloading %s from %s\n", asset, u.url)
+		}
+		data, err := u.fetch(ctx, asset, maxProgram)
+		if err != nil {
+			return updateCandidate{}, err
+		}
+		if release.Checksum(data) != digest {
+			return updateCandidate{}, fmt.Errorf("the checksum of %s is wrong; nothing was changed.\n"+
+				"If a new version is being published right now, try again in a moment", asset)
+		}
+		present = data
 	}
-	return versionOf(info)
+	build, ok := readUpdateBuild(present, command, u.platform)
+	if !ok {
+		return updateCandidate{}, fmt.Errorf("invalid release build for %s; nothing was changed", asset)
+	}
+	return updateCandidate{present, build, current}, nil
+}
+
+func readUpdateFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errors.New("expected a regular update file within the size limit")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errors.New("update file too large")
+	}
+	return data, err
 }
 
 // fromHomebrew returns what fetch does, but from the files that Homebrew has installed. The
 // signed list is among them, so they pass the same checks as a download.
-func (u updater) fromHomebrew(name string) ([]byte, error) {
+func (u updater) fromHomebrew(name string, limit int64) ([]byte, error) {
 	files := map[string]string{
 		"vlan-" + u.platform: "vlan", "vlan-ui-" + u.platform: "vlan-ui",
 		release.List: "../share/vlan/" + release.List, release.Signature: "../share/vlan/" + release.Signature,
 	}
-	data, err := os.ReadFile(filepath.Join(u.homebrew, files[name]))
+	data, err := readUpdateFile(filepath.Join(u.homebrew, files[name]), limit)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read what Homebrew has installed; nothing was changed: %w", err)
 	}
@@ -334,7 +371,7 @@ func (u updater) fromHomebrew(name string) ([]byte, error) {
 // fetch downloads a published file. A redirect may not lead from https to http.
 func (u updater) fetch(ctx context.Context, name string, limit int64) ([]byte, error) {
 	if u.homebrew != "" {
-		return u.fromHomebrew(name)
+		return u.fromHomebrew(name, limit)
 	}
 	client := http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
