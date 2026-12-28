@@ -1,7 +1,6 @@
 # Restricted gateway ingress
 
-Refs #36. Only tests currently start this internal tunnel mode. No CLI or
-configuration file activates it. It owns one identity, 1–16
+Refs #36. The [gateway command](service-gateway.md) starts this mode. It owns one identity, 1–16
 explicitly allowed full keys and one exact virtual IPv4 TCP socket. A second WireGuard
 device for that identity is rejected in this process, including an ordinary
 tunnel. Do not run the same identity in another process.

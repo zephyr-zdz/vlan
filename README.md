@@ -630,6 +630,11 @@ printers and AirPlay, does not appear, and their own `.local` names do not work;
 the names above. Avahi on Linux needs `allow-point-to-point=yes`. Section 5 of the
 [design](docs/design.md) has the details.
 
+For a printer or NAS that cannot run VLAN, a trusted device can provide a
+[restricted TCP gateway](docs/service-gateway.md) to one private service.
+It needs explicit approval on both the server and the gateway. Listing a
+service grants no gateway access.
+
 ### List your own services
 
 A device can tell the others about services that run on it, such as a photo gallery or a

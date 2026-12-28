@@ -143,6 +143,7 @@ type targetTest struct {
 	ln       *net.TCPListener
 	calls    atomic.Int32
 	pending  atomic.Bool
+	waiting  chan struct{}
 	canceled chan error
 }
 
@@ -153,6 +154,7 @@ func (f *targetTest) handler(t *testing.T) gatewayHandler {
 	}
 	t.Cleanup(func() { ln.Close() })
 	f.ln = ln
+	f.waiting = make(chan struct{})
 	f.canceled = make(chan error, 1)
 	h, err := fixedTarget(network, printer, func(ctx context.Context, proto, dst string) (net.Conn, error) {
 		if proto != "tcp4" || dst != printer {
@@ -162,6 +164,7 @@ func (f *targetTest) handler(t *testing.T) gatewayHandler {
 		f.calls.Add(1)
 		c, err := (&net.Dialer{}).DialContext(ctx, "tcp4", ln.Addr().String())
 		if err == nil && f.pending.CompareAndSwap(true, false) {
+			close(f.waiting)
 			<-ctx.Done()
 			f.canceled <- ctx.Err()
 		}
@@ -265,6 +268,13 @@ func (f *targetTest) exercise(t *testing.T, ctx context.Context, sim *simnet.Net
 	survivor := owner.current.Load().table()[keys[1]]
 	f.pending.Store(true)
 	late, held := open(1)
+	// AcceptTCP can finish before DialContext returns. Withdrawing then
+	// can cancel the real loopback dial before the late-result hook runs.
+	select {
+	case <-f.waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dial did not enter the pending hook")
+	}
 	late.SetWriteDeadline(time.Now().Add(time.Second))
 	if _, err := late.Write([]byte("must not pass")); err != nil {
 		t.Fatal(err)
