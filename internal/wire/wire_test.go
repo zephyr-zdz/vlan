@@ -186,3 +186,28 @@ func TestReceiptCompatibility(t *testing.T) {
 	}
 	t.Logf("sealed Register with 12 IPv6 endpoints: legacy %d, capable %d, sealed receipt %d bytes", len(legacy), len(p), size)
 }
+
+func TestCheckedReceipt(t *testing.T) {
+	var roster [MaxMembers]Assignment
+	for i := range roster {
+		roster[i] = Assignment{Key: Key{byte(i + 1)}, IP: netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 1)})}
+	}
+	self := roster[69].Key
+	var digest [32]byte
+	known := roster
+	known[0] = Assignment{}
+	body := CheckedReceipt(digest, known[:])
+	if !MatchesReceipt(body, digest, roster[:], self) || MatchesReceipt(body, digest, roster[:], roster[0].Key) {
+		t.Fatal("incorrect subset or missing self")
+	}
+	for _, i := range []int{0, 32, 40, 72} {
+		b := bytes.Clone(body)
+		b[i] ^= 0x80
+		if MatchesReceipt(b, digest, roster[:], self) {
+			t.Fatal("accepted changed receipt")
+		}
+	}
+	if MatchesReceipt(body[:32], digest, roster[:], self) || MatchesReceipt(append(body, 0), digest, roster[:], self) {
+		t.Fatal("accepted truncated or overlong receipt")
+	}
+}
