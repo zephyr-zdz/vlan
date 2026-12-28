@@ -90,11 +90,14 @@ wall-clock observations from simnet, not latency targets or field statistics.
 
 A separate exploratory check of the enabled UDP control delivered both
 ways in 4/4 sequential trials and 3/4 simultaneous trials. One simultaneous
-trial missed 10 s **without** race instrumentation. The root cause and
+trial missed 10 s **without** race instrumentation. All three successful
+simultaneous trials took over 5 s, compared with 48–64 ms for sequential
+delivery. All four simultaneous trials were slower. The root cause and
 field rate remain unknown. Treating a simultaneous miss as evidence of
 an HTTPS transport failure would confound the comparison.
 
-Historical observations on the #124 sources, in milliseconds from first
+Historical observations on the #124 sources
+(`5a6d4abe3e223182c2b04b9364346e3a3aa5837f`), in milliseconds from first
 submission to the second matching TUN read, rounded to 0.1 ms:
 
 | Instrumentation | Submitted first | Sequential | Simultaneous |

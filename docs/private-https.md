@@ -22,9 +22,12 @@ and leaf certificates in memory. Clients verify the server name and chain.
 The server verifies the client chain and pins each leaf to one slot bound
 to the full VLAN public key from the fixture's enrollment.
 
-Only the real coordinator handles registration and relaying. The outer
-sender check filters mismatches before the coordinator authenticates the
-envelope. The production compact roster stays unchanged. Both nodes must
+Only the real coordinator handles registration and relaying. For each
+nonempty upload, the adapter requires a control or relay envelope with
+a readable sender matching that slot. A missing or mismatched sender
+rejects the upload and retires both pipes. The sender field alone proves
+nothing. The coordinator still authenticates the envelope. The production
+compact roster stays unchanged. Both nodes must
 learn the expected full peer key and select the server relay. Peer
 forwarding is disabled. The test starts without saved state or supplied
 peer endpoints. Unspecified IPv4 addresses with distinct ports identify
@@ -40,7 +43,9 @@ returns an error to the caller. Inside an HTTP worker, overflow of the
 shared coordinator inbox or a client receive queue retires **both**
 connections. This conservative failure mode would disrupt healthy peers.
 Each pipe direction has a 64 KiB/s token bucket with an 8 KiB burst.
-All four writers share a 4 MiB cap.
+All four writers share a 4 MiB cap. Insufficient tokens or session quota
+immediately reject the write and terminate both pipes without waiting
+for credit. A single underlying write above 8,192 bytes can never fit.
 Reservations precede writes and include TLS negotiation, control, tunnel
 traffic and polling. Failed writes do not refund their reservation.
 Actual counts sum bytes written below TLS once per direction. No TCP/IP
@@ -58,18 +63,22 @@ live node session.
 
 ## Observations and limits
 
-One local race run on Go 1.27.5, darwin/arm64. Wall time starts before
+One local race run on Go 1.27.5, darwin/arm64, using the test sources
+at `13168a9354b900ab56b91cdd0c4d3f4f149e4033`. Wall time starts before
 certificate creation. Ready requires both registered nodes with server
 paths. Delivery requires sequential, byte-matched application packets
 at both fake TUNs through the production WireGuard tunnel.
 
 | Independent run | Ready | Both delivered | Final TLS bytes up / down |
 | --- | ---: | ---: | ---: |
-| Fresh | 110.6 ms | 165.3 ms | 8,529 / 8,881 |
-| Full rebuild | 111.3 ms | 166.5 ms | 8,529 / 8,881 |
+| Fresh | 116.7 ms | 174.0 ms | 8,527 / 8,878 |
+| Full rebuild | 118.7 ms | 175.7 ms | 8,531 / 8,881 |
 
-Each session delivered 2/2. These local timings and byte counts vary with
-scheduling, polling and fresh credentials. The transport and reason in the
+Both rows use the same setup with fresh state. The final counter readings
+after shutdown were 17,405 and 17,412 bytes respectively, equal to the
+reservations in each case. Each session delivered 2/2. These local timings
+and byte counts vary with scheduling, polling and fresh credentials.
+The transport and reason in the
 test log describe the fixture only. This does not measure field demand,
 Internet latency, simultaneous startup traffic or service-level readiness.
 
