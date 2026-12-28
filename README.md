@@ -100,6 +100,9 @@ Each command prints the next steps, with the keys already filled in.
 To try a node without installing it, run `sudo vlan node` in the directory of
 `node.json`. It ends with the terminal or the SSH session.
 
+Before accepting incoming connections, check [Firewalls](#firewalls) on the receiving
+device. The server's UDP port above is separate from any service on a member.
+
 ### Private relay on Linux
 
 A spare NAS or VPS can [relay for approved members](docs/private-relay.md)
@@ -236,7 +239,8 @@ It also downloads the driver of the virtual interface from
 incoming pings and connections on new networks; see [Firewalls](#firewalls).
 
 WSL reaches the virtual LAN through Windows, names included, so it needs no node of its
-own. This was tried with one ping.
+own. This was tried with one ping. Hosting a service in WSL needs a separate check
+of the Windows listener and forwarding path below.
 
 Both installers allow up to 2 minutes for the checksum list and 15 minutes for
 each program or driver archive. Each limit includes up to four attempts, with
@@ -622,70 +626,125 @@ This needs a version after 0.7.1 on both devices. Versions up to 0.7.1 do not st
 
 ### Firewalls
 
-If a device answers but one of its services does not, its firewall may block the virtual
-interface. Allow only what you need. These examples are for the network `10.77.0.0/24`;
-`vlan status` shows yours. Put the address of a single device there instead to allow only
-that one. They follow the documentation of the two firewalls and have not been tried on
-real machines yet.
+On the **receiving device**, use `vlan status` and check the interface and addresses
+before copying anything. Here the virtual interface is `vlan-net`, this device is
+`10.77.0.12` and just one other member, `10.77.0.34`, needs access. Replace all
+three throughout. Save the exact values for removal. Never substitute Wi-Fi, Ethernet
+or the physical LAN subnet. Recheck rules when membership or addresses change.
 
-**Windows**, in a PowerShell that runs as administrator. The first command allows pings, the
-second one a TCP port, here SSH. For UDP, write `UDP`:
+Choose only what you need. Ping (IPv4 echo request) is optional even for SSH
+(TCP 22). For a game, use its actual protocol and port, e.g. UDP instead of TCP.
+Update the UFW deletion too and use a fresh Windows name for creation and removal.
+Check that the service listens on the virtual IP. Keep
+authentication and TLS certificate checks where applicable. A firewall rule
+does not start a service or authenticate a member. In [userspace](#on-linux-without-root-rights)
+there is no such interface and these rules cannot restrict forwarded services by peer.
+
+These are examples, not tested on live firewalls. Check existing policy first.
+A narrow allow does not cancel a broader one. Keep the firewall on.
+
+**Windows host.** In administrator PowerShell, verify the adapter and look for
+existing rules. The two names below are new identifiers for these examples.
+A missing name can report no match. If either is taken, choose fresh names
+throughout. Leave built-in groups such as File and Printer Sharing alone.
 
 ```powershell
-New-NetFirewallRule -DisplayName 'vlan ping' -Direction Inbound -InterfaceAlias vlan-net -RemoteAddress 10.77.0.0/24 -Protocol ICMPv4 -IcmpType 8 -Action Allow
+Get-NetIPAddress -InterfaceAlias vlan-net -AddressFamily IPv4
+Get-NetFirewallRule -Name VLAN-Peer-Echo,VLAN-Peer-SSH -PolicyStore ActiveStore
+Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True -Action Allow
+```
+
+Add only the rule you need.
+
+```powershell
+New-NetFirewallRule -Name VLAN-Peer-Echo -DisplayName VLAN-Peer-Echo -Direction Inbound -InterfaceAlias vlan-net -LocalAddress 10.77.0.12 -RemoteAddress 10.77.0.34 -Protocol ICMPv4 -IcmpType 8 -Action Allow
 ```
 
 ```powershell
-New-NetFirewallRule -DisplayName 'vlan ssh' -Direction Inbound -InterfaceAlias vlan-net -RemoteAddress 10.77.0.0/24 -Protocol TCP -LocalPort 22 -Action Allow
+New-NetFirewallRule -Name VLAN-Peer-SSH -DisplayName VLAN-Peer-SSH -Direction Inbound -InterfaceAlias vlan-net -LocalAddress 10.77.0.12 -RemoteAddress 10.77.0.34 -Protocol TCP -LocalPort 22 -Action Allow
 ```
 
-Show these rules, and remove one:
+Inspect the rule and its filters. For ping, substitute `VLAN-Peer-Echo`.
 
 ```powershell
-Get-NetFirewallRule -DisplayName 'vlan *' | Select-Object DisplayName, Enabled, Action
+Get-NetFirewallRule -Name VLAN-Peer-SSH -PolicyStore ActiveStore
+Get-NetFirewallRule -Name VLAN-Peer-SSH -PolicyStore ActiveStore | Get-NetFirewallInterfaceFilter
+Get-NetFirewallRule -Name VLAN-Peer-SSH -PolicyStore ActiveStore | Get-NetFirewallAddressFilter
+Get-NetFirewallRule -Name VLAN-Peer-SSH -PolicyStore ActiveStore | Get-NetFirewallPortFilter
+```
+
+Remove only the rule you created, by exact name.
+
+```powershell
+Remove-NetFirewallRule -Name VLAN-Peer-Echo
 ```
 
 ```powershell
-Remove-NetFirewallRule -DisplayName 'vlan ssh'
+Remove-NetFirewallRule -Name VLAN-Peer-SSH
 ```
 
-A rule for Windows is not enough for a service in WSL. With the default network of WSL,
-Windows also has to forward the port, for example with `netsh interface portproxy`, and the
-rule then belongs to the port at which Windows listens. A port forwarded that way
-may be open on the other interfaces of Windows too, unless it listens only at the virtual IP.
+**WSL.** With WSL behind NAT, check the Windows TCP listener and forwarding
+separately (`netsh interface portproxy show all` for portproxy). Bind the Windows
+listener only to the virtual IP. If Windows TCP 2222 forwards to WSL TCP 22,
+use **2222** in the Windows rule. Check the guest listener and guest firewall
+separately. The guest may see the proxy as the source. Removing a firewall rule
+does not remove forwarding. Portproxy does not forward UDP.
 
-**Linux with ufw.** Its default rules allow pings already. This allows one TCP port; for
-UDP, write `udp`:
+**Linux with UFW.** Have the administrator check that UFW is active and inspect
+both user rules and the underlying policy. Check IPv6 separately, including
+`(v6)` entries. These literal IPv4 addresses do not restrict IPv6.
 
 ```bash
-sudo ufw allow in on vlan-net from 10.77.0.0/24 to any port 22 proto tcp
+ip -4 addr show dev vlan-net
+sudo ufw status numbered
+sudo ufw show raw
 ```
 
-Show the rules, and remove this one:
+For **ping**, check for an existing echo-request accept in `ufw-before-input`.
+It may already allow all peers before user rules run. There is no need to open
+a TCP or UDP port for ping. If local policy needs a new exception, this is the
+IPv4 rule for an administrator to review in the `*filter` section of
+`/etc/ufw/before.rules`, before any matching drop and before `COMMIT`.
+It is file content, not a shell command.
+
+```text
+-A ufw-before-input -i vlan-net -s 10.77.0.34 -d 10.77.0.12 -p icmp --icmp-type echo-request -j ACCEPT
+```
+
+Keep a backup and console access before editing. Do not append this to a broad
+accept expecting it to narrow access, or change unrelated ICMP or IPv6 rules.
+After review, apply with `sudo ufw reload` and check `sudo ufw show raw`.
+To undo, remove just the line added above, reload and inspect again.
+
+For **SSH**, check for duplicates first, then add this rule and inspect it.
 
 ```bash
+sudo ufw allow in on vlan-net from 10.77.0.34 to 10.77.0.12 port 22 proto tcp
 sudo ufw status numbered
 ```
 
-```bash
-sudo ufw delete allow in on vlan-net from 10.77.0.0/24 to any port 22 proto tcp
-```
-
-**Everything**, if you trust all members with every service of the device, also those that you
-install later. Broadcasts, which many games use to find each other, may need it, or a rule
-for the UDP port of the game:
-
-```powershell
-New-NetFirewallRule -DisplayName 'vlan all' -Direction Inbound -InterfaceAlias vlan-net -Action Allow
-```
+Undo the same rule without relying on a changing rule number.
 
 ```bash
-sudo ufw allow in on vlan-net
+sudo ufw delete allow in on vlan-net from 10.77.0.34 to 10.77.0.12 port 22 proto tcp
 ```
+
+**Check the result.** From the intended member try `vlan doctor DEVICE -tcp 22`
+and SSH. Test ping separately if allowed. With permission, check that an unrelated
+listening service stays blocked and another member cannot connect to the chosen
+port. Repeat after removal. A closed port alone does not prove filtering.
+
+**Optional wider access.** Use the virtual CIDR as source only if every member
+needs that service. The older interface-wide examples (Windows display name
+`vlan all` or UFW allow in on the whole interface) also expose unrelated and
+future services. Review any such rules individually. For game discovery check
+the specific UDP broadcast requirements first. A rule addressed only to the
+host's virtual IP does not cover broadcasts.
 
 ### If something does not work
 
 Start with `vlan doctor DEVICE`, and add `-tcp PORT` if only one service is missing.
+Check the [receiving interface and peer rule](#firewalls) before widening access.
 
 - **The server is `not connected`**: on the VPS, run `sudo vlan logs server`. If it
   says that it ignored a device that is not a member, compare the key with the one that
