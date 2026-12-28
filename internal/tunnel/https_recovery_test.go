@@ -63,22 +63,7 @@ func newRecoveryLab(t *testing.T) *recoveryLab {
 		if i == coordinatorIndex {
 			nat = simnet.Open
 		}
-		c := &recoveryConn{lab: l, index: i, host: l.sim.Host(ip.String(), nat), udp: make(labQueue, labDepth), closed: make(chan struct{}), joined: make(chan struct{})}
-		l.sockets[i] = c
-		go func() {
-			defer close(c.joined)
-			buf := make([]byte, wire.MaxPacket)
-			for {
-				n, src, err := c.host.ReadFromUDPAddrPort(buf)
-				if err != nil {
-					return
-				}
-				if err = c.udp.put(src, buf[:n]); err != nil {
-					t.Error("simnet receive overflow")
-					return
-				}
-			}
-		}()
+		l.openSocket(t, i, ip, nat)
 	}
 	t.Cleanup(func() {
 		for _, c := range l.sockets {
@@ -90,6 +75,26 @@ func newRecoveryLab(t *testing.T) *recoveryLab {
 		}
 	})
 	return l
+}
+
+// The previous socket and its reader must be stopped before replacement.
+func (l *recoveryLab) openSocket(t *testing.T, i int, ip netip.Addr, nat simnet.NAT) {
+	c := &recoveryConn{lab: l, index: i, host: l.sim.Host(ip.String(), nat), udp: make(labQueue, labDepth), closed: make(chan struct{}), joined: make(chan struct{})}
+	l.sockets[i] = c
+	go func() {
+		defer close(c.joined)
+		buf := make([]byte, wire.MaxPacket)
+		for {
+			n, src, err := c.host.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			if err = c.udp.put(src, buf[:n]); err != nil {
+				t.Error("simnet receive overflow")
+				return
+			}
+		}
+	}()
 }
 
 func (c *recoveryConn) Close() error {

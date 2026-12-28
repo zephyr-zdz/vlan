@@ -149,3 +149,64 @@ but disrupts healthy peers. Budgets apply per lab session and reset on
 re-enrollment. Sustained backpressure, cumulative costs across restarts,
 loss and p95 measurements, selective withdrawal and live coordinator
 restart remain open. This supplies no evidence of deployment demand.
+
+## Automatic registration retries in the lab
+
+Run the [follow-up](../internal/tunnel/udp_backoff_test.go) separately:
+
+```sh
+GOPROXY=off GOTOOLCHAIN=local VLAN_TEST_PRIVATE_HTTPS=1 go test -race -count=1 -timeout=120s -run '^TestPrivateHTTPS(Backoff|SlowConsumer)$' -v ./internal/tunnel
+```
+
+Only A opts in. B stays on simulated UDP. The driver controls the packet
+filter and explicit permissions. A separate test controller sees neither
+the filter nor a recovery schedule. On each attempt it retires the old pipe,
+selects UDP and calls Moved to clear outstanding registrations and observed
+addresses. It waits one second for an authenticated registration with
+a usable observation. A direct result additionally requires both nodes to
+report the expected peer key, assigned IP and direct path within ten seconds.
+If UDP registers but direct readiness times out, the controller stops on
+UDP without a successful result or a return to relay.
+
+On UDP registration timeout with B still registered, A opens a verified pipe. Both nodes
+must confirm server relay and A must observe its new session slot. The next
+probe follows after 1, 2, then 2 seconds from relay readiness. After four
+failed probes the controller reports retry-limit and stays on relay until
+cancellation or session loss. Each case has a 35-second controller limit.
+Logs separate checking, registration, timeout, re-enrollment and retry limit
+from actual receipt of distinct TUN payloads and their observed DATA source.
+
+One local race run, wall-clock seconds from controller start through the
+last sequential pair, rounded to milliseconds. Each pair checks both ways.
+
+| A's condition | UDP attempts | Relay pairs | Direct pairs | Seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Healthy | 1 | 0 | 1 | 2.648 |
+| UDP restored after first relay pair | 2 | 1 | 1 | 2.213 |
+| Restart, UDP restored after second timeout's pair | 3 | 3 | 1 | 7.450 |
+| Persistent outage | 4 | 4 | 0 | 9.236 |
+| Withdraw after first relay pair | 1 | 1 | 0 | 1.195 |
+
+All 24 payloads arrived. During restart the driver revokes the pipe, stops
+the coordinator and its simulated socket, then rebuilds with the same
+managed roster and server identity. Both nodes and tunnels stay alive.
+One explicit replacement trust set is allowed within two seconds. Both
+nodes register again and exchange a pair on relay before retries resume.
+The withdrawal case explicitly denies renewal and the controller exits.
+Separate queue tests cover stale reads. This run does not exhaustively
+model in-flight traffic at restart or send application data during probes.
+
+A separate slow consumer drained 24 sealed frames in order at a nominal
+40 ms cadence through real pipe workers, refilling the 16-frame server
+inbox each round. One extra frame at capacity revoked both workers and
+prevented stale reads and further writes. The pipes wrote 21,889 bytes up
+and 15,979 down including setup and polling in that run. This tests bounded
+queues without a coordinator consumer. Pair-wide termination still disrupts
+the healthy member. Budgets reset per session, with at most five sessions
+per controller run including replacement.
+
+Keep this opt-in and test-only. The controller uses both peers' local
+status and explicit restart notification. It covers cold registration
+timeouts, not continuous path monitoring. Scheduling and the earlier
+simultaneous-send limitation preclude field latency or reliability claims.
+There is no new evidence of demand for deployment.
