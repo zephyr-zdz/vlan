@@ -361,10 +361,18 @@ func TestMembersFitInOnePacket(t *testing.T) {
 	c := channel(t, node, id.Public())
 	var conn recorder
 	long := netip.MustParseAddrPort("[2001:db8:1111:2222:3333:4444:5555:6666]:65535")
-	s.handle(&conn, long, register(t, c, time.Now().UnixNano()))
-	if len(conn.sent) != 1 || len(conn.sent[0].packet) > 1280-48 {
-		t.Fatalf("got %d packets, the first with %d bytes", len(conn.sent), len(conn.sent[0].packet))
+	seq := time.Now().UnixNano()
+	s.handle(&conn, long, register(t, c, seq))
+	if len(conn.sent) != 1 {
+		t.Fatalf("got %d legacy responses", len(conn.sent))
 	}
+	legacy := len(conn.sent[0].packet)
+	conn.sent = nil
+	s.handle(&conn, long, receiptRegister(t, c, seq+1))
+	if len(conn.sent) != 1 || len(conn.sent[0].packet) != legacy || legacy > 1280-48 {
+		t.Fatal("expected one unchanged response within the IPv6 MTU")
+	}
+	t.Logf("sealed Registered with %d members: %d bytes with or without receipts", wire.MaxMembers, legacy)
 	_, body, err := c.Open(conn.sent[0].packet)
 	var r wire.Registered
 	if err != nil || json.Unmarshal(body, &r) != nil {

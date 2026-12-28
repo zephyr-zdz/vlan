@@ -56,6 +56,9 @@ const (
 
 	TypeGatewayQuery // gateway to server
 	TypeGatewayGrant // server to gateway
+	// TypeMembershipReceipt carries exactly SHA-256 of the sealed Registered
+	// datagram, sent only after applying its complete compact membership list.
+	TypeMembershipReceipt
 )
 
 // Register announces a node and the local endpoints it can be reached on.
@@ -64,6 +67,8 @@ type Register struct {
 	Endpoints []netip.AddrPort `json:"endpoints"`
 	// Preferred marks the route which the node has seen work and uses for relaying.
 	Preferred bool `json:"preferred,omitempty"`
+	// Receipt advertises support for TypeMembershipReceipt.
+	Receipt bool `json:"receipt,omitempty"`
 }
 
 // Registered acknowledges a Register.
@@ -95,6 +100,11 @@ const fingerprintLen = 8
 // Members is a set of public keys, shortened to their first bytes. It says who was
 // let in, not who someone is: that takes the private key.
 type Members []byte
+
+// HasCount checks the framing of a roster against a known member count.
+func (m Members) HasCount(n int) bool {
+	return n > 0 && n <= MaxMembers && len(m) == n*fingerprintLen
+}
 
 // With returns the set with one more key.
 func (m Members) With(key Key) Members { return append(m, key[:fingerprintLen]...) }

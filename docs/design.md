@@ -557,6 +557,56 @@ captured one cannot be replayed to a running server. The server keeps these
 timestamps in memory only: after a restart, an old packet could set a wrong
 endpoint until the next genuine registration.
 
+### Compact membership receipts (coordinator support)
+
+A server instance has one immutable membership revision. SHA-256 covers the
+literal ASCII tag `vlan/membership/v1`, the four network address bytes, one
+prefix-length byte, then each full 32-byte public key and its four virtual
+IPv4 bytes in ascending bytewise key order. Names, endpoints, relay policy
+and gateway grants are excluded. This non-secret value compares authorization
+views for equality only. It carries no ordering or synchronization guarantee.
+
+A capable node sets `receipt: true` in authenticated `Register`. Old servers
+ignore the field and unknown packet types. There is no server echo or growth
+in `Registered`. A node may send at most one authenticated
+`TypeMembershipReceipt` per accepted response, with exactly the 32 SHA-256
+bytes of the entire sealed `Registered` datagram. No retries or replies.
+The existing 70-member IPv6 test measures 1208 sealed bytes either way.
+With 12 IPv6 endpoints the test registration grows from 713 to 728 bytes.
+The separate receipt costs 97 bytes before UDP and IP headers.
+
+For each member the server keeps the latest binding per address family
+to allow one return path to fail. A new registration replaces that slot
+even on write failure. Only a complete roster of 1–70 members, successfully
+written within 1232 bytes, can qualify. The authenticated sender, source
+address and port, and digest must match within 32 s. Acceptance consumes
+that binding and all older sequences across both families. The server
+records its own confirmation time without renewing liveness. State is
+in memory only. Restart or reconfiguration loses all evidence, even if
+the revision is unchanged. Replaying a registration elicits a freshly
+sealed response, so the old receipt cannot confirm it.
+
+- **offline** — no registration in the last 80 s, including immediately
+  after restart. No inference about device enforcement is possible.
+- **unsupported** — online without the capability or a supported roster.
+- **pending** — capable and online without a fresh confirmation.
+- **applied** — within the last 80 s a trusted member reported accepting
+  and applying the exact compact list and its removals. A new registration
+  for the same view need not erase that report. Reconnection after expiry
+  requires fresh confirmation.
+
+Node emission and owner-only local status are separate follow-ups. Nodes
+must authenticate and correlate a live response, validate the complete
+list including self, and finish removals before reporting. Withhold on
+cache restore, missing or malformed lists, stale responses, incomplete
+application or conflicting known key/IP evidence. A gateway grant covers
+only a subset and cannot substitute. An eight-byte prefix can be reused
+across configurations. The server revision distinguishes those changes,
+but the compact list alone cannot reveal them to a node. Never infer full
+identity verification from a receipt. For ambiguous retained peers a future
+check could compare only already-known live bindings through the authenticated
+channel, withholding a report until consistent, without listing offline keys.
+
 ### While the server is down
 
 Existing connections do not need the server. New ones, for example after a restart, use

@@ -78,16 +78,18 @@ type member struct {
 	// registration on one family still tells us its own observed endpoint.
 	observed [2][2]observation // two public addresses per family, plus up to 12 local
 	lastTime [2]int64
+	receipt  membershipReceipt
 }
 
 // Server is used by a single goroutine, the one that calls Serve.
 type Server struct {
-	network netip.Prefix
-	relay   bool
-	mailbox string
-	members map[wire.Key]*member
-	keys    wire.Members // of all members
-	log     *slog.Logger
+	network  netip.Prefix
+	relay    bool
+	mailbox  string
+	members  map[wire.Key]*member
+	keys     wire.Members // of all members
+	revision [32]byte     // immutable for this server instance
+	log      *slog.Logger
 
 	gateways    map[wire.Key]*gateway
 	lastUnknown time.Time // when an unknown node was last reported
@@ -142,6 +144,7 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 	if err := s.configureGateways(config.GatewayTargets); err != nil {
 		return nil, err
 	}
+	s.revision = membershipRevision(network, config.Nodes)
 	return s, nil
 }
 
@@ -212,6 +215,8 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 		if json.Unmarshal(body, &r) == nil {
 			s.register(conn, from, src, r)
 		}
+	case wire.TypeMembershipReceipt:
+		from.receipt.accept(src, body, time.Now())
 	case wire.TypeGatewayQuery:
 		s.gatewayQuery(conn, from, src, body)
 	case wire.TypeRelay:
@@ -275,6 +280,7 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 		before = nil
 	}
 	m.lastTime[family] = r.Time
+	previous := m.lastSeen
 	m.lastSeen = time.Now()
 	m.addr = src
 	// A node numbers its registrations across both families. Only an
@@ -295,6 +301,7 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	packet := s.send(conn, m, wire.TypeRegistered, wire.Registered{
 		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay, Members: s.keys, Mailbox: s.mailbox,
 	})
+	m.trackReceipt(family, src, r, packet, s.keys.HasCount(len(s.members)), previous)
 	if g := s.gateways[m.PublicKey]; g != nil {
 		g.register(family, src, m.lastSeen, packet)
 	}
