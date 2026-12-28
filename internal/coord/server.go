@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/mailbox"
@@ -79,6 +80,7 @@ type member struct {
 	observed [2][2]observation // two public addresses per family, plus up to 12 local
 	lastTime [2]int64
 	receipt  membershipReceipt
+	report   atomic.Pointer[receiptReport]
 }
 
 // Server is used by a single goroutine, the one that calls Serve.
@@ -87,6 +89,7 @@ type Server struct {
 	relay    bool
 	mailbox  string
 	members  map[wire.Key]*member
+	order    []*member
 	keys     wire.Members      // of all members
 	roster   []wire.Assignment // same order as keys, for checked receipts
 	revision [32]byte          // immutable for this server instance
@@ -140,6 +143,7 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		folded[lower] = n.Name
 		names[n.Name], ips[n.IP] = true, true
 		s.members[n.PublicKey] = &member{NodeConfig: n, channel: channel}
+		s.order = append(s.order, s.members[n.PublicKey])
 		s.keys = s.keys.With(n.PublicKey)
 		if len(config.Nodes) <= wire.MaxMembers {
 			s.roster = append(s.roster, wire.Assignment{Key: n.PublicKey, IP: n.IP})

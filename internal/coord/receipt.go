@@ -3,6 +3,7 @@ package coord
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"net/netip"
 	"slices"
 	"time"
@@ -40,12 +41,14 @@ type receiptBinding struct {
 // so confirmed can only refer to this server's immutable revision.
 type membershipReceipt struct {
 	supported bool
+	limited   bool
 	bindings  [2]receiptBinding
 	confirmed time.Time
 	floor     int64 // highest registration already confirmed or superseded by a downgrade
 }
 
 func (m *member) trackReceipt(family int, src netip.AddrPort, r wire.Register, packet []byte, complete bool, previous time.Time) {
+	defer m.publishReceipt(false, false)
 	a := &m.receipt
 	if !recentReceipt(m.lastSeen, previous, onlineFor) {
 		*a = membershipReceipt{floor: a.floor}
@@ -56,10 +59,10 @@ func (m *member) trackReceipt(family int, src netip.AddrPort, r wire.Register, p
 	a.bindings[family] = receiptBinding{}
 	if r.Time >= m.lastTime[1-family] {
 		if (!r.Receipt && !r.Checked) || !complete {
-			*a = membershipReceipt{floor: r.Time}
+			*a = membershipReceipt{floor: r.Time, limited: !complete}
 			return
 		}
-		a.supported = true
+		a.supported, a.limited = true, false
 	}
 	if a.supported && complete && (r.Receipt || r.Checked) && r.Time > a.floor && len(packet) > 0 && len(packet) <= 1280-48 {
 		a.bindings[family] = receiptBinding{src, m.lastSeen, r.Time, sha256.Sum256(packet), r.Checked}
@@ -90,6 +93,7 @@ func (m *member) acceptReceipt(src netip.AddrPort, body []byte, now time.Time, r
 			// longer establish that the retained assignments agree.
 			a.confirmed = time.Time{}
 		}
+		m.publishReceipt(!a.confirmed.IsZero(), b.checked)
 		for i, other := range a.bindings {
 			if other.seq <= b.seq {
 				a.bindings[i] = receiptBinding{}
@@ -99,17 +103,73 @@ func (m *member) acceptReceipt(src netip.AddrPort, body []byte, now time.Time, r
 	}
 }
 
-// receiptStatus describes a trusted node's report, never enforcement.
-// confirmed records server receipt time, even when no longer fresh.
-func (m *member) receiptStatus(now time.Time) string {
-	switch {
-	case !recentReceipt(now, m.lastSeen, onlineFor):
-		return "offline"
-	case !m.receipt.supported:
-		return "unsupported"
-	case recentReceipt(now, m.receipt.confirmed, onlineFor):
-		return "applied"
-	default:
-		return "pending"
+// Publish immutable per-member values. The UDP loop never waits for a reader.
+// Keep historical confirmation separate from eligibility after a downgrade,
+// conflicting report or reconnect. Only a new server starts with no history.
+type receiptReport struct {
+	seen, confirmed, last       time.Time
+	supported, limited, checked bool
+}
+
+func (m *member) publishReceipt(accepted, checked bool) {
+	a := m.receipt
+	r := &receiptReport{seen: m.lastSeen, confirmed: a.confirmed, supported: a.supported, limited: a.limited}
+	if prev := m.report.Load(); prev != nil {
+		r.last, r.checked = prev.last, prev.checked
 	}
+	if accepted {
+		r.last, r.checked = a.confirmed, checked
+	}
+	m.report.Store(r)
+}
+
+// Membership describes only the running revision, in loaded configuration order.
+type Membership struct {
+	Revision string         `json:"revision"`
+	Members  []MemberStatus `json:"members"`
+}
+
+type MemberStatus struct {
+	Slot          int       `json:"slot"`
+	State         string    `json:"state"`
+	Reason        string    `json:"reason,omitempty"`
+	LastConfirmed time.Time `json:"last_confirmed,omitzero"`
+	LastReport    string    `json:"last_report,omitempty"`
+}
+
+func (s *Server) Membership() Membership {
+	out := Membership{Revision: hex.EncodeToString(s.revision[:]), Members: make([]MemberStatus, len(s.order))}
+	for i, m := range s.order {
+		r := m.report.Load()
+		out.Members[i] = r.status(i+1, time.Now())
+	}
+	return out
+}
+
+func (r *receiptReport) status(slot int, now time.Time) MemberStatus {
+	out := MemberStatus{Slot: slot, State: "offline"}
+	if r == nil {
+		return out
+	}
+	if !r.last.IsZero() {
+		out.LastConfirmed = r.last.UTC()
+		out.LastReport = "compact"
+		if r.checked {
+			out.LastReport = "checked"
+		}
+	}
+	if recentReceipt(now, r.seen, onlineFor) {
+		switch {
+		case !r.supported:
+			out.State, out.Reason = "unsupported", "no_capability"
+			if r.limited {
+				out.Reason = "packet_limit"
+			}
+		case recentReceipt(now, r.confirmed, onlineFor):
+			out.State = "applied"
+		default:
+			out.State = "pending"
+		}
+	}
+	return out
 }

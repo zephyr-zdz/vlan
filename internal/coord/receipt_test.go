@@ -121,6 +121,9 @@ func TestReceiptExpiryAndLegacy(t *testing.T) {
 		check("offline")
 		f.handle(&f.recorder, addrA, register(t, f.a, 1))
 		check("unsupported")
+		if f.Membership().Members[0].Reason != "no_capability" {
+			t.Fatal("missing legacy reason")
+		}
 		p := f.receipt(t, addrA, 2)
 		time.Sleep(32 * time.Second)
 		f.silent(t, addrA, p)
@@ -129,10 +132,17 @@ func TestReceiptExpiryAndLegacy(t *testing.T) {
 		time.Sleep(31 * time.Second)
 		f.silent(t, addrA, p)
 		check("applied")
+		row := f.Membership().Members[0]
+		if row.LastReport != "compact" || !row.LastConfirmed.Equal(time.Now()) {
+			t.Fatal(row)
+		}
 		time.Sleep(49 * time.Second)
 		check("offline") // receipt did not extend registration
 		p = f.receipt(t, addrA, 4)
 		check("pending")
+		if f.Membership().Members[0].LastConfirmed != row.LastConfirmed {
+			t.Fatal("lost historical timestamp")
+		}
 		f.silent(t, addrA, p)
 		time.Sleep(60 * time.Second)
 		f.receipt(t, addrA, 5)
@@ -194,4 +204,8 @@ func TestReceiptIncomplete(t *testing.T) {
 			t.Fatal("accepted incomplete roster")
 		}
 	}
+}
+
+func (m *member) receiptStatus(now time.Time) string {
+	return m.report.Load().status(1, now).State
 }
