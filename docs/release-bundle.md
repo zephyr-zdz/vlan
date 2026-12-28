@@ -39,6 +39,10 @@ marker and exact filename. Hashes cover the bytes of all 14 payloads.
 
 The ten programs must report the expected Go module, command, GOOS,
 GOARCH, exact vMAJOR.MINOR.PATCH and one shared clean Git revision.
+Each must also embed a nonzero RFC 3339 Git commit time (`vcs.time`).
+The verifier compares the instant across all CLI and UI programs on both
+architectures, so equivalent time zone offsets are accepted.
+
 The app check looks for a nonempty VLAN executable and an XML Info.plist
 with the expected bundle identifier, executable name and short version
 without the v. It accepts a single gzip stream with less than 512 MiB
