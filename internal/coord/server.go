@@ -56,6 +56,8 @@ type Config struct {
 	Relay bool
 	// Mailbox is the URL of the mailbox that nodes use while this server is down.
 	Mailbox string
+	// WakeRules is internal opt-in for this managed network only.
+	WakeRules []wire.WakeParties `json:"-"`
 	// GatewayTargets pins the only keys each gateway may query. Internal opt-in.
 	GatewayTargets map[wire.Key][]wire.Key `json:"-"`
 }
@@ -92,6 +94,7 @@ type Server struct {
 	revision [32]byte          // immutable for this server instance
 	log      *slog.Logger
 
+	wake        *wakePolicy
 	gateways    map[wire.Key]*gateway
 	lastUnknown time.Time // when an unknown node was last reported
 }
@@ -146,6 +149,9 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		}
 	}
 	if err := s.configureGateways(config.GatewayTargets); err != nil {
+		return nil, err
+	}
+	if err := s.configureWake(config.WakeRules); err != nil {
 		return nil, err
 	}
 	s.revision = membershipRevision(network, config.Nodes)
@@ -221,6 +227,10 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 		}
 	case wire.TypeMembershipReceipt:
 		from.acceptReceipt(src, body, time.Now(), s.roster)
+	case wire.TypeWakeBegin, wire.TypeWakeConfirm, wire.TypeWakeRedeem, wire.TypeWakeSent, wire.TypeWakeCheck:
+		if s.wake != nil {
+			s.handleWake(conn, from, src, typ, body)
+		}
 	case wire.TypeGatewayQuery:
 		s.gatewayQuery(conn, from, src, body)
 	case wire.TypeRelay:
@@ -324,6 +334,9 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 		packet = s.send(conn, m, wire.TypeRegistered, reply)
 	}
 	m.trackReceipt(family, src, r, packet, complete, previous)
+	if s.wake != nil {
+		s.wake.register(m, family)
+	}
 	if g := s.gateways[m.PublicKey]; g != nil {
 		g.register(family, src, m.lastSeen, packet)
 	}
