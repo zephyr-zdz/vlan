@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/filelock"
@@ -51,23 +52,37 @@ func convert(path, key, socket string) (config []byte, keyPath string, err error
 	if err != nil {
 		return nil, "", err
 	}
-	fields := map[string]any{}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if err := decoder.Decode(&fields); err != nil {
+	fields, err := ConfigFields(data)
+	if err != nil {
 		return nil, "", fmt.Errorf("%s: %w", path, err)
 	}
-	keyPath, _ = fields["private_key_file"].(string)
+	// Replace the actual fields, even when a legacy spelling was used.
+	for name, raw := range fields {
+		switch {
+		case strings.EqualFold(name, "private_key_file"):
+			if json.Unmarshal(raw, &keyPath) != nil {
+				return nil, "", errors.New("invalid private_key_file")
+			}
+			delete(fields, name)
+		case strings.EqualFold(name, "control_socket"):
+			delete(fields, name)
+		}
+	}
 	if keyPath == "" {
 		return nil, "", fmt.Errorf("%s: private_key_file is missing", path)
 	}
 	if !filepath.IsAbs(keyPath) {
 		keyPath = filepath.Join(filepath.Dir(path), keyPath)
 	}
-	fields["private_key_file"] = key
-	delete(fields, "control_socket")
+	fields["private_key_file"], err = json.Marshal(key)
+	if err != nil {
+		return nil, "", err
+	}
 	if socket != "" {
-		fields["control_socket"] = socket
+		fields["control_socket"], err = json.Marshal(socket)
+		if err != nil {
+			return nil, "", err
+		}
 	}
 	config, err = json.MarshalIndent(fields, "", "  ")
 	return append(config, '\n'), keyPath, err

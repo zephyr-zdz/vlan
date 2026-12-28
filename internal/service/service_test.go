@@ -75,6 +75,20 @@ func source(t *testing.T, role Role, secret string) Options {
 	return Options{Role: role, Config: filepath.Join(dir, "my.json"), User: "501"}
 }
 
+func TestAmbiguousBeforeInstall(t *testing.T) {
+	f := newFixture(t, "linux")
+	path := filepath.Join(t.TempDir(), "server.json")
+	if err := os.WriteFile(path, []byte(`{"private_key_file":"absent","relay":true,"Relay":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.install(Options{Role: Server, Config: path}); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatal("missed preflight")
+	}
+	if files, err := os.ReadDir(f.root); err != nil || len(files) != 0 || len(f.calls) != 0 {
+		t.Fatal("service changed before validation")
+	}
+}
+
 func TestInstall(t *testing.T) {
 	for _, test := range []struct {
 		goos       string

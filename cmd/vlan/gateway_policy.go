@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
+	"github.com/zephyr-zdz/vlan/internal/service"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
@@ -17,44 +17,22 @@ type gatewayPolicy struct {
 	Allow  []wire.Key `json:"allow"`
 }
 
-// For a server, protect only the optional gateway field. For gateway
-// objects every field is required, exact, non-null and unique.
+// Gateway objects require every field exactly once with a non-null value.
 func gatewayFields(data []byte, required ...string) error {
-	d := json.NewDecoder(bytes.NewReader(data))
-	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+	fields, err := service.ConfigFields(data, required...)
+	if err != nil || len(fields) != len(required) {
 		return errGateway
 	}
-	seen := map[string]bool{}
-	for d.More() {
-		tok, err := d.Token()
-		var raw json.RawMessage
-		if err != nil || d.Decode(&raw) != nil {
+	for _, name := range required {
+		if fields[name] == nil {
 			return errGateway
 		}
-		name := tok.(string)
-		if len(required) == 0 {
-			if !strings.EqualFold(name, "gateway") {
-				continue
-			}
-			if name != "gateway" {
-				return errGateway
-			}
-		} else if !slices.Contains(required, name) {
-			return errGateway
-		}
-		if seen[name] || string(raw) == "null" {
-			return errGateway
-		}
-		seen[name] = true
-	}
-	if len(seen) < len(required) {
-		return errGateway
 	}
 	return nil
 }
 
 func (c *serverConfig) UnmarshalJSON(data []byte) error {
-	if err := gatewayFields(data); err != nil {
+	if _, err := service.ConfigFields(data, "gateway"); err != nil {
 		return err
 	}
 	type plain serverConfig
