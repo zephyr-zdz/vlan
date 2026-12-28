@@ -86,6 +86,13 @@ receive deadline with UDP enabled under race instrumentation. Its cause is
 unresolved. The table uses sequential transfers as in TestTunnel. These are
 wall-clock observations from simnet, not latency targets or field statistics.
 
+In a separate exploratory comparison at the default 10 ms one-way delay
+with no simulated loss, sequential first sends delivered both ways in 4/4
+trials and simultaneous first sends in 3/4. One simultaneous trial missed
+the 10 s deadline **without** race instrumentation. Both role orders were
+tested with and without the race detector. The root cause and field rate
+remain unknown. These controls are separate from the outage rows above.
+
 ## Decision
 
 Do not add a production fallback. First validate demand on networks where
@@ -94,3 +101,6 @@ prototype would need authenticated cold registration as well as data relay,
 verified TLS, membership revocation, end-to-end payload protection, bounded
 queues, rate and byte limits, and observable return to direct UDP. None of
 those HTTPS behaviors has been implemented or measured here.
+
+See the [subsequent private HTTPS lab](private-https.md) for an isolated
+cold-start experiment. It leaves the production decision unchanged.
