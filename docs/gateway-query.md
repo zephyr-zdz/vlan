@@ -89,17 +89,15 @@ across server restarts. Without a timely notification, revocation during
 a partition can take up to the remaining lease. Expiry callbacks can run
 late when suspended, so a consumer must also check validity on use.
 
-## Listener integration still required
+## Restricted listener integration
 
-A single future owner should read `GatewayChanged()` and take a
+The [restricted gateway](gateway-identity.md) reads `GatewayChanged()` and takes a
 `GatewayGrants()` snapshot independently of ordinary tunnel updates.
 Each grant's `Done` closes permanently on revocation, even if snapshots
 coalesce. Use it to cancel pending work and close live connections.
 Recheck `Valid()` before admission, after preparation and before injection.
-Drain the old stack before replacing a key or address. The
-[identity experiment](gateway-identity.md) demonstrates isolated ingress
-with a fixture roster. A subset grant must never be treated as a complete
-roster or permission to forward arbitrary traffic.
+Drain the old stack before replacing a key or address. A subset grant must
+never be treated as a complete roster or permission to forward arbitrary traffic.
 
 The datagram digest varies per encryption. It cannot acknowledge application
 of a membership list. A future #12 equality acknowledgement needs a separate
