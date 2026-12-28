@@ -76,6 +76,8 @@ func TestUpdate(t *testing.T) {
 	for _, files := range []map[string]string{good, withUI, brokenUI} {
 		files["SHA256SUMS.sig"] = sign(files["SHA256SUMS"])
 	}
+	ahead := updateProgram("vlan", "linux-amd64", "v0.13.0", at)
+	aheadUI := updateProgram("vlan-ui", "linux-amd64", "v0.13.0", at)
 	both := []service.Role{service.Server, service.Node}
 	for name, test := range map[string]struct {
 		installed string
@@ -99,6 +101,8 @@ func TestUpdate(t *testing.T) {
 		"equal time downgrade":  {installed: updateProgram("vlan", "linux-amd64", "v0.13.0", at), files: good, want: "Nothing was changed", ok: true},
 		"later downgrade":       {installed: updateProgram("vlan", "linux-amd64", "v0.12.1", at.Add(-time.Hour)), files: good, want: "Nothing was changed", ok: true},
 		"undated downgrade":     {installed: strings.Replace(updateProgram("vlan", "linux-amd64", "v0.13.0", at), "vcs.time", "xxx.time", 1), files: good, want: "Nothing was changed", ok: true},
+		"newer pair":            {installed: ahead, ui: aheadUI, files: withUI, want: "Nothing was changed", ok: true},
+		"check newer pair":      {installed: ahead, ui: aheadUI, files: withUI, check: true, want: "Nothing was changed", ok: true},
 		"newer installed UI":    {installed: old, ui: updateProgram("vlan-ui", "linux-amd64", "v0.13.0", at), files: withUI, want: "older vlan-ui"},
 		"numeric upgrade":       {installed: updateProgram("vlan", "linux-amd64", "v0.9.0", at), files: good, calls: "server node", want: "Updating the node", ok: true},
 		"server fails":          {installed: old, files: good, fail: service.Server, calls: "server", want: "updating the server failed"},
@@ -313,6 +317,8 @@ func TestUpdateFromHomebrew(t *testing.T) {
 	at := time.Unix(1e9, 0)
 	latest := updateProgram("vlan", "darwin-arm64", "v0.12.0", at)
 	uiProgram := updateProgram("vlan-ui", "darwin-arm64", "v0.12.0", at)
+	ahead := updateProgram("vlan", "darwin-arm64", "v0.13.0", at)
+	aheadUI := updateProgram("vlan-ui", "darwin-arm64", "v0.13.0", at)
 	list := release.Checksum([]byte(latest)) + "  vlan-darwin-arm64\n" + release.Checksum([]byte(uiProgram)) + "  vlan-ui-darwin-arm64\n"
 	for name, test := range map[string]struct {
 		installed, ui string
@@ -328,6 +334,8 @@ func TestUpdateFromHomebrew(t *testing.T) {
 		"other vlan":   {installed: "old", change: map[string]string{"bin/vlan": "other"}, want: "the checksum of vlan-darwin-arm64 is wrong"},
 		"other ui":     {installed: "old", change: map[string]string{"bin/vlan-ui": "other"}, want: "the checksum of vlan-ui-darwin-arm64 is wrong"},
 		"check":        {installed: "old", ui: "old", check: true, want: "There is a new version"},
+		"newer pair":   {installed: ahead, ui: aheadUI, want: "brew upgrade vlan"},
+		"check pair":   {installed: ahead, ui: aheadUI, check: true, want: "brew upgrade vlan"},
 		"rollback":     {installed: updateProgram("vlan", "darwin-arm64", "v1.0.0", at.Add(-time.Hour)), ui: "old", want: "newer than the one of Homebrew"},
 		"older":        {installed: "old", ui: "old", age: time.Hour, want: "newer than the one of Homebrew"},
 	} {

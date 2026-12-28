@@ -144,6 +144,8 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	from, _ := readUpdateBuild(installed, "vlan", u.platform)
+	olderCLI := cli.build.olderThan(from)
 	var frontend []byte
 	if u.ui != "" && want[ui] != "" {
 		present, err := readUpdateFile(u.ui, maxProgram)
@@ -159,7 +161,9 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		}
 		if !gui.current {
 			previous, _ := readUpdateBuild(present, "vlan-ui", u.platform)
-			if gui.build.olderThan(previous) {
+			// When both are older, preserve the CLI's normal no-op
+			// diagnostic, including the Homebrew upgrade hint.
+			if !olderCLI && gui.build.olderThan(previous) {
 				return errors.New("refusing an older vlan-ui build; nothing was changed")
 			}
 			frontend = gui.data
@@ -189,7 +193,6 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 			return nil
 		}
 	}
-	from, _ := readUpdateBuild(installed, "vlan", u.platform)
 	describe := func(b updateBuild) string {
 		tag := b.tag
 		if releaseNumber(tag) == "" {
@@ -201,7 +204,7 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 		return tag + " of " + b.at.Format(dateFormat)
 	}
 	installedOne, published := describe(from), describe(next)
-	if next.olderThan(from) {
+	if olderCLI {
 		if u.homebrew != "" {
 			fmt.Fprintf(out, "The installed version, %s, is newer than the one of Homebrew, %s.\nNothing was changed. To update Homebrew's, run: brew upgrade vlan\n", installedOne, published)
 		} else {
