@@ -64,10 +64,21 @@ type doctor struct {
 }
 
 func doctorCommand(flags *flag.FlagSet) runner {
+	offline := flags.Bool("offline-readiness", false, "check restart evidence locally without contacting peers or servers")
+	config := flags.String("config", "", "offline readiness from node config `FILE` without a daemon")
 	port := flags.String("tcp", "", "also try to connect to this `PORT` of the device")
 	asJSON := flags.Bool("json", false, "print JSON, for scripts")
 	socket := flags.String("socket", "", "control socket `FILE` of the node, if it is not the usual one")
 	return func(ctx context.Context, args []string, out io.Writer) error {
+		set := map[string]bool{}
+		flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		if set["offline-readiness"] || set["config"] {
+			if !*offline || len(args) != 0 || set["tcp"] || set["socket"] && set["config"] ||
+				set["config"] && *config == "" || set["socket"] && *socket == "" {
+				return errors.New("use doctor --offline-readiness with optional -json and either -socket FILE or -config FILE")
+			}
+			return offlineDoctor(ctx, *socket, *config, *asJSON, out)
+		}
 		if len(args) == 0 {
 			return errors.New("add the name of the device: vlan doctor DEVICE\nSee the names with: vlan status")
 		}

@@ -339,6 +339,7 @@ go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
 | Command | Purpose |
 | --- | --- |
 | `vlan status` | Show the connections, the public addresses and the versions of all devices. `-w` keeps updating, `-v` adds systems, regions, addresses, services and keys, `-json` is for scripts. |
+| `vlan doctor --offline-readiness` | Check local evidence for restarting without the VPS. Add `-json` for scripts. |
 | `vlan doctor DEVICE` | Find out why a device cannot be reached, and what to do next. `-tcp PORT` also tries one of its services, `-json` is for scripts. |
 | `vlan netcheck` | Show how this device is connected to the internet: public addresses, kind of NAT, UPnP and country. It asks servers of Cloudflare. |
 | `vlan nc DEVICE PORT` | Connect to a TCP port of a device, for programs such as SSH on a node [without root rights](#on-linux-without-root-rights). |
@@ -490,7 +491,44 @@ the other devices and where they were. Devices that are connected already help i
 the others. This needs no setting. What a device remembers is at most 7 days old. Until it
 reaches the VPS again, it also goes on trusting a device that you removed in this time.
 
-That is not enough if a device comes back with another public address and reaches none of
+Before travelling, run `vlan doctor --offline-readiness`. The check only
+reads the local control socket and the node's saved file. It does not
+register, save, resolve names, probe peers, use STUN or contact a mailbox.
+Use `-socket FILE` for another local node. Omit DEVICE and `-tcp`.
+
+- **Memory** distinguishes membership confirmed since startup from a
+  restored copy or an unconfirmed node. Confirmation can outlast a live
+  connection. **Snapshot** describes the file actually readable now.
+  A successful registration can be newer than the last save. An unchanged
+  roster normally refreshes its saved timestamp only once an hour.
+- Both sections use the server confirmation time recorded by the node,
+  never the file modification time. JSON includes `confirmed_at` in UTC
+  when known, `age_seconds` and `remaining_seconds` in whole seconds.
+  Remaining time describes the seven-day restart window only. At exactly
+  seven days (`boundary`) no time remains. A future timestamp indicates
+  clock skew. Check the clock and refresh before travelling.
+- `compatible` means the file passed local time, identity, network and
+  membership checks. A mailbox marked `configured` has not been tested.
+  Each list numbers peers independently as `device-1`, `device-2`, etc.,
+  in name order like the local status roster. Check the roster before
+  comparing positions. A remembered endpoint is only a candidate.
+- For a missing, stale or inconsistent file, reconnect to the VPS, check
+  state directory permissions and recheck after the next save. A report
+  cannot predict access on a different network or detect unseen revocations.
+
+With an older or stopped daemon, use
+`vlan doctor --offline-readiness -config FILE` with a local node JSON file
+and permission to read its cache. This skips the socket. The cache is
+beside the configuration (for example, `node.state.json`) unless
+`STATE_DIRECTORY` points to the service state directory. Match the
+service environment, typically `/var/lib/vlan` for systemd system nodes.
+This checks the configured server key without opening the private key.
+`unverified_node` means the node identity cannot be independently checked.
+An absent live roster or legacy membership list also limits verification.
+Use regular local files up to 2 MiB. A successful command means a report
+was produced. Check both states and the suggested action.
+
+Remembered endpoints may not help if a device comes back with another public address and reaches none of
 the others. For this case you can set up a mailbox, a small program that runs for free at
 Cloudflare. It only sees encrypted messages, but Cloudflare learns the public addresses of
 your devices and when they are online. With
