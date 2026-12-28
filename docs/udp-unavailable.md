@@ -86,6 +86,38 @@ receive deadline with UDP enabled under race instrumentation. Its cause is
 unresolved. The table uses sequential transfers as in TestTunnel. These are
 wall-clock observations from simnet, not latency targets or field statistics.
 
+### Why the HTTPS lab also sends sequentially
+
+A separate exploratory check of the enabled UDP control delivered both
+ways in 4/4 sequential trials and 3/4 simultaneous trials. One simultaneous
+trial missed 10 s **without** race instrumentation. All three successful
+simultaneous trials took over 5 s, compared with 48–64 ms for sequential
+delivery. All four simultaneous trials were slower. The root cause and
+field rate remain unknown. Treating a simultaneous miss as evidence of
+an HTTPS transport failure would confound the comparison.
+
+Historical observations on the #124 sources
+(`5a6d4abe3e223182c2b04b9364346e3a3aa5837f`), in milliseconds from first
+submission to the second matching TUN read, rounded to 0.1 ms:
+
+| Instrumentation | Submitted first | Sequential | Simultaneous |
+| --- | --- | ---: | ---: |
+| Race | A | 59.1 | 5174.8 |
+| Race | B | 63.7 | 5268.1 |
+| Ordinary | A | 49.1 | 5073.8 |
+| Ordinary | B | 47.9 | Neither by 10 s |
+
+The temporary overlay was removed. The command above runs the sequential
+fixture only. To reconstruct the comparison, use fresh enabled pairs at
+the 8 s sample with the same 10 ms one-way simnet delay and no loss.
+Reverse the submission order for B. In the simultaneous variant submit
+both tagged packets back to back before reading either TUN. Watch both
+receivers, require exact matches and direct DATA, and enforce 10 s from
+each submission. The overlay also timed transport events. Runs used four
+parallel subtests, with additional delay experiments in the ordinary
+batch excluded from this table. Scheduling and fresh identities vary.
+These are observations, not a reproducible failure rate or a CI gate.
+
 ## Decision
 
 Do not add a production fallback. First validate demand on networks where
@@ -94,3 +126,6 @@ prototype would need authenticated cold registration as well as data relay,
 verified TLS, membership revocation, end-to-end payload protection, bounded
 queues, rate and byte limits, and observable return to direct UDP. None of
 those HTTPS behaviors has been implemented or measured here.
+
+See the [subsequent private HTTPS lab](private-https.md) for an isolated
+cold-start experiment. It leaves the production decision unchanged.
