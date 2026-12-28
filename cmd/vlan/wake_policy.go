@@ -11,8 +11,7 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-// These types have no configuration or command surface. Only a trusted local
-// adapter may supply an Ethernet port, never the requesting member.
+// Only a trusted local adapter may supply an Ethernet port.
 type wakeMAC [6]byte
 
 func (m wakeMAC) individual() bool { return m != wakeMAC{} && m[0]&1 == 0 }
@@ -55,7 +54,7 @@ type wakeBoundary struct {
 	// One bounded direct exchange with the pinned coordinator.
 	exchange func([]byte) []byte
 	ethernet func(wakePort) bool
-	write    func(wakeFrame) bool
+	write    func(wakeFrame, func() bool) bool
 }
 
 type wakeOutcome byte
@@ -143,7 +142,7 @@ func (h *wakeHelper) sample() (time.Time, bool) {
 	return now, true
 }
 
-// attempt takes an authenticated peer identity from the future peer Channel
+// attempt takes an authenticated peer identity from the peer Channel
 // receiver. Never derive peer from the body or a relay header. Drop overload
 // before parsing, audit, disk access or coordinator work.
 func (h *wakeHelper) attempt(peer wire.Key, name string, ask wire.Wake) wakeOutcome {
@@ -210,20 +209,21 @@ func (h *wakeHelper) process(peer wire.Key, name string, ask wire.Wake, d *node.
 	if err != nil || typ != wire.TypeWakePermit || !valid || reply != want || reply.Permit == [16]byte{} {
 		return wakeDenied
 	}
-	live := func() bool {
-		if !h.io.ethernet(r.port) || current(r.parties) != want.Binding {
+	authorized := func() bool {
+		if current(r.parties) != want.Binding {
 			return false
 		}
 		now, ok := h.sample()
 		return ok && now.Sub(start) < 2*time.Second && now.Round(0).Sub(start.Round(0)) < 2*time.Second
 	}
+	live := func() bool { return h.io.ethernet(r.port) && authorized() }
 	if !live() || !h.store.consume(event) || !live() {
 		return wakeDenied
 	}
 	if d != nil && (!d.Accept() || !live()) {
 		return wakeDenied
 	}
-	if !h.io.write(r.frame()) {
+	if !h.io.write(r.frame(), authorized) {
 		return wakeFailed
 	}
 	return wakeSent
