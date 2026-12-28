@@ -102,8 +102,8 @@ func lockWake(dir string, scope [32]byte, create bool) (*wakeStore, error) {
 	}
 	s := &wakeStore{dir: d, unlock: unlock, path: filepath.Join(dir, "wake.state"), state: wakeState{Scope: scope}}
 	if create {
-		f, err := os.OpenFile(s.path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil || !saveWake(f, s.state) || d.Sync() != nil {
+		data := s.state.encode()
+		if !createWakeFile(s.path, data) || !createWakeFile(s.path+".head", data[len(data)-32:]) || d.Sync() != nil {
 			s.close()
 			return nil, errWake
 		}
@@ -139,12 +139,30 @@ func (s *wakeStore) read() (wakeState, bool) {
 	if err != nil || len(data) != n+32 || sha256.Sum256(data[:n]) != [32]byte(data[n:]) {
 		return state, false
 	}
+	// Reject a stale but internally valid snapshot restored alone.
+	head := s.path + ".head"
+	if !privateBudgetFile(head) {
+		return state, false
+	}
+	g, err := os.Open(head)
+	if err != nil {
+		return state, false
+	}
+	defer g.Close()
+	sum, err := io.ReadAll(io.LimitReader(g, 33))
+	if err != nil || len(sum) != 32 || [32]byte(sum) != [32]byte(data[n:]) {
+		return state, false
+	}
 	_, err = binary.Decode(data[:n], binary.BigEndian, &state)
 	return state, err == nil && state.valid()
 }
 
-func saveWake(f *os.File, state wakeState) bool {
-	data := state.encode()
+func createWakeFile(path string, data []byte) bool {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	return err == nil && saveWake(f, data)
+}
+
+func saveWake(f *os.File, data []byte) bool {
 	n, err := f.Write(data)
 	ok := err == nil && n == len(data) && privateBudgetFile(f.Name()) && f.Sync() == nil
 	return f.Close() == nil && ok
@@ -161,17 +179,24 @@ func (s *wakeStore) consume(q wakeCharge) bool {
 	}
 	copy(next.Recent[1:], next.Recent[:])
 	next.Recent[0] = q
-	f, err := os.CreateTemp(s.dir.Name(), ".wake-*")
-	if err != nil {
-		return false
-	}
-	if !saveWake(f, next) || os.Rename(f.Name(), s.path) != nil {
-		os.Remove(f.Name())
-		return false
-	}
-	if s.dir.Sync() != nil {
+	// No delivery before both durable replacements. A crash between
+	// them leaves a mismatch, which requires operator attention.
+	data := next.encode()
+	if !s.replace(s.path, data) || !s.replace(s.path+".head", data[len(data)-32:]) {
 		return false
 	}
 	s.state, s.failed = next, false
 	return true
+}
+
+func (s *wakeStore) replace(path string, data []byte) bool {
+	f, err := os.CreateTemp(s.dir.Name(), ".wake-*")
+	if err != nil {
+		return false
+	}
+	if !saveWake(f, data) || os.Rename(f.Name(), path) != nil {
+		os.Remove(f.Name())
+		return false
+	}
+	return s.dir.Sync() == nil
 }

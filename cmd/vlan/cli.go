@@ -62,6 +62,9 @@ func groups() []group {
 					"the VPS, with :PORT if that is not " + defaultPort + ".\n" +
 					"With -relay-only, have the server operator approve the key before running vlan node.\n" +
 					"This device only forwards between members. It cannot also use -userspace."},
+			{name: "init wake-helper", summary: "reserve local helper state once on Linux", setup: initWakeCommand,
+				details: "For the owner of the installed node with wake_helper configured. No path options.\n" +
+					"Never resets an existing slot. This does not enable wake requests or delivery."},
 			{name: "relay init", summary: "initialize the configured local relay budget once", setup: initBudgetCommand,
 				details: "Set relay_budget.network and relay_budget.bytes_per_utc_hour first (minimum 2132).\n" +
 					"Run as the node owner in the same private state directory. Never overwrites a ledger."},
@@ -143,6 +146,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if err == nil && len(positional) > c.maxArgs {
 		err = fmt.Errorf("unexpected argument %q", positional[c.maxArgs])
+	}
+	if c.name == "init wake-helper" && err != nil {
+		return errors.New("invalid helper initialization arguments, see vlan help init wake-helper")
 	}
 	if c.name == "gateway" && err != nil {
 		return errors.New("invalid gateway arguments, see vlan help gateway")
