@@ -2,7 +2,7 @@
 
 Refs #17. This is an internal delivery boundary for the
 [coordinator protocol](wake-authorization.md). Only synthetic fixtures
-enable it. There is no wake command or production packet writer.
+enable delivery. There is no wake request command or Ethernet writer.
 
 ## Configuration preview
 
@@ -55,11 +55,21 @@ before delivery. No interface is inspected during validation.
 
 ## Local state and limits
 
-Linux and macOS only. Require a dedicated physical local directory (0700)
-and single-link snapshot (0600) owned by the helper account. The directory
-lock spans the helper lifetime. Use one stable directory per helper. Only
-explicit initial provisioning can create a snapshot. Never recreate it on
-a startup error. No general ledger, config or database is changed.
+Only the installed Linux node owner can run `vlan init wake-helper` to
+reserve the single local slot. This is optional preparation only. It
+does not start a node, inspect a NIC, send traffic or change permissions.
+It requires an existing trusted `/etc/vlan` with owner-only, single-link
+`node.json` and `node.key` (0600), a validated `wake_helper` configuration
+naming exactly `node.key`, and a private `/var/lib/vlan` (0700). No path
+flags or environment overrides. Use a local filesystem with locking and
+directory sync. Do not copy the same helper identity to another instance.
+
+Creation reserves `/var/lib/vlan/wake-helper` exclusively. Even an empty
+directory blocks reinitialization. A helper must use that same slot and
+hold its directory lock throughout service. No automatic creation or
+repair on startup. Configuration edits cannot select another ledger.
+Rotation of the helper or coordinator key requires separate handling.
+macOS can exercise the storage fixtures but cannot provision a helper.
 
 A nonblocking gate admits one attempt at a time and at most four per second
 per process, including invalid requests. Excess attempts are dropped before
@@ -75,9 +85,13 @@ target cooldown measured from admission. Check the retained tickets even
 after an hour. By eviction a ticket is far past the five-second server
 window. A new redemption is mandatory even after restart.
 
-Sync a complete private temporary file, replace the snapshot and sync the
-directory before writing. A crash may leave an inert temporary file or a
-charge without delivery. Never refund uncertain writes. Refuse further
+Keep the snapshot checksum separately in a 32-byte head file. For each
+charge replace the snapshot and then the head using synced private files
+(0600) and a directory sync after each rename, before any delivery.
+Restoring either file alone or crashing between replacements can leave
+a mismatch. Keep the helper disabled pending operator review. A crash
+may also leave an inert temporary file or a charge without delivery.
+Never refund uncertain writes. Refuse further
 delivery on persistence failure. Reject time before the latest charge,
 and backwards samples within a run. Trust the OS clock and owner. There
 is no external defense against owner rollback of the entire directory,
