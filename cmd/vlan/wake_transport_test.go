@@ -256,7 +256,7 @@ func runWakeLab(t *testing.T, l *wakeLab, test string, request func(*node.Node, 
 		})
 		return n
 	}
-	l.h.io.write = func(f wakeFrame) bool {
+	l.h.io.write = func(f wakeFrame, _ func() bool) bool {
 		if f != r.frame() {
 			t.Error("wrong local frame")
 		}

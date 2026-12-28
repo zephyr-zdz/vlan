@@ -48,7 +48,7 @@ func newWakeLab(t *testing.T) *wakeLab {
 		current:  func(wire.WakeParties) [32]byte { return [32]byte{42} },
 		ethernet: func(port wakePort) bool { return port == l.rule.port },
 		exchange: func(p []byte) []byte { return l.reply(p, wire.TypeWakePermit, nil) },
-		write:    func(f wakeFrame) bool { l.frames = append(l.frames, f); return true },
+		write:    func(f wakeFrame, _ func() bool) bool { l.frames = append(l.frames, f); return true },
 	}
 	s, err := lockWake(l.dir, wakeScope(l.self.Public(), l.server.Public()), true)
 	l.must(err)
@@ -217,7 +217,7 @@ func TestWakeDeny(t *testing.T) {
 
 func TestWakeRestart(t *testing.T) {
 	l := newWakeLab(t)
-	l.h.io.write = func(wakeFrame) bool {
+	l.h.io.write = func(wakeFrame, func() bool) bool {
 		state, ok := l.h.store.read()
 		if !ok || state.Recent[0].At != l.now.UnixNano() {
 			t.Fatal("not durable before write")

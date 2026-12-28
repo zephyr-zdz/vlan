@@ -1,13 +1,17 @@
 # Local wake helper policy
 
-Refs #17. This is an internal delivery boundary for the
-[coordinator protocol](wake-authorization.md). Only synthetic fixtures
-enable delivery. There is no wake request command or Ethernet writer.
+[Wake-on-LAN](https://github.com/zephyr-zdz/vlan/issues/17) is experimental.
+Only use this in an already authorized custom Linux environment. Validation
+uses simulated networks and injected device calls. Physical compatibility
+and wake success are unverified. The [coordinator protocol](wake-authorization.md)
+requires one managed network. Multi-coordinator failover
+([#76](https://github.com/zephyr-zdz/vlan/issues/76)) is outside this feature.
 
-## Configuration preview
+## Configuration
 
-These optional fields are validated and preserved only. Startup warns
-when they are present. They grant no authority and enable no delivery.
+The optional fields below require an explicit foreground `-wake` on each
+participating server, requester and helper. Upgrades and ordinary service
+starts leave wake disabled even with an existing preview configuration.
 Omit them to keep the default. Use one managed network and full member
 public keys. Each list requires 1–32 entries.
 
@@ -22,9 +26,45 @@ public keys. Each list requires 1–32 entries.
   identical pins on both sides and lowercase colon-separated MACs.
   Protect the helper configuration and its backups as private files.
 
-Static checks cannot establish current remote membership or verify that
-a named interface is physical wired Ethernet. Both checks will be needed
-before delivery. No interface is inspected during validation.
+## Operator procedure
+
+Use the same alias (such as `desktop`) on both nodes. The target runs a
+compatible ordinary node with checked registration receipts. Use separate
+trusted hosts and owners, one instance each. Activation requires private
+`/etc/vlan` (0700), single-link owner files (0600), adjacent `server.key`
+or `node.key` named exactly so, and private node state at `/var/lib/vlan`
+(0700). No path overrides.
+
+The standard installer requests 0755 for a new `/etc/vlan`. It does not
+ensure the owner-only 0700 required by both helper initialization and
+runtime. The helper must already have AF_PACKET raw socket permission
+(CAP_NET_RAW in the governing user namespace). The default systemd node
+service deliberately lacks it. Keep existing permissions and sandbox intact.
+Leave wake off if unsupported. Requester and server need no extra packet
+privileges.
+
+1. Server: `vlan server -config /etc/vlan/server.json -wake`.
+2. Consenting helper only: reserve state once with `vlan init wake-helper`.
+3. Helper and requester: `vlan node -config /etc/vlan/node.json -wake`.
+   Then run `vlan wake desktop` as the requester owner. Check
+   `vlan wake -audit` locally. Require stable checked registrations and
+   direct pongs younger than 12 seconds. A relay alone cannot qualify.
+4. To roll back, restart without `-wake`. Preserve the helper ledger.
+   Already queued frames cannot be recalled.
+
+Use trusted bare metal and matching host sysfs, a dedicated physical LAN,
+no emulation, stacking or redirection. Only PCI Ethernet class 020000,
+vendor 8086, IDs 15b7 or 15b8 with driver `e1000e` qualify. Require permanent
+address assignment, matching link index, carrier and up state. Reject
+master, wireless and VF markers. Trust kernel reports without hardware
+attestation. Device changes require review and restart. Missing state,
+device or permissions disable the operation. Ordinary networking continues
+with valid static configuration.
+
+One nonblocking protocol-zero packet socket pins the selected interface
+without subscribing to traffic. A single 116-byte frame uses EtherType
+0x0842. No retry or capture. A switch may flood unknown unicast locally.
+Link changes after the last check can cause loss.
 
 ## Trust boundary
 
@@ -45,7 +85,7 @@ before delivery. No interface is inspected during validation.
 - Recheck the same registration and local Ethernet port before and after
   committing consumption. Both wall and elapsed time since entry must
   stay below two seconds. A revocation after the final check cannot recall
-  a write. A later adapter must bind the selected physical Ethernet device
+  a write. The adapter must bind the selected physical Ethernet device
   by index and hardware address, verify it again at emission and send only
   to the pinned unicast MAC. No IP, multicast, broadcast or fallback.
   Some sleeping NICs cannot receive unicast.
@@ -58,11 +98,14 @@ before delivery. No interface is inspected during validation.
 Only the installed Linux node owner can run `vlan init wake-helper` to
 reserve the single local slot. This is optional preparation only. It
 does not start a node, inspect a NIC, send traffic or change permissions.
-It requires an existing trusted `/etc/vlan` with owner-only, single-link
-`node.json` and `node.key` (0600), a validated `wake_helper` configuration
-naming exactly `node.key`, and a private `/var/lib/vlan` (0700). No path
-flags or environment overrides. Use a local filesystem with locking and
-directory sync. Do not copy the same helper identity to another instance.
+Success reserves state only. It does not verify packet privileges, device
+eligibility or physical wake support. Even a matching NIC cannot guarantee
+delivery or boot. Initialization requires a private `/etc/vlan` (0700) with
+owner-only, single-link `node.json` and `node.key` (0600), a validated
+`wake_helper` configuration naming exactly `node.key`, and a private
+`/var/lib/vlan` (0700). No path flags or environment overrides. Use a local
+filesystem with locking and directory sync. Do not copy the same helper
+identity to another instance.
 
 Creation reserves `/var/lib/vlan/wake-helper` exclusively. Even an empty
 directory blocks reinitialization. A helper must use that same slot and
@@ -100,10 +143,9 @@ forward clock jumps or changes between unrecorded samples across reboot.
 ## Internal node transport
 
 The [coordinator exchange](wake-authorization.md) and the delivery boundary
-are exercised together in simnet. Configuration still does not enable
-them. For a future opted-in node, Linux can use the original registered
+are exercised together in simnet. An opted-in Linux node uses the original registered
 UDP socket for sealed control datagrams. Only the node selects a checked
-coordinator or measured direct peer. No new socket or listener is opened.
+coordinator or measured direct peer. No additional UDP socket or listener is opened.
 
 The adapter makes one nonblocking send under descriptor lifetime protection.
 It accepts normalized unicast IPv4 and unzoned IPv6, mapping IPv4 back on
@@ -124,7 +166,7 @@ Relay envelopes are rejected. Ask carries the 16-byte Request, 16-byte
 Ticket and exact ASCII alias. After redeeming and persisting the charge,
 the helper sends Accepted with Request and a fresh 16-byte challenge. The
 requester echoes both in Ack. Missing or reordered acknowledgement prevents
-delivery, without a refund. Only a successful injected write permits Sent
+delivery, without a refund. Only a successful local write permits Sent
 to the coordinator and Written to the requester. Written carries Request
 and the opaque Permit ID required for Check. Neither peer response echoes
 the ticket, parties, alias, LAN mapping or denial details.
@@ -147,13 +189,12 @@ Observed cannot confirm a later poll. Observation skips ticks during
 periodic registration until a new checked binding is available. A binding
 reset or lock contention may end the call early. No helper callback runs
 under the node lock. The helper worker is
-joined during shutdown. Local filesystem sync and future adapter callbacks
+joined during shutdown. Local filesystem sync and adapter callbacks
 must finish before shutdown can complete.
 
-## Local requester command (inactive)
+## Local requester command
 
-This build does not start requester control or send Ethernet frames.
-`vlan wake desktop` requires a later activated Linux requester. The helper's
+`vlan wake desktop` requires an opted-in Linux requester. The helper's
 separate `vlan init wake-helper` cannot activate it. There is no status,
 web, network or path option for submitting requests.
 

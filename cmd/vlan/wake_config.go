@@ -12,7 +12,7 @@ import (
 )
 
 const maxWakeBindings = 32
-const wakeInactive = "wake configuration validated only; authorization and delivery are disabled"
+const wakeInactive = "wake inactive: check opt-in, private installation, helper state and supported device"
 
 var errWakeConfig = errors.New("invalid wake configuration; check roles, member keys and local bindings")
 

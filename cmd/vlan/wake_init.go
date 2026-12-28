@@ -25,15 +25,10 @@ func initWakeCommand(*flag.FlagSet) runner {
 		if err := home.provision(ctx); err != nil {
 			return errWake
 		}
-		fmt.Fprintln(out, "Helper state initialized. Wake authorization and delivery remain disabled.")
+		fmt.Fprintln(out, "Helper state initialized. Start separately with explicit wake authorization.")
 		return nil
 	}
 }
-
-// Tests substitute two private temporary directories.
-type wakeHome struct{ config, state string }
-
-func (h wakeHome) directory() string { return filepath.Join(h.state, "wake-helper") }
 
 func (h wakeHome) provision(ctx context.Context) error {
 	for _, dir := range []string{h.config, h.state} {
@@ -41,7 +36,7 @@ func (h wakeHome) provision(ctx context.Context) error {
 			return errWake
 		}
 	}
-	if ctx.Err() != nil || !trustedDir(h.config, false) || !privateBudgetDir(h.state) {
+	if ctx.Err() != nil || !privateBudgetDir(h.config) || !privateBudgetDir(h.state) {
 		return errWake
 	}
 	config, key := filepath.Join(h.config, nodeFile), filepath.Join(h.config, "node.key")

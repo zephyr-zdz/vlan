@@ -1,7 +1,6 @@
 # Wake authorization protocol
 
-Refs #17. The [configuration preview](wake-helper.md#configuration-preview)
-does not activate this internal protocol. The coordinator
+Refs #17. See [explicit activation](wake-helper.md#configuration). The coordinator
 cannot verify physical proximity, a packet write or the cause of a boot.
 
 ## Scope
@@ -37,7 +36,7 @@ operations and treat silence as no evidence. Denials disclose no reason.
    per rule with a ten-second cooldown. One operation fits each rule.
 2. **Confirm / Ready.** The requester echoes the exact challenge for its
    outstanding request. Ready allows asking the pinned helper. It cannot
-   authorize a LAN write. The future requester must convey Request and
+   authorize a LAN write. The requester must convey Request and
    Ticket to that helper over their authenticated peer Channel.
 3. **Redeem / Permit.** The helper uses its own binding, the same parties,
    Request and Ticket, a fresh random nonzero Nonce and zero Permit.
@@ -57,7 +56,7 @@ operations and treat silence as no evidence. Denials disclose no reason.
    matching checked receipt. An earlier registration with a late receipt
    does not count. Loss or expiry can leave the outcome unknown.
 
-## Limits for future clients
+## Client limits
 
 Accept only a matching, outstanding, single-use reply from the pinned
 coordinator on the queried endpoint. Enforce local elapsed deadlines
@@ -68,5 +67,5 @@ wall-clock comparisons are assumed. An observed registration may be an
 ordinary renewal of an already awake device. Do not claim a successful wake.
 
 Owner-only control, target aliases, local helper allowlists, durable replay
-and quota enforcement, redacted audit and packet delivery are separate work.
+and quota enforcement, redacted audit and packet delivery are handled by the [nodes](wake-helper.md).
 The coordinator bounds exchanges per rule, without persistent quotas.
