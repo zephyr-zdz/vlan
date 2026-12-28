@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
@@ -86,7 +87,7 @@ var wakeName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 func openWake(dir string, self *wire.Identity, server wire.Key, rules []wakeRule, io wakeBoundary) (*wakeHelper, error) {
 	if self == nil || server == self.Public() || len(rules) == 0 || len(rules) > 32 ||
-		io.current == nil || io.exchange == nil || io.ethernet == nil || io.write == nil {
+		(io.current == nil) != (io.exchange == nil) || io.ethernet == nil || io.write == nil {
 		return nil, errWake
 	}
 	c, err := self.Channel(server)
@@ -145,7 +146,16 @@ func (h *wakeHelper) sample() (time.Time, bool) {
 // attempt takes an authenticated peer identity from the future peer Channel
 // receiver. Never derive peer from the body or a relay header. Drop overload
 // before parsing, audit, disk access or coordinator work.
-func (h *wakeHelper) attempt(peer wire.Key, name string, ask wire.Wake) (result wakeOutcome) {
+func (h *wakeHelper) attempt(peer wire.Key, name string, ask wire.Wake) wakeOutcome {
+	return h.process(peer, name, ask, nil)
+}
+
+func (h *wakeHelper) deliver(d *node.WakeDelivery) bool {
+	name, ask := d.Request()
+	return h.process(ask.Requester, name, ask, d) == wakeSent
+}
+
+func (h *wakeHelper) process(peer wire.Key, name string, ask wire.Wake, d *node.WakeDelivery) (result wakeOutcome) {
 	if !h.mu.TryLock() {
 		return wakeDenied
 	}
@@ -171,12 +181,26 @@ func (h *wakeHelper) attempt(peer wire.Key, name string, ask wire.Wake) (result 
 	if !h.store.state.allows(event) {
 		return wakeDenied
 	}
-	want.Binding = h.io.current(r.parties)
+	current := func(p wire.WakeParties) [32]byte {
+		if d != nil {
+			return d.Current(p)
+		}
+		if h.io.current == nil {
+			return [32]byte{}
+		}
+		return h.io.current(p)
+	}
+	want.Binding = current(r.parties)
 	if want.Binding == [32]byte{} {
 		return wakeDenied
 	}
 	rand.Read(want.Nonce[:])
-	packet := h.io.exchange(h.server.Seal(wire.TypeWakeRedeem, want.Body()))
+	var packet []byte
+	if d != nil {
+		packet = d.Redeem(want)
+	} else {
+		packet = h.io.exchange(h.server.Seal(wire.TypeWakeRedeem, want.Body()))
+	}
 	if len(packet) > 512 {
 		return wakeDenied
 	}
@@ -187,13 +211,16 @@ func (h *wakeHelper) attempt(peer wire.Key, name string, ask wire.Wake) (result 
 		return wakeDenied
 	}
 	live := func() bool {
-		if !h.io.ethernet(r.port) || h.io.current(r.parties) != want.Binding {
+		if !h.io.ethernet(r.port) || current(r.parties) != want.Binding {
 			return false
 		}
 		now, ok := h.sample()
 		return ok && now.Sub(start) < 2*time.Second && now.Round(0).Sub(start.Round(0)) < 2*time.Second
 	}
 	if !live() || !h.store.consume(event) || !live() {
+		return wakeDenied
+	}
+	if d != nil && (!d.Accept() || !live()) {
 		return wakeDenied
 	}
 	if !h.io.write(r.frame()) {
