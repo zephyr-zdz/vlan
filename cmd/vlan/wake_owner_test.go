@@ -19,7 +19,7 @@ import (
 )
 
 func TestWakeOwnerArgs(t *testing.T) {
-	if out, err := cli(t, "help", "wake"); err != "" || !strings.Contains(out, "unavailable in this build") {
+	if out, err := cli(t, "help", "wake"); err != "" || !strings.Contains(out, "started with -wake") {
 		t.Fatal("missing warning")
 	}
 	for _, args := range [][]string{{}, {"../private"}, {"private", "extra"}, {"-audit", "private"}, {"-audit=false", "private"}, {"-config=private"}, {"Private"}} {

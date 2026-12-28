@@ -22,7 +22,7 @@ type wakeRequester interface {
 
 // Run separately from node service, only for an activated requester.
 // The directory is dedicated to this control. Never use the status path,
-// helper ledger or a client-selected path. No production startup yet.
+// helper ledger or a client-selected path.
 func serveWakeOwner(ctx context.Context, dir string, n wakeRequester) error {
 	if !wakePrivate(dir) || n == nil || ctx.Err() != nil || os.Getuid() != os.Geteuid() {
 		return errWakeOwner

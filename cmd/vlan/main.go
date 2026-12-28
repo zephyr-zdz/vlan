@@ -265,6 +265,10 @@ func listen(address string) (*net.UDPConn, error) {
 }
 
 func runServer(ctx context.Context, path string, log *slog.Logger) error {
+	return runConfiguredServer(ctx, path, log, false)
+}
+
+func runConfiguredServer(ctx context.Context, path string, log *slog.Logger, wake bool) error {
 	config := serverConfig{Listen: ":" + defaultPort}
 	if err := loadConfig(path, &config); err != nil {
 		return err
@@ -273,7 +277,8 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	server, err := coord.New(id, config.coord(), log)
+	settings := config.wakeCoordinator(wake)
+	server, err := coord.New(id, settings, log)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
@@ -281,7 +286,7 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if len(config.WakeRules) > 0 {
+	if len(config.WakeRules) > 0 && len(settings.WakeRules) == 0 {
 		log.Warn(wakeInactive)
 	}
 	if closeStatus, err := serveMembership(memberServer(path), server.Membership); err == nil {
@@ -309,10 +314,10 @@ func recheckPaths(n *node.Node, withdraw func(), reason underlay.NetworkChange) 
 }
 
 func runNode(ctx context.Context, path string, socketUser int, log *slog.Logger) error {
-	return runNodeWithProtocols(ctx, path, socketUser, log, nil)
+	return runNodeWithProtocols(ctx, path, socketUser, log, nil, wakePlatform{})
 }
 
-func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log *slog.Logger, order []string) error {
+func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log *slog.Logger, order []string, wake wakePlatform) error {
 	config := nodeConfig{Listen: ":0"}
 	if err := loadConfig(path, &config); err != nil {
 		return err
@@ -329,9 +334,6 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 	}
 	if err := config.checkWakeIdentity(id); err != nil {
 		return err
-	}
-	if config.WakeRequester != nil || config.WakeHelper != nil {
-		log.Warn(wakeInactive)
 	}
 	if config.NoDiscovery && len(config.Services) > 0 {
 		log.Warn("no_discovery disables only automatic discovery. Other devices still see the configured services. Remove services to stop advertising them.")
@@ -422,6 +424,14 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 	}
 	ledger, closeBudget := attachBudget(&nodeSettings, state, config)
 	defer closeBudget()
+	w := wake.attach(ctx, config, id)
+	if w.close != nil {
+		defer w.close()
+	}
+	nodeSettings.Wake = w.config
+	if w.config == nil && (config.WakeRequester != nil || config.WakeHelper != nil) {
+		log.Warn(wakeInactive)
+	}
 	n, err = node.New(nodeSettings)
 	if err != nil {
 		return err
@@ -468,6 +478,9 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 		func() error { way.Run(ctx); return nil },
 		func() error { return control.Serve(ctx, listener, source) },
 		func() error { return n.Run(ctx, conn) },
+	}
+	if w.control != nil {
+		parts = append(parts, func() error { return w.run(ctx, n, log) })
 	}
 	if ledger != "" {
 		parts = append(parts, func() error {

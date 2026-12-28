@@ -66,8 +66,8 @@ func groups() []group {
 				details: "For the owner of the installed node with wake_helper configured. No path options.\n" +
 					"Never resets an existing slot. This does not enable wake requests or delivery."},
 			{name: "wake", args: "ALIAS | -audit", maxArgs: 1, setup: wakeCommand,
-				summary: "request a named wake as the Linux requester owner (inactive)",
-				details: "Example: vlan wake desktop. Requires an activated requester, unavailable in this build.\n" +
+				summary: "request a named wake as the Linux requester owner",
+				details: "Example: vlan wake desktop. Requires a running Linux requester started with -wake.\n" +
 					"Exit 0 for a confirmed helper write or a successful audit read. No result proves boot."},
 			{name: "relay init", summary: "initialize the configured local relay budget once", setup: initBudgetCommand,
 				details: "Set relay_budget.network and relay_budget.bytes_per_utc_hour first (minimum 2132).\n" +
@@ -311,6 +311,7 @@ func commandHelp(c command, out io.Writer) error {
 
 func runCommand(flags *flag.FlagSet, role service.Role) runner {
 	config := flags.String("config", string(role)+".json", "configuration `FILE` (default: "+string(role)+".json)")
+	wake := flags.Bool("wake", false, "opt in to configured Linux wake rules (see docs/wake-helper.md)")
 	verbose := flags.Bool("v", false, "log more details")
 	logTo := flags.String("log", "", "log to `FILE` instead of the terminal")
 	socketUser := -1
@@ -348,12 +349,18 @@ func runCommand(flags *flag.FlagSet, role service.Role) runner {
 		}
 		log := slog.New(slog.NewTextHandler(target, options))
 		var err error
+		var platform wakePlatform
+		if *wake {
+			platform = nativeWake()
+			if !platform.trusted(*config, string(role)) {
+				log.Warn("wake unavailable: requires a supported private installation")
+				platform = wakePlatform{}
+			}
+		}
 		if role == service.Server {
-			err = runServer(ctx, *config, log)
-		} else if *protocols == nil {
-			err = runNode(ctx, *config, socketUser, log)
+			err = runConfiguredServer(ctx, *config, log, platform.owner != nil)
 		} else {
-			err = runNodeWithProtocols(ctx, *config, socketUser, log, *protocols)
+			err = runNodeWithProtocols(ctx, *config, socketUser, log, *protocols, platform)
 		}
 		if err != nil && *logTo != "" {
 			log.Error("stopped", "err", err)

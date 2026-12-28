@@ -22,6 +22,8 @@ routed. The default route and DNS settings stay as they are.
 | `vlan-ui` | Optional graphical front end, for macOS and Windows, where the installers and updates include it; it also builds on Linux. |
 | `VLAN.app` | The same front end in a window of its own, for macOS. [Homebrew](#with-homebrew) installs it from the version after v0.9.0 on. You can also [build it](#the-app-for-macos). |
 
+An already authorized Linux setup can opt in to [named unicast Wake-on-LAN](docs/wake-helper.md). It is off by default and has only been tested in simulation.
+
 ## Build
 
 Go 1.27 or later.
