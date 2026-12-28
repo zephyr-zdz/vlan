@@ -101,6 +101,12 @@ func (a GatewayGrant) Valid() bool {
 	return a.life != nil && a.life.check(time.Time{}, 0, false)
 }
 
+// GatewayFor checks the exclusive single-key mode without exposing an
+// identity or accepting a caller-supplied grant.
+func (n *Node) GatewayFor(self, allowed wire.Key) bool {
+	return n.gateway != nil && self == n.cfg.Identity.Public() && len(n.gateway.query.Keys) == 1 && n.gateway.query.Keys[0] == allowed
+}
+
 // GatewayChanged wakes a single consumer to take another snapshot. Done
 // on each old grant is authoritative even if notifications coalesce.
 func (n *Node) GatewayChanged() <-chan struct{} {

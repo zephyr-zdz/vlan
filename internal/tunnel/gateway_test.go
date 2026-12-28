@@ -3,11 +3,14 @@ package tunnel
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,12 +24,15 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-func TestGatewayIdentity(t *testing.T) {
+func TestGatewayIdentity(t *testing.T) { testGatewayIdentity(t, false) }
+func TestGatewayLeases(t *testing.T)   { testGatewayIdentity(t, true) }
+
+func testGatewayIdentity(t *testing.T, real bool) {
 	// n0 is the gateway, n1 is allowed, n2 is denied and n3 sends
 	// TCP from n1's address under its own authenticated WireGuard key.
 	var sim simnet.Network
 	log := slog.New(slog.DiscardHandler)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	var running sync.WaitGroup
 	t.Cleanup(func() { cancel(); running.Wait() })
 	run := func(f func() error) {
@@ -49,25 +55,38 @@ func TestGatewayIdentity(t *testing.T) {
 	for i, id := range ids {
 		cfg.Nodes = append(cfg.Nodes, coord.NodeConfig{Name: fmt.Sprint("n", i), PublicKey: id.Public(), IP: addr(fmt.Sprintf("10.77.0.%d", i+2))})
 	}
+	allowed := ids[1].Public()
+	if real {
+		cfg.GatewayTargets = map[wire.Key][]wire.Key{ids[0].Public(): {allowed}}
+	}
 	s, err := coord.New(server, cfg, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Out-of-band lease issued directly by this fixture's coordinator.
-	// The gateway has no access to the issuing context's cancel function.
-	live, revoke := context.WithTimeout(ctx, 25*time.Second)
+	// Only the original multi-peer proof uses the fixture lifetime as
+	// its authority. The single-peer path uses grants from the network.
+	duration := 25 * time.Second
+	if real {
+		duration = 55 * time.Second
+	}
+	live, revoke := context.WithTimeout(ctx, duration)
 	defer revoke()
 	run(func() error {
 		defer revoke()
 		return s.Serve(live, sim.Host(serverAddr.Addr().String(), simnet.Open))
 	})
 	local := netip.AddrPortFrom(cfg.Nodes[0].IP, 631)
-	allowed := ids[1].Public()
-	g, err := (gatewayLease{live, cfg}).guard(ids[0].Public(), allowed, local)
-	if err != nil {
-		t.Fatal(err)
+	var owner gateway
+	var g *memberGuard
+	if !real {
+		g, err = (gatewayLease{live, cfg}).guard(ids[0].Public(), allowed, local)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	var admitted, served atomic.Int64
+	var recovered atomic.Bool
+	resumed := make(chan struct{}, gatewaySlots)
 	pending := make(chan struct{})
 	drained := make(chan struct{})
 	active := make(chan struct{})
@@ -85,6 +104,11 @@ func TestGatewayIdentity(t *testing.T) {
 			return nil
 		},
 		serve: func(c context.Context, k wire.Key, conn net.Conn) {
+			if recovered.Load() {
+				resumed <- struct{}{}
+				_, _ = io.Copy(conn, conn)
+				return
+			}
 			if served.Add(1) != 1 || k != allowed {
 				t.Error("unexpected session")
 				return
@@ -96,8 +120,10 @@ func TestGatewayIdentity(t *testing.T) {
 	}
 	var nodes [4]*node.Node
 	var clients [4]*userspace.Stack
-	var encrypted [4]atomic.Int64
-	ready, ended := make(chan struct{}), make(chan struct{})
+	var encrypted, attempts [4]atomic.Int64
+	captured := make(chan []byte, 1)
+	setup := make(chan struct{}, 3)
+	ended := make(chan struct{})
 	for i, id := range ids {
 		var data *Tunnel
 		if i != 0 {
@@ -110,10 +136,18 @@ func TestGatewayIdentity(t *testing.T) {
 				if i == 3 {
 					ip = cfg.Nodes[1].IP
 				}
-				return stack.Configure(ip, network)
+				err := stack.Configure(ip, network)
+				if err == nil {
+					setup <- struct{}{}
+				}
+				return err
 			}, log)
 		}
-		n, err := node.New(node.Config{Identity: id, ServerKey: server.Public(), Log: log,
+		var keys []wire.Key
+		if real && i == 0 {
+			keys = []wire.Key{allowed}
+		}
+		n, err := node.New(node.Config{GatewayKeys: keys, Identity: id, ServerKey: server.Public(), Log: log,
 			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{serverAddr}, nil },
 			LocalEndpoints: func(netip.Prefix) []netip.AddrPort { return nil },
 			OnTunnel: func(msg []byte, from node.Source) {
@@ -121,14 +155,25 @@ func TestGatewayIdentity(t *testing.T) {
 					data.Deliver(msg, from)
 					return
 				}
-				if len(msg) > 32 && msg[0] == 4 && from.Addr.Addr().Is4() {
+				if len(msg) > 32 && from.Addr.Addr().Is4() {
 					j := int(from.Addr.Addr().As4()[3]) - 1
 					if j > 0 && j < len(encrypted) {
-						encrypted[j].Add(1)
+						attempts[j].Add(1)
+						if msg[0] == 4 {
+							encrypted[j].Add(1)
+							if real && j == 1 && served.Load() > 0 {
+								select {
+								case captured <- append([]byte(nil), msg...):
+								default:
+								}
+							}
+						}
 					}
-					from = node.Source{Origin: allowed} // deliberately misleading for n2 and n3
+					if msg[0] == 4 {
+						from = node.Source{Origin: allowed}
+					} // deliberately misleading for n2 and n3
 				}
-				g.bind.deliver(msg, from)
+				owner.deliver(msg, from)
 			},
 		})
 		if err != nil {
@@ -138,7 +183,13 @@ func TestGatewayIdentity(t *testing.T) {
 		conn := sim.Host(fmt.Sprintf("198.51.100.%d", i+1), simnet.Open)
 		run(func() error { return n.Run(ctx, conn) })
 		if i == 0 {
-			run(func() error { defer close(ended); return g.run(id, n, handler, ready) })
+			run(func() error {
+				defer close(ended)
+				if real {
+					return owner.run(ctx, id, n, allowed, local, handler)
+				}
+				return g.run(id, n, handler, live.Done(), &owner)
+			})
 		} else {
 			run(func() error { return data.Run(ctx, n) })
 		}
@@ -151,7 +202,31 @@ func TestGatewayIdentity(t *testing.T) {
 			t.Fatal("gateway transition timed out")
 		}
 	}
-	await(ready)
+	waitGuard := func() *memberGuard {
+		t.Helper()
+		for live.Err() == nil {
+			if next := owner.current.Load(); next != nil && next.valid() {
+				return next
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("no live generation")
+		return nil
+	}
+	g = waitGuard()
+	if real {
+		duplicate := New(ids[0], newFakeTUN(), nil, log)
+		if err := duplicate.Run(ctx, nodes[0]); err != errDeviceBusy {
+			t.Fatal("concurrent device was not rejected")
+		}
+		var other gateway
+		if nodes[0].GatewayFor(ids[2].Public(), allowed) || nodes[0].GatewayFor(ids[0].Public(), ids[2].Public()) || nodes[1].GatewayFor(ids[1].Public(), allowed) {
+			t.Fatal("gateway accepted a wrong identity or policy")
+		}
+		if err := other.run(ctx, ids[0], nodes[0], allowed, local, handler); err != errDeviceBusy {
+			t.Fatal("second owner was not rejected")
+		}
+	}
 	for _, n := range nodes {
 		for len(n.Reachable()) < len(nodes)-1 {
 			select {
@@ -160,6 +235,9 @@ func TestGatewayIdentity(t *testing.T) {
 				t.Fatal("mesh not ready")
 			}
 		}
+	}
+	for range 3 {
+		await(setup)
 	}
 	for _, i := range []int{2, 3, 1} {
 		to := local
@@ -173,7 +251,9 @@ func TestGatewayIdentity(t *testing.T) {
 			c.Close()
 			t.Fatal("denied connection succeeded")
 		}
-		if encrypted[i].Load() == 0 || g.injected.Load() != 0 || admitted.Load() != 0 {
+		// Only the original multi-peer fixture permits denied keys to
+		// handshake. The real single-peer device drops them even earlier.
+		if attempts[i].Load() == 0 || ((!real || i == 1) && encrypted[i].Load() == 0) || g.injected.Load() != 0 || admitted.Load() != 0 {
 			t.Fatalf("n%d: expected encrypted data and no injection or admission", i)
 		}
 	}
@@ -196,6 +276,19 @@ func TestGatewayIdentity(t *testing.T) {
 	if _, err := io.ReadFull(a, reply[:]); err != nil || string(reply[:]) != "ok" {
 		t.Fatal("no authenticated echo")
 	}
+	if real {
+		time.Sleep(6 * time.Second)
+		if owner.current.Load() != g {
+			t.Fatal("stable renewal rotated device")
+		}
+		a.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := a.Write([]byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(a, reply[:]); err != nil || string(reply[:]) != "ok" {
+			t.Fatal("session lost during renewal")
+		}
+	}
 	b := open()
 	defer b.Close()
 	await(pending)
@@ -205,11 +298,65 @@ func TestGatewayIdentity(t *testing.T) {
 	if !g.valid() {
 		t.Fatal("lease expired before revocation")
 	}
-	revoke()
-	await(drained)
+	if real {
+		select {
+		case <-drained:
+		case <-time.After(16 * time.Second):
+			t.Fatal("lease did not expire")
+		}
+		sim.SetDrop(nil)
+		nodes[0].Moved()
+		next := waitGuard()
+		if next == g || next.bind == g.bind {
+			t.Fatal("reused revoked generation")
+		}
+		select {
+		case old := <-captured:
+			owner.deliver(old, node.Source{Origin: allowed})
+		default:
+			t.Fatal("no encrypted data captured")
+		}
+		time.Sleep(200 * time.Millisecond)
+		if next.injected.Load() != 0 || admitted.Load() != 2 {
+			t.Fatal("replayed old data")
+		}
+		recovered.Store(true)
+		for range gatewaySlots {
+			dial, stop := context.WithTimeout(ctx, 5*time.Second)
+			c, err := clients[1].Dial(dial, local)
+			stop()
+			if err != nil {
+				t.Fatalf("fresh session after reapproval: %v", err)
+			}
+			defer c.Close()
+			await(resumed)
+			conn := c.(net.Conn)
+			conn.SetDeadline(time.Now().Add(3 * time.Second))
+			if _, err := conn.Write([]byte("go")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(conn, reply[:]); err != nil || string(reply[:]) != "go" {
+				t.Fatal("missing fresh echo")
+			}
+		}
+		overflow := open()
+		defer overflow.Close()
+		overflow.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := overflow.Read(reply[:]); err == nil || errors.Is(err, os.ErrDeadlineExceeded) || admitted.Load() != 2+gatewaySlots {
+			t.Fatal("session limit bypassed")
+		}
+		cancel()
+	} else {
+		revoke()
+		await(drained)
+	}
 	await(ended)
 	_, _, known := nodes[0].Members()
-	if known[allowed] != g.peer || served.Load() != 1 || admitted.Load() != 2 || g.valid() {
+	want := int64(2)
+	if real {
+		want += gatewaySlots
+	}
+	if known[allowed] != g.peer || served.Load() != 1 || admitted.Load() != want || g.valid() {
 		t.Fatal("revoked generation remained active")
 	}
 }
@@ -271,7 +418,11 @@ func TestGatewayRoster(t *testing.T) {
 		binary.BigEndian.PutUint16(packet[2:], 40)
 		copy(packet[12:], a.IP.AsSlice())
 		copy(packet[16:], local.Addr().AsSlice())
+		binary.BigEndian.PutUint16(packet[20:], 1000)
 		binary.BigEndian.PutUint16(packet[22:], local.Port())
+		packet[32] = 5 << 4
+		packet[8], packet[33] = 64, 2
+		fixChecksums(packet)
 		if old.bind == fresh.bind || old.bind.inbox == fresh.bind.inbox {
 			t.Fatal("inherited queued WireGuard messages")
 		}
@@ -285,4 +436,53 @@ func TestGatewayRoster(t *testing.T) {
 			t.Fatal("wrong generation accepted packet")
 		}
 	})
+}
+
+func fixChecksums(b []byte) {
+	clear(b[10:12])
+	clear(b[36:38])
+	binary.BigEndian.PutUint16(b[10:], ^sum(0, b[:20]))
+	binary.BigEndian.PutUint16(b[36:], ^tcpSum(b))
+}
+
+func TestGatewayPackets(t *testing.T) {
+	g := &memberGuard{local: netip.MustParseAddrPort("10.77.0.2:631"), peer: addr("10.77.0.3"), ctx: t.Context(), live: func() bool { return true }}
+	packet := make([]byte, 41)
+	packet[0], packet[8], packet[9], packet[32], packet[33], packet[40] = 0x45, 64, 6, 0x50, 0x18, 7
+	binary.BigEndian.PutUint16(packet[2:], 41)
+	copy(packet[12:], g.peer.AsSlice())
+	copy(packet[16:], g.local.Addr().AsSlice())
+	binary.BigEndian.PutUint16(packet[20:], 12345)
+	binary.BigEndian.PutUint16(packet[22:], 631)
+	fixChecksums(packet)
+	if !g.accepts(packet) {
+		t.Fatal("odd-length segment rejected")
+	}
+	for i := range packet {
+		if g.accepts(packet[:i]) {
+			t.Fatal("accepted truncated packet")
+		}
+	}
+	// Recompute both checksums so each structural rejection stands alone.
+	for _, bad := range [][2]byte{{0, 0x46}, {0, 0x65}, {3, 40}, {6, 0x20}, {6, 0x80}, {7, 1}, {9, 17}, {15, 4}, {19, 3}, {23, 2}, {32, 0x40}, {32, 0x60}} {
+		b := slices.Clone(packet)
+		b[bad[0]] = bad[1]
+		fixChecksums(b)
+		if g.accepts(b) {
+			t.Fatalf("accepted mutation %v", bad)
+		}
+	}
+	for _, i := range []int{10, 36, 40} {
+		b := slices.Clone(packet)
+		b[i] ^= 1
+		if g.accepts(b) {
+			t.Fatal("invalid checksum")
+		}
+	}
+	d := gatewayIngress{newFakeTUN(), g}
+	for _, offset := range []int{-1, 42} {
+		if _, err := d.Write([][]byte{packet}, offset); err != nil || g.injected.Load() != 0 {
+			t.Fatal("invalid offset")
+		}
+	}
 }

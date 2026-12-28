@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"strings"
+	"sync"
 
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
@@ -41,8 +42,20 @@ func New(id *wire.Identity, device tun.Device, configure func(netip.Addr, netip.
 // Deliver accepts a WireGuard message; use it as node.Config.OnTunnel.
 func (t *Tunnel) Deliver(message []byte, from node.Source) { t.bind.deliver(message, from) }
 
+// Both tunnel modes reserve the public identity until device shutdown.
+var devices sync.Map
+
+var errDeviceBusy = errors.New("a WireGuard device already owns this identity")
+
 // Run operates the tunnel until ctx is cancelled.
 func (t *Tunnel) Run(ctx context.Context, n *node.Node) error {
+	if owner, busy := devices.LoadOrStore(t.id.Public(), t); busy {
+		if owner != t {
+			t.device.Close()
+		}
+		return errDeviceBusy
+	}
+	defer devices.Delete(t.id.Public())
 	t.bind.node = n
 	lan := newLAN(t.device, n.Reachable)
 	wg := device.NewDevice(lan, t.bind, &device.Logger{
