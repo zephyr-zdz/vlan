@@ -44,7 +44,7 @@ func TestWakeTransport(t *testing.T) {
 	for _, test := range []string{
 		"return", "asleep", "no helper", "loss", "failed", "cancel", "revoke", "blocked", "duplicate", "legacy",
 		"forged", "relay", "mismatch", "no ack", "wrong ack", "shutdown", "restart", "old helper", "alias", "late",
-		"interrupt", "target mismatch", "reorder",
+		"interrupt", "target mismatch", "reorder", "late observed", "duplicate written", "renewal", "stale nonce",
 	} {
 		t.Run(test, func(t *testing.T) {
 			l := newWakeLab(t)
@@ -84,13 +84,38 @@ func runWakeLab(t *testing.T, l *wakeLab, test string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := sim.Host(server.Addr().String(), simnet.Open)
+	var writes, requests, fault atomic.Int32
+	host := wakeSocket{Host: sim.Host(server.Addr().String(), simnet.Open)}
+	if test == "late observed" || test == "renewal" || test == "stale nonce" {
+		begin := time.Now()
+		rx, _ := requester.Channel(l.server.Public())
+		host.filter = func(p []byte) []byte {
+			kind, body, err := rx.Open(p)
+			if err == nil && test == "stale nonce" && kind == wire.TypeWakeObserved {
+				q, _ := wire.ParseWake(body)
+				q.Nonce[0]--
+				tx, _ := l.server.Channel(requester.Public())
+				sim.Inject(server, netip.MustParseAddrPort("198.51.100.1:1000"), tx.Seal(kind, q.Body()))
+				fault.Add(1)
+			}
+			delay := test == "late observed" && kind == wire.TypeWakeObserved ||
+				test == "renewal" && kind == wire.TypeRegistered && time.Since(begin) >= 25*time.Second
+			if err == nil && delay && fault.CompareAndSwap(0, 1) {
+				packet := append([]byte(nil), p...)
+				wg.Go(func() {
+					time.Sleep(1500 * time.Millisecond)
+					sim.Inject(server, netip.MustParseAddrPort("198.51.100.1:1000"), packet)
+				})
+				return nil
+			}
+			return p
+		}
+	}
 	wg.Go(func() {
 		if err := s.Serve(ctx, host); err != nil {
 			t.Error(err)
 		}
 	})
-	var writes, requests, fault atomic.Int32
 	var saved []byte
 	call, stop := context.WithCancel(ctx)
 	defer stop()
@@ -132,6 +157,13 @@ func runWakeLab(t *testing.T, l *wakeLab, test string) {
 				}
 				<-step.Done()
 				return false
+			}
+			if id == l.self && to != server && test == "duplicate written" {
+				rx, _ := requester.Channel(l.self.Public())
+				if kind, _, err := rx.Open(p); err == nil && kind == wire.TypeWakeWritten {
+					fault.Add(1)
+					sock.WriteToUDPAddrPort(p, to)
+				}
 			}
 			if id == l.self && to != server && test == "reorder" {
 				// An authenticated Written before Accepted cannot advance the call.
@@ -227,16 +259,25 @@ func runWakeLab(t *testing.T, l *wakeLab, test string) {
 	if test == "cancel" {
 		stop()
 	}
+	if test == "renewal" {
+		time.Sleep(600 * time.Millisecond)
+	}
 	result := make(chan node.WakeProgress, 1)
 	wg.Go(func() { result <- client.RequestWake(call, r.name) })
+	if test == "duplicate written" || test == "late observed" {
+		time.Sleep(time.Second)
+		start(target, "198.51.100.3", nil)
+	}
 	time.Sleep(3 * time.Second)
 	synctest.Wait()
 	want, count := node.WakeUnconfirmed, int32(0)
 	switch test {
-	case "return", "duplicate":
+	case "duplicate written":
+		want, count = node.WakeObserved, 1
+	case "return", "duplicate", "stale nonce":
 		want, count = node.WakeObserved, 1
 		start(target, "198.51.100.3", nil)
-	case "late":
+	case "late", "renewal":
 		want, count = node.WakeObserved, 1
 		time.Sleep(32 * time.Second)
 		start(target, "198.51.100.3", nil)
@@ -257,16 +298,10 @@ func runWakeLab(t *testing.T, l *wakeLab, test string) {
 		want, count = node.WakeWritten, 1
 		start(target, "198.51.100.3", nil)
 		time.Sleep(time.Second)
-	case "asleep":
+	case "asleep", "late observed": // The coordinator attempts Observed only once.
 		want, count = node.WakeWritten, 1
 	case "failed":
 		want, count = node.WakeAccepted, 1
-	}
-	switch test {
-	case "forged", "relay", "alias", "mismatch", "blocked", "shutdown", "wrong ack", "reorder", "interrupt", "target mismatch":
-		if fault.Load() == 0 {
-			t.Fatal("fault not exercised")
-		}
 	}
 	select {
 	case got := <-result:
@@ -275,5 +310,11 @@ func runWakeLab(t *testing.T, l *wakeLab, test string) {
 		}
 	case <-time.After(91 * time.Second):
 		t.Fatal("request stuck")
+	}
+	switch test {
+	case "forged", "relay", "alias", "mismatch", "blocked", "shutdown", "wrong ack", "reorder", "interrupt", "target mismatch", "late observed", "duplicate written", "renewal", "stale nonce":
+		if fault.Load() == 0 {
+			t.Fatal("fault not exercised")
+		}
 	}
 }

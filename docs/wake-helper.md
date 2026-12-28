@@ -97,7 +97,11 @@ Writes must honor cancellation and a 250 ms deadline. Coordinator exchanges
 have one second, Ack has 500 ms, helper processing has two seconds and
 request setup has five seconds. Only Check polls again, at most 45 times
 with increasing nonces and at least 1.2 seconds between attempts, within
-90 seconds overall. Lost registration or lock contention may end a call
-early. No helper callback runs under the node lock. The helper worker is
+90 seconds overall. Each step discards queued leftovers before sending
+and checks up to eight replies within its deadline. A late one-shot
+Observed cannot confirm a later poll. Observation skips ticks during
+periodic registration until a new checked binding is available. A binding
+reset or lock contention may end the call early. No helper callback runs
+under the node lock. The helper worker is
 joined during shutdown. Local filesystem sync and future adapter callbacks
 must finish before shutdown can complete.

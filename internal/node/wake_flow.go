@@ -55,8 +55,14 @@ func (n *Node) RequestWake(ctx context.Context, alias string) WakeProgress {
 			return stage
 		}
 		b := w.binding
+		// Only observation may span a periodic registration. Never
+		// send while unbound or renew after a reset of the epoch.
+		renewing := b == (wakeBinding{}) && w.epoch == c.epoch && n.running && !n.restored
 		valid := c.valid(time.Now())
 		n.mu.Unlock()
+		if renewing {
+			continue
+		}
 		if !valid {
 			return stage
 		}
@@ -83,32 +89,26 @@ func (c *wakeCall) request(ctx context.Context) (WakeProgress, wire.Wake) {
 		return WakeUnconfirmed, wire.Wake{}
 	}
 	body := append(append(q.Request[:], q.Ticket[:]...), c.alias...)
-	stage := WakeUnconfirmed
-	if c.send(setup, c.b, wire.TypeWakeAsk, body, true) {
-		for {
-			select {
-			case <-setup.Done():
-				return stage, wire.Wake{}
-			case r := <-c.replies:
-				if !c.current(c.b) || setup.Err() != nil || grantRemaining(c.start, 5*time.Second, time.Now()) <= 0 {
-					return stage, wire.Wake{}
-				}
-				switch {
-				case stage == WakeUnconfirmed && r.kind == wire.TypeWakeAccepted && len(r.body) == 32:
-					stage = WakeAccepted
-					if !c.send(setup, c.b, wire.TypeWakeAck, r.body, true) {
-						return stage, wire.Wake{}
-					}
-				case stage == WakeAccepted && r.kind == wire.TypeWakeWritten && len(r.body) == 32 && [16]byte(r.body[16:]) != [16]byte{}:
-					q.Permit = [16]byte(r.body[16:])
-					return WakeWritten, q
-				default:
-					return stage, wire.Wake{}
-				}
-			}
-		}
+	if !c.send(setup, c.b, wire.TypeWakeAsk, body, true) {
+		return WakeUnconfirmed, wire.Wake{}
 	}
-	return stage, wire.Wake{}
+	peerReply := func(kind wire.Type) (wakeReply, bool) {
+		r, ok := c.receive(setup, kind, func(b []byte) bool { return len(b) == 32 })
+		return r, ok && c.current(c.b) && setup.Err() == nil && grantRemaining(c.start, 5*time.Second, time.Now()) > 0
+	}
+	accepted, ok := peerReply(wire.TypeWakeAccepted)
+	if !ok {
+		return WakeUnconfirmed, wire.Wake{}
+	}
+	if !c.send(setup, c.b, wire.TypeWakeAck, accepted.body, true) {
+		return WakeAccepted, wire.Wake{}
+	}
+	written, ok := peerReply(wire.TypeWakeWritten)
+	if !ok || [16]byte(written.body[16:]) == [16]byte{} {
+		return WakeAccepted, wire.Wake{}
+	}
+	q.Permit = [16]byte(written.body[16:])
+	return WakeWritten, q
 }
 
 // WakeDelivery belongs to one synchronous policy invocation. The policy
@@ -156,13 +156,9 @@ func (d *WakeDelivery) Accept() bool {
 	if !c.send(step, c.b, wire.TypeWakeAccepted, challenge, true) {
 		return false
 	}
-	select {
-	case <-step.Done():
-		return false
-	case r := <-c.replies:
-		d.accepted = r.kind == wire.TypeWakeAck && bytes.Equal(challenge, r.body) && d.Current(c.ask.WakeParties) == c.b.digest && step.Err() == nil
-		return d.accepted
-	}
+	_, ok := c.receive(step, wire.TypeWakeAck, func(b []byte) bool { return bytes.Equal(challenge, b) })
+	d.accepted = ok && d.Current(c.ask.WakeParties) == c.b.digest && step.Err() == nil
+	return d.accepted
 }
 
 func (n *Node) serveWake(ctx context.Context) {

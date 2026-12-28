@@ -174,7 +174,7 @@ func (n *Node) wakeResponse(typ wire.Type, src netip.AddrPort, p *peer, body, pa
 		return
 	}
 	if typ == wire.TypeWakeAsk {
-		if w.deliver == nil || len(body) < 33 || len(body) > 64 {
+		if w.deliver == nil || len(body) < 33 || len(body) > 64 || [16]byte(body) == [16]byte{} || [16]byte(body[16:]) == [16]byte{} {
 			return
 		}
 		c := n.startWake(string(body[32:]), p)
@@ -207,6 +207,11 @@ func (n *Node) wakeResponse(typ wire.Type, src netip.AddrPort, p *peer, body, pa
 }
 
 func (c *wakeCall) send(ctx context.Context, b wakeBinding, typ wire.Type, body []byte, peer bool) bool {
+	// No reply to this step can precede its request. Drain only the
+	// queued snapshot, even under a continuous stream of duplicates.
+	for range len(c.replies) {
+		<-c.replies
+	}
 	if !c.current(b) || ctx.Err() != nil {
 		return false
 	}
@@ -219,26 +224,40 @@ func (c *wakeCall) send(ctx context.Context, b wakeBinding, typ wire.Type, body 
 	return c.writer.WriteWake(write, ch.Seal(typ, body), to) && write.Err() == nil && c.run.Err() == nil
 }
 
-// Every hop has its own deadline. Reordering, loss or unrelated replies
-// fail closed. The server never reissues a lost permit.
+// Ignore delayed or duplicated replies within the original deadline.
+// Bound work even if an authenticated sender floods this operation.
+func (c *wakeCall) receive(ctx context.Context, kind wire.Type, match func([]byte) bool) (wakeReply, bool) {
+	for range 8 {
+		select {
+		case <-ctx.Done():
+			return wakeReply{}, false
+		case <-c.run.Done():
+			return wakeReply{}, false
+		case r := <-c.replies:
+			if r.kind == kind && match(r.body) && ctx.Err() == nil {
+				return r, true
+			}
+		}
+	}
+	return wakeReply{}, false
+}
+
 func (c *wakeCall) exchange(ctx context.Context, b wakeBinding, kind, expect wire.Type, q wire.Wake) (wire.Wake, []byte) {
 	step, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if c.send(step, b, kind, q.Body(), false) {
-		select {
-		case <-step.Done():
-		case <-c.run.Done():
-		case r := <-c.replies:
-			got, ok := wire.ParseWake(r.body)
+		r, ok := c.receive(step, expect, func(body []byte) bool {
+			got, valid := wire.ParseWake(body)
 			if expect == wire.TypeWakeChallenge {
 				q.Ticket = got.Ticket
 			}
 			if expect == wire.TypeWakePermit {
 				q.Permit = got.Permit
 			}
-			if ok && r.kind == expect && got == q && got.Ticket != [16]byte{} && c.current(b) && step.Err() == nil {
-				return got, r.packet
-			}
+			return valid && got == q && got.Ticket != [16]byte{}
+		})
+		if ok && c.current(b) && step.Err() == nil {
+			return q, r.packet
 		}
 	}
 	return wire.Wake{}, nil
