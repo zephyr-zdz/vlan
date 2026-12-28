@@ -56,6 +56,15 @@ func (a *allowlistTest) handler(t *testing.T, keys []wire.Key) gatewayHandler {
 	}
 }
 
+func guardJoined(m *memberGuard) bool {
+	select {
+	case <-m.joined:
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *allowlistTest) exercise(t *testing.T, ctx context.Context, sim *simnet.Network, owner *gateway, keys []wire.Key, clients [4]*userspace.Stack, server *wire.Channel, local netip.AddrPort, denied *atomic.Int64) {
 	t.Helper()
 	lookup := func(i int) *memberGuard {
@@ -130,8 +139,12 @@ func (a *allowlistTest) exercise(t *testing.T, ctx context.Context, sim *simnet.
 		probe(two, 2)
 		time.Sleep(200 * time.Millisecond)
 	}
-	if lookup(1) != old || lookup(2) != stable || owner.current.Load() != d {
-		t.Fatal("renewal replaced transport or stack")
+	if owner.current.Load() != d {
+		t.Fatal("renewal replaced transport")
+	}
+	renewed := d.table()
+	if renewed[keys[0]] != old || renewed[keys[1]] != stable {
+		t.Fatalf("renewal replaced guard: first=%t second=%t", renewed[keys[0]] != old, renewed[keys[1]] != stable)
 	}
 	a.pending.Store(true)
 	pending := dial(1)
@@ -156,14 +169,43 @@ func (a *allowlistTest) exercise(t *testing.T, ctx context.Context, sim *simnet.
 		t.Fatal("workers survived retirement")
 	}
 	wait(func() bool { return lookup(1) == nil })
-	if old.valid() || owner.current.Load() != d || lookup(2) != stable {
-		t.Fatal("wrong grant retired")
+	if old.valid() {
+		t.Fatal("retired grant remains valid")
+	}
+	if owner.current.Load() != d {
+		t.Fatal("partial removal replaced transport")
+	}
+	if d.table()[keys[1]] != stable || !stable.valid() {
+		t.Fatal("partial removal lost healthy grant")
 	}
 	restore()
 	probe(two, 2)
-	wait(func() bool { return lookup(1) != nil })
-	if lookup(1) == old || lookup(2) != stable || owner.current.Load() == d {
-		t.Fatal("unsafe address reuse or lost healthy stack")
+	// Read both members from the same immutable table. A transport
+	// may be visible before its first table, but a missing survivor in
+	// the table that admits the replacement is a failure.
+	var replacement *gatewayDevice
+	var snapshot members
+	wait(func() bool {
+		replacement = owner.current.Load()
+		if replacement == nil {
+			return false
+		}
+		snapshot = replacement.table()
+		return snapshot[keys[0]] != nil
+	})
+
+	freshGuard, survivor := snapshot[keys[0]], snapshot[keys[1]]
+	if freshGuard == old || freshGuard.done == old.done || freshGuard.dev == old.dev {
+		t.Errorf("reapproval reused retired state: guard=%t lease=%t stack=%t", freshGuard == old, freshGuard.done == old.done, freshGuard.dev == old.dev)
+	}
+	if replacement == d {
+		t.Error("reapproval reused the retired transport")
+	}
+	if survivor != stable || !stable.valid() {
+		t.Errorf("healthy guard: present=%t same=%t originalValid=%t originalJoined=%t", survivor != nil, survivor == stable, stable.valid(), guardJoined(stable))
+	}
+	if t.Failed() {
+		t.FailNow()
 	}
 	probe(two, 2)
 	fresh := dial(1)

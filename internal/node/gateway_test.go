@@ -679,3 +679,101 @@ func TestGatewayShortIDCannotAuthorize(t *testing.T) {
 		}
 	})
 }
+
+func (f *grantFixture) reportIP(t *testing.T, seq int64, ip netip.Addr) {
+	t.Helper()
+	p, err := f.channel.SealJSON(wire.TypePeer, wire.Peer{Time: seq, Key: f.cfg.GatewayKeys[0], IP: ip})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.handle(f.addr, p)
+}
+
+// A peer correction can arrive after a refresh was sent but before its
+// authenticated reply. The other member still has an unchanged assignment.
+func TestGatewayPartialWithdrawalDuringRefresh(t *testing.T) {
+	for _, mode := range []string{"restored", "persistent", "timeout", "denied", "reassigned", "expired", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := grants(t, 3)
+				f.bind(t)
+				first := f.ask(t)
+				if mode == "expired" {
+					f.access[1].Seconds = 6
+				}
+				third := f.access[2]
+				f.access[2] = wire.GatewayAccess{}
+				f.handle(f.addr, f.reply(first))
+				old, stable := f.gateway.active[first.Keys[0]], f.gateway.active[first.Keys[1]]
+				if !old.Valid() || !stable.Valid() {
+					t.Fatal("missing initial grants")
+				}
+				time.Sleep(gatewayRefresh)
+				q := f.ask(t)
+				f.access[1].Seconds = 15
+				f.access[2] = third
+				f.reportIP(t, 1, netip.MustParseAddr("10.77.0.99"))
+				revoked(t, old)
+				if mode != "persistent" {
+					f.reportIP(t, 2, old.IP)
+				}
+				switch mode {
+				case "denied":
+					f.access[1] = wire.GatewayAccess{}
+				case "reassigned":
+					f.access[1].IP = old.IP
+					f.access[0] = wire.GatewayAccess{}
+				case "timeout", "missing":
+					time.Sleep(gatewayReply - time.Nanosecond)
+					if !stable.Valid() {
+						t.Fatal("unaffected lease expired early")
+					}
+					time.Sleep(time.Nanosecond)
+					// Let the expiry callback run at the same fake instant.
+					synctest.Wait()
+				case "expired":
+					time.Sleep(time.Second)
+				}
+				reply := f.reply(q)
+				if mode != "missing" {
+					f.handle(f.addr, reply)
+				}
+				switch mode {
+				case "timeout", "missing", "denied", "reassigned", "expired":
+					revoked(t, stable)
+					f.handle(f.addr, reply)
+					if len(f.GatewayGrants()) != 0 {
+						t.Fatal("unconfirmed or replaced grant survived")
+					}
+					return
+				}
+				checkSurvivor := func() {
+					t.Helper()
+					if !stable.Valid() || f.gateway.active[stable.Key].Done != stable.Done {
+						t.Fatal("unchanged generation lost")
+					}
+					if len(f.GatewayGrants()) != 1 {
+						t.Fatal("conflicted refresh admitted a new generation")
+					}
+				}
+				checkSurvivor()
+				time.Sleep(gatewayReply)
+				synctest.Wait()
+				checkSurvivor()
+				time.Sleep(gatewayRefresh - gatewayReply)
+				if mode == "persistent" {
+					f.handle(f.addr, f.reply(f.ask(t)))
+					checkSurvivor()
+					f.reportIP(t, 2, old.IP)
+					time.Sleep(gatewayRefresh)
+				}
+				f.handle(f.addr, f.reply(f.ask(t)))
+				fresh := f.gateway.active[old.Key]
+				if !fresh.Valid() || fresh.Done == old.Done || !stable.Valid() || f.gateway.active[stable.Key].Done != stable.Done || len(f.GatewayGrants()) != 3 {
+					t.Fatal("wrong generations after reapproval")
+				}
+				revoked(t, old)
+			})
+		})
+	}
+}
