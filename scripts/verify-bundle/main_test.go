@@ -17,13 +17,15 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/release"
 )
 
+const commitTime = "build\tvcs.time=2026-01-02T03:04:05Z\n"
+
 // A minimal ELF container for debug/buildinfo.Read. No machine code.
 // Only the embedded Go settings model the different release platforms.
-func testProgram(cmd, system, arch string) []byte {
+func testProgram(cmd, system, arch, stamp string) []byte {
 	const module = "github.com/zephyr-zdz/vlan"
 	mod := "path\t" + module + "/cmd/" + cmd + "\nmod\t" + module + "\tv0.12.0\t\n" +
 		"build\tGOOS=" + system + "\nbuild\tGOARCH=" + arch + "\nbuild\tvcs=git\n" +
-		"build\tvcs.revision=" + strings.Repeat("a", 40) + "\nbuild\tvcs.modified=false\n"
+		"build\tvcs.revision=" + strings.Repeat("a", 40) + "\nbuild\tvcs.modified=false\n" + stamp
 	data := make([]byte, 32)
 	copy(data, "\xff Go buildinf:")
 	data[14], data[15] = 8, 2
@@ -94,6 +96,7 @@ func TestBundle(t *testing.T) {
 	const version = "v0.12.0"
 	const other = "vlan-linux-arm64"
 	for _, test := range []string{"valid", "binary marker", "bad version", "drift", "platform", "command", "revision", "modified", "bad executable",
+		"absent time", "empty time", "zero time", "malformed time", "duplicate time", "UI mismatch", "arch mismatch", "same instant",
 		"app version", "traversal", "duplicate app", "case alias", "file parent", "bad gzip", "extra member", "missing list", "oversize", "wrong version",
 		"renamed", "missing", "extra", "directory", "symlink", "empty", "checksum", "missing signature", "bad signature", "untrusted", "tampered list",
 		"duplicate", "unknown", "invalid path", "ambiguous", "uppercase", "malformed", "partial", "parent dir", "duplicate plist"} {
@@ -105,7 +108,32 @@ vlan-windows-amd64.exe vlan-windows-arm64.exe vlan-ui-darwin-amd64 vlan-ui-darwi
 vlan-ui-windows-amd64.exe vlan-ui-windows-arm64.exe`) {
 				parts := strings.Split(strings.TrimSuffix(name, ".exe"), "-")
 				n := len(parts)
-				files[name] = testProgram(strings.Join(parts[:n-2], "-"), parts[n-2], parts[n-1])
+				stamp := commitTime
+				switch test {
+				case "absent time":
+					stamp = ""
+				case "empty time":
+					stamp = "build\tvcs.time=\n"
+				case "zero time":
+					stamp = "build\tvcs.time=0001-01-01T00:00:00Z\n"
+				case "malformed time":
+					stamp = "build\tvcs.time=2026-02-30T03:04:05Z\n"
+				case "duplicate time":
+					stamp += commitTime
+				case "UI mismatch":
+					if name == "vlan-ui-windows-arm64.exe" {
+						stamp = "build\tvcs.time=2026-01-02T03:04:05.001Z\n"
+					}
+				case "arch mismatch":
+					if parts[n-1] == "arm64" {
+						stamp = "build\tvcs.time=2026-01-02T03:04:06Z\n"
+					}
+				case "same instant":
+					if name == "vlan-ui-darwin-amd64" {
+						stamp = "build\tvcs.time=2026-01-02T12:04:05+09:00\n"
+					}
+				}
+				files[name] = testProgram(strings.Join(parts[:n-2], "-"), parts[n-2], parts[n-1], stamp)
 			}
 			v := version
 			trust := keys
@@ -117,7 +145,7 @@ vlan-ui-windows-amd64.exe vlan-ui-windows-arm64.exe`) {
 			case "platform":
 				files[cli] = files[other]
 			case "command":
-				files[cli] = testProgram("vlan-ui", "linux", "amd64")
+				files[cli] = testProgram("vlan-ui", "linux", "amd64", commitTime)
 			case "revision":
 				files[cli] = bytes.ReplaceAll(files[cli], bytes.Repeat([]byte("a"), 40), bytes.Repeat([]byte("b"), 40))
 			case "modified":
@@ -229,7 +257,7 @@ vlan-ui-windows-amd64.exe vlan-ui-windows-arm64.exe`) {
 				dir = dir + "/../" + filepath.Base(dir)
 			}
 			err = verifyBundle(v, dir, trust)
-			if test == "valid" || test == "binary marker" {
+			if test == "valid" || test == "same instant" || test == "binary marker" {
 				if err != nil {
 					t.Fatal(err)
 				}

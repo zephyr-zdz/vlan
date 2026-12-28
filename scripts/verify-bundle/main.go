@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/zephyr-zdz/vlan/internal/release"
 )
@@ -34,6 +35,11 @@ func main() {
 const app = "vlan-app-darwin.tar.gz"
 
 type program struct{ command, goos, arch string }
+
+type sourceCommit struct {
+	revision string
+	at       time.Time
+}
 
 // Mirror scripts/publish.sh. The list and its detached signature are separate.
 func payloads() map[string]program {
@@ -133,19 +139,19 @@ func verifyBundle(version, dir string, keys release.Keys) error {
 			return errors.New("invalid checksum line")
 		}
 	}
-	var revision string
+	var source sourceCommit
 	for name, target := range files {
 		if sums[name] == "" {
 			return fmt.Errorf("%s missing from signed inventory", name)
 		}
-		if err := checkFile(root, name, sums[name], target, version, &revision); err != nil {
+		if err := checkFile(root, name, sums[name], target, version, &source); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func checkFile(root *os.Root, name, want string, target program, version string, revision *string) error {
+func checkFile(root *os.Root, name, want string, target program, version string, source *sourceCommit) error {
 	f, err := root.Open(name)
 	if err != nil {
 		return err
@@ -185,9 +191,17 @@ func checkFile(root *os.Root, name, want string, target program, version string,
 	rev := settings["vcs.revision"]
 	if settings["GOOS"] != target.goos || settings["GOARCH"] != target.arch ||
 		settings["vcs"] != "git" || settings["vcs.modified"] != "false" ||
-		!revisionPattern.MatchString(rev) || (*revision != "" && *revision != rev) {
+		!revisionPattern.MatchString(rev) || (source.revision != "" && source.revision != rev) {
 		return errors.New("unexpected platform or inconsistent source revision")
 	}
-	*revision = rev
+	// Match readUpdateBuild in cmd/vlan across the entire program inventory.
+	at, err := time.Parse(time.RFC3339, settings["vcs.time"])
+	if err != nil || at.IsZero() {
+		return errors.New("missing or invalid vcs.time")
+	}
+	if source.revision != "" && !source.at.Equal(at) {
+		return errors.New("inconsistent vcs.time")
+	}
+	*source = sourceCommit{rev, at.UTC()}
 	return nil
 }
