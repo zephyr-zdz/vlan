@@ -76,14 +76,13 @@ func gatewayAllow(list []string, owner wire.Key) ([]wire.Key, error) {
 	if len(list) == 0 || len(list) > wire.MaxGatewayKeys {
 		return nil, errGateway
 	}
-	seen := wire.Members(nil).With(owner)
+	// Policy pins can outlive a roster entry. Never deduplicate by its short ID.
 	keys := make([]wire.Key, 0, len(list))
 	for _, s := range list {
 		k, err := gatewayKey(s)
-		if err != nil || seen.Contains(k) {
+		if err != nil || k == owner || slices.Contains(keys, k) {
 			return nil, errGateway
 		}
-		seen = seen.With(k)
 		keys = append(keys, k)
 	}
 	return keys, nil

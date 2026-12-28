@@ -16,7 +16,9 @@ the roster. It advertises no service, target, listener name or allowlist.
 2. On the server use `vlan member add printbox GATEWAY_PUBLIC_KEY 10.77.0.2`
    with an unused virtual IP. Use `-config server.json` for a standalone
    file. Obtain the full public key of an already approved client from
-   its owner and check it against the roster. Replace every uppercase
+   its owner and check it against the roster. On the server, obtain the
+   coordinator public key with `vlan pubkey -key server.key` using the
+   actual server key path. Replace every uppercase
    placeholder below with the corresponding full base64 public key.
    Add the following top-level field to the active server JSON, preserving
    its network, nodes and other settings.
@@ -54,7 +56,7 @@ the roster. It advertises no service, target, listener name or allowlist.
    down the gateway and closes sessions. No background installation or
    live file reload is provided.
 
-All gateway fields are required exactly once. The local label uses 1–63
+All gateway fields are required exactly once. The name is a local label only. It uses 1–63
 ASCII letters, digits or interior hyphens. Each list holds 1–16 distinct
 full client keys. Only online members in **both** lists can connect.
 Names and IPs alone confer no rights. The listener IP and network must

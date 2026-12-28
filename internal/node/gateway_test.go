@@ -653,3 +653,29 @@ func TestGatewayRecoveryAtExpiry(t *testing.T) {
 		}
 	})
 }
+
+func TestGatewayShortIDCannotAuthorize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := grants(t, 1)
+		f.bind(t)
+		q := f.ask(t)
+		pinned := q.Keys[0]
+		twin := pinned
+		twin[30] ^= 1
+		if !f.r.Members.Contains(twin) {
+			t.Fatal("fixture requires a short ID collision")
+		}
+		// Same authenticated server, binding, challenge, short ID and IP.
+		// Only the complete key echoed in the grant differs.
+		wrong := q
+		wrong.Keys = []wire.Key{twin}
+		f.handle(f.addr, f.reply(wrong))
+		if len(f.GatewayGrants()) != 0 {
+			t.Fatal("short ID authorized a different key")
+		}
+		f.handle(f.addr, f.reply(q))
+		if got := f.GatewayGrants(); len(got) != 1 || got[0].Key != pinned {
+			t.Fatal("expected only the exact pinned key")
+		}
+	})
+}

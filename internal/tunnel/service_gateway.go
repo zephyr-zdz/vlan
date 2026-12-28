@@ -33,7 +33,7 @@ type ServiceGateway struct {
 // uses the system TCP dialer. Tests substitute a closed synthetic network.
 func (c ServiceGateway) Start(ctx context.Context, open func() (node.Conn, error), dial func(context.Context, string, string) (net.Conn, error)) error {
 	h, err := fixedTarget(c.Network, c.Target, dial)
-	if err != nil || !h.valid(c.Listen) || c.Identity == nil || c.ServerKey == c.Identity.Public() ||
+	if open == nil || err != nil || !h.valid(c.Listen) || c.Identity == nil || c.ServerKey == c.Identity.Public() ||
 		!c.Server.Addr().Is4() || !wire.UsableEndpoint(c.Server) || c.Network.Contains(c.Server.Addr()) || len(c.Allow) == 0 || len(c.Allow) > wire.MaxGatewayKeys {
 		return errors.New("invalid gateway settings")
 	}

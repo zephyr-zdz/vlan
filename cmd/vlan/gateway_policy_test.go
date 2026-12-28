@@ -28,11 +28,12 @@ func TestGatewayPolicy(t *testing.T) {
 	if json.Unmarshal(saved, &cfg) != nil || cfg.Gateway == nil {
 		t.Fatal("lost policy on rewrite")
 	}
-	cfg.removeGatewayKey(g.Allow[0])
+	first, second := g.Allow[0], g.Allow[1]
+	cfg.removeGatewayKey(first)
 	if len(cfg.Gateway.Allow) != 1 || cfg.Gateway.Allow[0].String() != c {
 		t.Fatal("wrong client removed")
 	}
-	cfg.removeGatewayKey(g.Allow[1])
+	cfg.removeGatewayKey(second)
 	if cfg.Gateway != nil {
 		t.Fatal("empty policy retained")
 	}
@@ -65,5 +66,19 @@ func TestGatewayPolicy(t *testing.T) {
 	}
 	if _, err := gatewayAllow(keys, g.Member); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGatewayFullKeyPins(t *testing.T) {
+	owner, err := gatewayKey(newKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := owner, owner
+	first[30] ^= 1
+	second[30] ^= 2
+	got, err := gatewayAllow([]string{first.String(), second.String()}, owner)
+	if err != nil || len(got) != 2 || got[0] != first || got[1] != second {
+		t.Fatal("distinct full keys with a shared short ID were conflated")
 	}
 }
