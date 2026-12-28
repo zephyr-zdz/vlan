@@ -50,20 +50,49 @@ jobs:
       - name: Go tests
         if: ${{ !cancelled() }}
         run: |
-          packages=$(go list ./... | grep -v '/scripts$')
-          # The bash runner uses pipefail. Preserve the test exit status even
-          # when filtering JSON or writing the summary.
-          if go test -count=1 -json $packages | tee test-results.json | jq -jr 'select(.Output) | .Output'; then
-            exit 0
-          else
+          list=$(go list ./... | tr -d '\r' | grep -v '/scripts$') || {
             result=$?
+            echo '### Windows Go package selection failed' >> "$GITHUB_STEP_SUMMARY" || :
+            exit "$result"
+          }
+          read -r -a packages <<< "${list//$'\n'/ }"
+          (( ${#packages[@]} )) || exit 1
+          log="$RUNNER_TEMP/windows-go-test.json"
+          result=0
+          go test -count=1 -json "${packages[@]}" > "$log" 2>&1 || result=$?
+
+          # Read each line independently. Keep diagnostics even after a broken event.
+          render=0
+          jq -Rnr '
+            foreach (inputs, null) as $line ({};
+              .event = (try ($line | fromjson) catch null)
+              | .valid = (.event | type == "object" and (.Action | type == "string")
+                  and (.Output == null or (.Output | type == "string")))
+              | if $line != null and (.valid | not) then .bad = true else . end;
+              if $line == null then
+                if .bad then error("Malformed Go test output") else empty end
+              elif .valid then (.event.Output // empty) | rtrimstr("\n")
+              else "[invalid Go event] " + $line end
+            ) | gsub("::"; ": : ") | gsub("##\\["; "# #[")
+          ' < "$log" || render=$?
+          if (( result == 0 )); then
+            result=$render
+            [[ -s "$log" ]] || result=1
+            (( result != 0 )) || exit 0
           fi
+
+          # Bound both row count and label length. Keep the original Go failure.
           {
             echo '### Windows Go test failures'
-            echo 'See the Go tests step for full output. If no test is listed, check compilation or runner errors.'
-            jq -r 'select(.Action == "fail" or .Action == "build-fail") |
-              "    " + (.Package // .ImportPath // "build") + " " + (.Test // "")' test-results.json
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo 'First 100 failures (256 characters each). See Go tests for full output or runner errors.'
+            echo
+            jq -Rnr 'limit(100; inputs | fromjson? | objects
+              | select(.Action == "fail" or .Action == "build-fail")
+              | [(.Package // .ImportPath // "build"), .Test] | map(strings) | join(" ")
+              | .[:256] | gsub("[[:cntrl:]]"; "?")
+              | gsub("::"; ": : ") | gsub("##\\["; "# #[") | .[:256]
+              | "    " + .)' < "$log"
+          } >> "$GITHUB_STEP_SUMMARY" || echo 'Could not write Go test summary' >&2
           exit "$result"
       - name: Installer
         run: go test -count=1 -v ./scripts
