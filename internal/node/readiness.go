@@ -19,6 +19,7 @@ type Readiness struct {
 }
 
 type Evidence struct {
+	Selected  string           `json:"selected_peer,omitempty"`
 	State     string           `json:"state"`
 	Confirmed time.Time        `json:"confirmed_at,omitzero"`
 	Age       int64            `json:"age_seconds"`
@@ -34,7 +35,7 @@ type RememberedPeer struct {
 
 // Readiness takes a copy under the node lock. It neither saves nor selects paths.
 // The caller reads the actual file, not the last attempted save.
-func (n *Node) Readiness(saved *State) Readiness {
+func (n *Node) Readiness(saved *State, name string) Readiness {
 	n.mu.Lock()
 	current, ok := n.state()
 	restored := n.restored
@@ -42,13 +43,13 @@ func (n *Node) Readiness(saved *State) Readiness {
 	now := time.Now()
 	r := Readiness{Memory: Evidence{State: "unconfirmed", Mailbox: "unknown"}}
 	if ok {
-		r.Memory = describe(current, now)
+		r.Memory = describe(current, now, name)
 		r.Memory.State = "confirmed"
 		if restored {
 			r.Memory.State = "restored"
 		}
 	}
-	r.Snapshot = inspect(saved, n.cfg.ServerKey, n.cfg.Identity, current, now)
+	r.Snapshot = inspect(saved, n.cfg.ServerKey, n.cfg.Identity, current, now, name)
 	if restored && r.Snapshot.State == "compatible" {
 		r.Snapshot.State = "unverified_roster"
 	}
@@ -57,11 +58,11 @@ func (n *Node) Readiness(saved *State) Readiness {
 
 // InspectSnapshot cannot establish the local identity from a node configuration
 // alone. In particular the node key in the snapshot cannot attest to itself.
-func InspectSnapshot(s *State, server wire.Key, now time.Time) Evidence {
-	return inspect(s, server, nil, State{}, now)
+func InspectSnapshot(s *State, server wire.Key, now time.Time, name string) Evidence {
+	return inspect(s, server, nil, State{}, now, name)
 }
 
-func describe(s State, now time.Time) Evidence {
+func describe(s State, now time.Time, name string) Evidence {
 	e := Evidence{Confirmed: s.Time.UTC(), Mailbox: "missing"}
 	if s.Self.Mailbox != "" {
 		e.Mailbox = "configured"
@@ -73,6 +74,25 @@ func describe(s State, now time.Time) Evidence {
 			e.Remaining = int64((keepFor - age) / time.Second)
 		}
 	}
+	// Match each roster independently, before removing its names. A
+	// stale snapshot can have a different ordering or fewer peers.
+	if name != "" {
+		e.Selected = "not_listed"
+		for _, p := range s.Peers {
+			if p.Name != name {
+				continue
+			}
+			if e.Selected != "not_listed" {
+				e.Selected = "unknown"
+				break
+			}
+			e.Selected = "no_endpoint"
+			if slices.ContainsFunc(p.Endpoints, wire.UsableEndpoint) {
+				e.Selected = "remembered"
+			}
+		}
+		return e
+	}
 	peers := slices.Clone(s.Peers)
 	slices.SortFunc(peers, func(a, b wire.Peer) int { return cmp.Compare(a.Name, b.Name) })
 	for i, p := range peers {
@@ -81,7 +101,7 @@ func describe(s State, now time.Time) Evidence {
 	return e
 }
 
-func inspect(s *State, server wire.Key, id *wire.Identity, current State, now time.Time) Evidence {
+func inspect(s *State, server wire.Key, id *wire.Identity, current State, now time.Time, name string) Evidence {
 	reject := func(reason string) Evidence { return Evidence{State: reason, Mailbox: "unknown"} }
 	if s == nil {
 		return reject("missing")
@@ -181,7 +201,7 @@ func inspect(s *State, server wire.Key, id *wire.Identity, current State, now ti
 			}
 		}
 	}
-	e := describe(*s, now)
+	e := describe(*s, now, name)
 	switch {
 	case s.Time.After(now):
 		e.State = "clock_skew"

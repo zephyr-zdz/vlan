@@ -33,7 +33,7 @@ func TestReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := n.Readiness(nil); r.Memory.State != "unconfirmed" || r.Snapshot.State != "missing" {
+	if r := n.Readiness(nil, ""); r.Memory.State != "unconfirmed" || r.Snapshot.State != "missing" {
 		t.Fatal(r)
 	}
 	n.confirmed = time.Now().UTC().Add(-2 * time.Hour)
@@ -49,11 +49,14 @@ func TestReadiness(t *testing.T) {
 	if n.save() {
 		t.Fatal("failed save reported success")
 	}
-	r := n.Readiness(&disk)
+	r := n.Readiness(&disk, "")
 	if r.Memory.State != "confirmed" || r.Snapshot.State != "compatible" || !r.Memory.Confirmed.Equal(n.confirmed) || !r.Snapshot.Confirmed.Equal(disk.Time) ||
 		r.Memory.Mailbox != "configured" || r.Snapshot.Mailbox != "missing" || r.Snapshot.Peers[1].Endpoint || !r.Memory.Peers[1].Endpoint ||
 		r.Memory.Peers[1].Alias != "device-2" || writes != 2 {
 		t.Fatal(r)
+	}
+	if got := n.Readiness(&disk, "work"); got.Memory.Selected != "remembered" || got.Snapshot.Selected != "no_endpoint" {
+		t.Fatal(got)
 	}
 	data, err := json.Marshal(r)
 	if err != nil {
@@ -65,7 +68,7 @@ func TestReadiness(t *testing.T) {
 		}
 	}
 	n.restored = true
-	if r := n.Readiness(&disk); r.Memory.State != "restored" || r.Snapshot.State != "unverified_roster" {
+	if r := n.Readiness(&disk, ""); r.Memory.State != "restored" || r.Snapshot.State != "unverified_roster" {
 		t.Fatal(r)
 	}
 	n.restored = false
@@ -97,7 +100,7 @@ func TestReadiness(t *testing.T) {
 			s := disk
 			s.Peers = append([]wire.Peer(nil), disk.Peers...)
 			tc.change(&s)
-			got := inspect(&s, server, id, current, now)
+			got := inspect(&s, server, id, current, now, "")
 			if got.State != tc.want {
 				t.Fatal(got)
 			}
@@ -112,12 +115,18 @@ func TestReadiness(t *testing.T) {
 	// The coordinator allows Work and work in one roster.
 	n.peers[other].info.Name = "Work"
 	mixed, _ := n.state()
-	if got := n.Readiness(&mixed); got.Snapshot.State != "compatible" || len(got.Snapshot.Peers) != 2 || got.Snapshot.Peers[0].Endpoint || !got.Snapshot.Peers[1].Endpoint {
+	if got := n.Readiness(&mixed, ""); got.Snapshot.State != "compatible" || len(got.Snapshot.Peers) != 2 || got.Snapshot.Peers[0].Endpoint || !got.Snapshot.Peers[1].Endpoint {
 		t.Fatal("rejected case-distinct names or lost endpoint association")
+	}
+	for name, want := range map[string]string{"work": "remembered", "Work": "no_endpoint", "WORK": "not_listed"} {
+		got := n.Readiness(&mixed, name)
+		if got.Memory.Selected != want || got.Snapshot.Selected != want || len(got.Memory.Peers)+len(got.Snapshot.Peers) != 0 {
+			t.Fatal(got)
+		}
 	}
 	n.peers[other].info.Name = "archive"
 	n.self.Members = n.self.Members[:16]
-	if r := n.Readiness(&disk); r.Snapshot.State != "revoked" {
+	if r := n.Readiness(&disk, ""); r.Snapshot.State != "revoked" {
 		t.Fatal(r)
 	}
 }

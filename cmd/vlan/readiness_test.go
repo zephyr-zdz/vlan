@@ -89,9 +89,28 @@ func TestOfflineReadiness(t *testing.T) {
 	if json.Unmarshal([]byte(out), &result) != nil || !result.Snapshot.Confirmed.Equal(s.Time) || result.Snapshot.Mailbox != "configured" || result.Snapshot.Age < 3600 || !result.Snapshot.Peers[0].Endpoint {
 		t.Fatal("wrong saved evidence")
 	}
-	check("device-1", "-config", config)
+	if got := check("device-1", "-config", config, "-json"); strings.Contains(got, "selected_peer") {
+		t.Fatal("unexpected selection")
+	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(data, got) {
 		t.Fatal("file changed")
+	}
+	// A laptop has just one saved peer. The default report looks the
+	// same if that peer is NAS or another device with an endpoint.
+	for _, name := range []string{"NAS", "desktop"} {
+		s.Self.Name = "laptop"
+		s.Peers[0].Name = name
+		if !save(s) {
+			t.Fatal("fixture save")
+		}
+		want := "not_listed"
+		if name == "NAS" {
+			want = "remembered"
+		}
+		got := check(`"selected_peer":"`+want+`"`, "-config", config, "-peer", "NAS", "-json")
+		if strings.Contains(got, "device-") || strings.Contains(got, "NAS") || strings.Contains(got, "desktop") || strings.Contains(got, "laptop") {
+			t.Fatal("echoed roster or selector")
+		}
 	}
 	s.Self.Mailbox = ""
 	s.Time = time.Now().Add(-8 * 24 * time.Hour)
@@ -105,7 +124,7 @@ func TestOfflineReadiness(t *testing.T) {
 		t.Fatal("save")
 	}
 	check("key_mismatch", "-config", config)
-	for _, args := range [][]string{{"lab"}, {"-tcp", "42"}, {"-config", config, "-socket", socket}, {"-config="}, {"sensitive", "sensitive"}, {"-json=sensitive"}} {
+	for _, args := range [][]string{{"-peer="}, {"-peer", strings.Repeat("x", 64)}, {"lab"}, {"-tcp", "42"}, {"-config", config, "-socket", socket}, {"-config="}, {"sensitive", "sensitive"}, {"-json=sensitive"}} {
 		out, why := cli(t, append([]string{"doctor", mode}, args...)...)
 		if out != "" || why == "" || strings.Contains(why, "sensitive") {
 			t.Fatal("unsafe flag handling")
@@ -122,7 +141,7 @@ func TestOfflineReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	serve := func(fn func() node.Readiness, run func()) {
+	serve := func(fn func(string) node.Readiness, run func()) {
 		t.Helper()
 		l, err := net.Listen("unix", socket)
 		if err != nil {
@@ -142,16 +161,24 @@ func TestOfflineReadiness(t *testing.T) {
 		run()
 	}
 	serve(nil, func() { check("old_daemon", "-socket", socket) })
-	serve(func() node.Readiness { return localReadiness(n, path) }, func() {
+	serve(func(name string) node.Readiness { return localReadiness(n, path, name) }, func() {
 		check("key_mismatch", "-socket", socket)
 		write(path, data)
 		check("unverified_roster", "-socket", socket)
 		check("unconfirmed", "-socket", socket, "-json")
+		check("Selected peer  remembered", "-peer", "sensitive-peer", "-socket", socket)
+		check("not_listed", "-peer", "Sensitive-peer", "-socket", socket, "-json")
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(data, got) {
+			t.Fatal("selected peer query changed file")
+		}
 	})
-	serve(func() node.Readiness {
-		return node.Readiness{Memory: node.Evidence{State: url}, Snapshot: node.Evidence{State: "compatible", Mailbox: url, Peers: []node.RememberedPeer{{Alias: url}}}}
+	serve(func(string) node.Readiness {
+		return node.Readiness{Memory: node.Evidence{State: url}, Snapshot: node.Evidence{State: "compatible", Selected: url, Mailbox: url, Peers: []node.RememberedPeer{{Alias: url}}}}
 	}, func() {
 		check("device-1", "-socket", socket, "-json")
+		if got := check(`"selected_peer":"unknown"`, "-socket", socket, "-peer", "sensitive-peer", "-json"); strings.Contains(got, "device-") {
+			t.Fatal("unexpected roster")
+		}
 	})
 	if calls.Load() != 0 {
 		t.Fatal("queried ordinary status")

@@ -5,6 +5,7 @@ package control
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 )
 
 const (
+	peerHeader    = "X-Vlan-Readiness-Peer"
 	readinessPath = "/v1/offline-readiness"
 	statusPath    = "/v1/status"
 	historyPath   = "/v1/history"
@@ -204,7 +206,7 @@ func isSocket(path string) bool {
 
 // Source is what a node shows to local programs.
 type Source struct {
-	Readiness func() node.Readiness
+	Readiness func(string) node.Readiness
 	Status    func() node.Status
 	History   func() node.History
 	// Connect opens a TCP connection to another device. It is nil if the node has an
@@ -218,7 +220,14 @@ func Serve(ctx context.Context, listener net.Listener, source Source) error {
 	mux.HandleFunc("GET "+statusPath, func(w http.ResponseWriter, _ *http.Request) { answer(w, source.Status()) })
 	mux.HandleFunc("GET "+historyPath, func(w http.ResponseWriter, _ *http.Request) { answer(w, source.History()) })
 	if source.Readiness != nil {
-		mux.HandleFunc("GET "+readinessPath, func(w http.ResponseWriter, _ *http.Request) { answer(w, source.Readiness()) })
+		mux.HandleFunc("GET "+readinessPath, func(w http.ResponseWriter, r *http.Request) {
+			b, err := base64.RawURLEncoding.DecodeString(r.Header.Get(peerHeader))
+			if err != nil || len(b) > 63 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			answer(w, source.Readiness(string(b)))
+		})
 	}
 	if source.Connect != nil {
 		mux.HandleFunc("GET "+connectPath, func(w http.ResponseWriter, r *http.Request) { connect(ctx, w, r, source) })
@@ -334,8 +343,8 @@ func Connect(ctx context.Context, socket string, to netip.AddrPort) (pipe.Conn, 
 var ErrTooOld = errors.New("the running node is an older version")
 
 // Readiness asks only for local membership and cache evidence.
-func Readiness(ctx context.Context, socket string) (report node.Readiness, err error) {
-	err = get(ctx, socket, readinessPath, &report)
+func Readiness(ctx context.Context, socket, name string) (report node.Readiness, err error) {
+	err = getLocal(ctx, socket, readinessPath, name, &report)
 	return report, err
 }
 
@@ -352,6 +361,10 @@ func History(ctx context.Context, socket string) (history node.History, err erro
 }
 
 func get(ctx context.Context, socket, path string, value any) error {
+	return getLocal(ctx, socket, path, "", value)
+}
+
+func getLocal(ctx context.Context, socket, path, name string, value any) error {
 	transport := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -364,6 +377,10 @@ func get(ctx context.Context, socket, path string, value any) error {
 	}
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	if path == readinessPath {
+		// Keep exact names (including spaces) out of the URL and logs.
+		if name != "" {
+			req.Header.Set(peerHeader, base64.RawURLEncoding.EncodeToString([]byte(name)))
+		}
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	resp, err := client.Do(req)

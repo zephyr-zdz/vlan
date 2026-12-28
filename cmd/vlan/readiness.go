@@ -94,17 +94,17 @@ func unknownEvidence(reason string) node.Evidence {
 	return node.Evidence{State: reason, Mailbox: "unknown"}
 }
 
-func localReadiness(n *node.Node, state string) node.Readiness {
+func localReadiness(n *node.Node, state, name string) node.Readiness {
 	var saved node.State
 	if reason := readinessFile(state, &saved); reason != "" {
-		r := n.Readiness(nil)
+		r := n.Readiness(nil, name)
 		r.Snapshot = unknownEvidence(reason)
 		return r
 	}
-	return n.Readiness(&saved)
+	return n.Readiness(&saved, name)
 }
 
-func fileReadiness(path string) node.Readiness {
+func fileReadiness(path, name string) node.Readiness {
 	r := node.Readiness{Memory: unknownEvidence("unknown"), Snapshot: unknownEvidence("config_unavailable")}
 	var cfg nodeConfig
 	if readinessFile(path, &cfg) != "" || cfg.check() != nil || cfg.Server.PublicKey == (wire.Key{}) || cfg.PrivateKeyFile == "" || cfg.Server.Address == "" {
@@ -114,14 +114,14 @@ func fileReadiness(path string) node.Readiness {
 	if reason := readinessFile(stateFile(path), &saved); reason != "" {
 		r.Snapshot = unknownEvidence(reason)
 	} else {
-		r.Snapshot = node.InspectSnapshot(&saved, cfg.Server.PublicKey, time.Now())
+		r.Snapshot = node.InspectSnapshot(&saved, cfg.Server.PublicKey, time.Now(), name)
 	}
 	return r
 }
 
-func queryReadiness(ctx context.Context, socket, config string) node.Readiness {
+func queryReadiness(ctx context.Context, socket, config, name string) node.Readiness {
 	if config != "" {
-		return fileReadiness(config)
+		return fileReadiness(config, name)
 	}
 	r := node.Readiness{Memory: unknownEvidence("offline"), Snapshot: unknownEvidence("unknown")}
 	if socket == "" {
@@ -131,7 +131,7 @@ func queryReadiness(ctx context.Context, socket, config string) node.Readiness {
 			return r
 		}
 	}
-	report, err := control.Readiness(ctx, socket)
+	report, err := control.Readiness(ctx, socket, name)
 	if errors.Is(err, control.ErrTooOld) {
 		r.Memory = unknownEvidence("old_daemon")
 	}
@@ -142,26 +142,36 @@ func queryReadiness(ctx context.Context, socket, config string) node.Readiness {
 }
 
 // Rebuild aliases and restrict every string received over the socket.
-func safeEvidence(e node.Evidence) node.Evidence {
+func safeEvidence(e node.Evidence, selecting bool) node.Evidence {
 	switch e.State {
 	case "confirmed", "restored", "unconfirmed", "offline", "old_daemon", "config_unavailable", "missing", "unreadable", "invalid", "key_mismatch", "network_mismatch", "roster_mismatch", "revoked", "boundary", "expired", "clock_skew", "legacy", "unverified_node", "unverified_roster", "compatible":
 	default:
-		return unknownEvidence("unknown")
+		e = unknownEvidence("unknown")
 	}
 	if e.Mailbox != "configured" && e.Mailbox != "missing" {
 		e.Mailbox = "unknown"
 	}
 	e.Confirmed = e.Confirmed.UTC()
+	if selecting {
+		e.Peers = nil
+		switch e.Selected {
+		case "remembered", "no_endpoint", "not_listed":
+		default:
+			e.Selected = "unknown"
+		}
+	} else {
+		e.Selected = ""
+	}
 	for i := range e.Peers {
 		e.Peers[i].Alias = fmt.Sprintf("device-%d", i+1)
 	}
 	return e
 }
 
-func offlineDoctor(ctx context.Context, socket, config string, asJSON bool, out io.Writer) error {
-	r := queryReadiness(ctx, socket, config)
-	r.Memory = safeEvidence(r.Memory)
-	r.Snapshot = safeEvidence(r.Snapshot)
+func offlineDoctor(ctx context.Context, socket, config, name string, asJSON bool, out io.Writer) error {
+	r := queryReadiness(ctx, socket, config, name)
+	r.Memory = safeEvidence(r.Memory, name != "")
+	r.Snapshot = safeEvidence(r.Snapshot, name != "")
 	action := "Reconnect to the server, check cache write permissions and recheck after the next save."
 	switch r.Snapshot.State {
 	case "unknown", "config_unavailable":
@@ -190,6 +200,9 @@ func offlineDoctor(ctx context.Context, socket, config string, asJSON bool, out 
 	var text strings.Builder
 	write := func(label string, e node.Evidence) {
 		fmt.Fprintf(&text, "%s  %s, mailbox %s\n", label, e.State, e.Mailbox)
+		if e.Selected != "" {
+			fmt.Fprintln(&text, "  Selected peer ", e.Selected)
+		}
 		if !e.Confirmed.IsZero() {
 			fmt.Fprintf(&text, "  Confirmed %s, age %ds, remaining %ds\n", e.Confirmed.Format(time.RFC3339Nano), e.Age, e.Remaining)
 			for _, p := range e.Peers {

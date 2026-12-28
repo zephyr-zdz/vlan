@@ -496,6 +496,17 @@ reads the local control socket and the node's saved file. It does not
 register, save, resolve names, probe peers, use STUN or contact a mailbox.
 Use `-socket FILE` for another local node. Omit DEVICE and `-tcp`.
 
+On a laptop, use `vlan doctor --offline-readiness -peer NAS` to check the
+exact, case-sensitive peer name in each list independently. This also
+works with `-config FILE` and `-json`. Read the **Snapshot** result for a
+restart. The `selected_peer` field reports `remembered` for a recorded
+endpoint, `no_endpoint` for a listed peer without one, `not_listed` for
+no match and `unknown` when selection is unavailable. Check the snapshot
+state too. Even an expired file can contain an endpoint. The selector
+replaces the alias lists and the report never echoes the name. The name
+is a local command argument and may appear in shell history or process
+listings. Do not enter a secret.
+
 - **Memory** distinguishes membership confirmed since startup from a
   restored copy or an unconfirmed node. Confirmation can outlast a live
   connection. **Snapshot** describes the file actually readable now.
@@ -510,8 +521,8 @@ Use `-socket FILE` for another local node. Omit DEVICE and `-tcp`.
 - `compatible` means the file passed local time, identity, network and
   membership checks. A mailbox marked `configured` has not been tested.
   Each list numbers peers independently as `device-1`, `device-2`, etc.,
-  in name order like the local status roster. Check the roster before
-  comparing positions. A remembered endpoint is only a candidate.
+  in name order like the local status roster. Do not match positions across lists.
+  Use `-peer` instead. A remembered endpoint is only a candidate.
 - For a missing, stale or inconsistent file, reconnect to the VPS, check
   state directory permissions and recheck after the next save. A report
   cannot predict access on a different network or detect unseen revocations.
