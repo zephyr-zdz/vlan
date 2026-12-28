@@ -165,9 +165,10 @@ selects UDP and calls Moved to clear outstanding registrations and observed
 addresses. It waits one second for an authenticated registration with
 a usable observation. A direct result additionally requires both nodes to
 report the expected peer key, assigned IP and direct path within ten seconds.
-A registration without a working direct path ends the trial without success.
+If UDP registers but direct readiness times out, the controller stops on
+UDP without a successful result or a return to relay.
 
-On timeout with B still registered, A opens a verified pipe. Both nodes
+On UDP registration timeout with B still registered, A opens a verified pipe. Both nodes
 must confirm server relay and A must observe its new session slot. The next
 probe follows after 1, 2, then 2 seconds from relay readiness. After four
 failed probes the controller reports retry-limit and stays on relay until
@@ -191,9 +192,9 @@ the coordinator and its simulated socket, then rebuilds with the same
 managed roster and server identity. Both nodes and tunnels stay alive.
 One explicit replacement trust set is allowed within two seconds. Both
 nodes register again and exchange a pair on relay before retries resume.
-Without renewed permission the controller exits. Separate queue tests
-cover stale reads. This run does not exhaustively model in-flight traffic
-at restart, or send application data during probe gaps.
+The withdrawal case explicitly denies renewal and the controller exits.
+Separate queue tests cover stale reads. This run does not exhaustively
+model in-flight traffic at restart or send application data during probes.
 
 A separate slow consumer drained 24 sealed frames in order at a nominal
 40 ms cadence through real pipe workers, refilling the 16-frame server

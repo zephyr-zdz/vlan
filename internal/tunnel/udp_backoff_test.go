@@ -346,8 +346,11 @@ func TestPrivateHTTPSBackoff(t *testing.T) {
 				if (tc.restart || tc.name == "withdrawn") && trials == 1 && !rebuilt {
 					// Simulate endpoint loss and explicit operator reauthorization.
 					l.mu.Lock()
-					old := l.active
+					old, offset := l.active, l.offset
 					l.mu.Unlock()
+					if old == nil || offset != 2 || old.ctx.Err() != nil || !time.Now().Before(due) {
+						t.Fatal("missed the first live relay window")
+					}
 					old.revoke()
 					if tc.name == "withdrawn" {
 						close(replacement)
