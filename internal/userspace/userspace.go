@@ -60,13 +60,17 @@ type Report func(from netip.AddrPort, port uint16, err error)
 
 // New returns a stack without an address, which answers nobody until Configure is called.
 func New(mtu int, ports []uint16, report Report) (*Stack, error) {
+	return newStack(mtu, ports, report, false)
+}
+
+func newStack(mtu int, ports []uint16, report Report, restricted bool) (*Stack, error) {
 	s := &Stack{
 		mtu:  mtu,
 		link: channel.New(queueLen, uint32(mtu), ""),
 		stack: stack.New(stack.Options{
 			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, icmp.NewProtocol4},
-			HandleLocal:        true,
+			HandleLocal:        !restricted,
 		}),
 		events: make(chan tun.Event),
 		ports:  ports,
@@ -80,7 +84,9 @@ func New(mtu int, ports []uint16, report Report) (*Stack, error) {
 			return nil, fmt.Errorf("set up the network stack: %v", err)
 		}
 	}
-	s.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s.stack, 0, maxOpening, s.accept).HandlePacket)
+	if !restricted {
+		s.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s.stack, 0, maxOpening, s.accept).HandlePacket)
+	}
 	if err := s.stack.CreateNIC(nic, s.link); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("set up the network stack: %v", err)
