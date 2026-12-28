@@ -456,6 +456,11 @@ Uninstalling has not been tested on Windows yet.
 
 ### Options
 
+Use each field once per JSON object, including inside individual members
+and services. For example, remove either `relay` or `Relay` and keep the
+intended value under `relay`. VLAN rejects duplicate fields to prevent a
+service installation or configuration rewrite from changing the policy.
+
 | File | Field | Meaning |
 | --- | --- | --- |
 | `server.json` | `relay` | Let the VPS relay traffic as well. Default `false`. |

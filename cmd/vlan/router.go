@@ -14,37 +14,18 @@ import (
 	"strings"
 
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/service"
 	"github.com/zephyr-zdz/vlan/internal/upnp"
 )
 
 // The default decoder accepts repeated, case-folded fields and silently
 // ignores null booleans. Neither may erase a router opt-out.
 func (c *nodeConfig) UnmarshalJSON(data []byte) error {
-	d := json.NewDecoder(bytes.NewReader(data))
-	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return errors.New("expected a node configuration object")
-	}
-	seen := map[string]bool{}
-	for d.More() {
-		key, err := d.Token()
-		if err != nil {
-			return err
-		}
-		var raw json.RawMessage
-		if err = d.Decode(&raw); err != nil {
-			return err
-		}
-		for _, name := range []string{"no_upnp", "router_protocols"} {
-			if strings.EqualFold(key.(string), name) {
-				if key != name || seen[name] || string(raw) == "null" {
-					return errors.New(name + ": use the exact field once with a non-null value")
-				}
-				seen[name] = true
-			}
-		}
+	if _, err := service.ConfigFields(data, "no_upnp", "router_protocols"); err != nil {
+		return err
 	}
 	type plain nodeConfig
-	d = json.NewDecoder(bytes.NewReader(data))
+	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if err := d.Decode((*plain)(c)); err != nil {
 		return err
