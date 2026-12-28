@@ -348,6 +348,7 @@ go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
 | `vlan netcheck` | Show how this device is connected to the internet: public addresses, kind of NAT, UPnP and country. It asks servers of Cloudflare. |
 | `vlan nc DEVICE PORT` | Connect to a TCP port of a device, for programs such as SSH on a node [without root rights](#on-linux-without-root-rights). |
 | `vlan logs` | Show the log of the service. `-f` keeps following it. |
+| `sudo vlan member status` | See which members reported applying the running list. Add `-json` for scripts. |
 | `vlan member list`, `add`, `remove` | Manage the devices, on the VPS. Changes reach everyone within seconds. |
 | `sudo vlan member rename OLD NEW` | Rename a device on the VPS. Its key, IP and connections stay the same. |
 | `sudo vlan update` | Install the version that was published last. `-check` only looks for one. With [Homebrew](#with-homebrew), it installs the version from there instead. Not for programs that you have built yourself. |
@@ -374,6 +375,35 @@ A removed device cannot join again, and the others drop it as soon as they hear 
 the server. That takes seconds, or until a device is online again. This needs the
 current version on the VPS and on the devices; an older one keeps accepting a removed
 device until its node restarts.
+
+### Check a removal on the VPS
+
+Run `sudo vlan member status` on the server. Match slots starting at 1 to
+the device order **loaded at server start**. Use the order in `vlan member list`
+only if the saved list has not changed since then. Reordering can change
+slots without changing the revision. The revision compares membership for
+equality and cannot tell which list is newer.
+
+- **applied** means the device recently reported applying the compact list
+  and removals. **pending** means it registered but lacks a fresh confirmation.
+- **offline** means no registration in the last 80 seconds, including after
+  server restart. An offline device may still trust a removed device.
+- **unsupported** means the registration offered no receipt capability
+  (`no_capability`, including older clients) or the list or check exceeded
+  the packet budget (`packet_limit`).
+
+Last confirmation is the server's UTC time for this revision since startup.
+It can be historical. A `checked` report also checks the bindings the node
+reported retaining. A `compact` report only covers the list. Neither proves
+every full key or continuing enforcement. Restart clears all reports.
+
+For a foreground server, run `vlan member status -config server.json` as
+the same user with the same configuration path. Linux supports both modes.
+On macOS use a short, private directory (mode 0700) for the foreground
+configuration. Use a path without symlinks, such as `/private/tmp` instead
+of `/tmp` for a parent directory. Windows has no local server status transport. A stopped,
+older or inaccessible server gives a nonzero exit and, with `-json`,
+`{"error":"unavailable"}`. The command never falls back to saved data.
 
 ### Names of the devices
 

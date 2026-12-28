@@ -16,18 +16,6 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-// Copy only receipt state on the Serve goroutine between datagrams.
-type receiptHost struct {
-	*simnet.Host
-	member   *member
-	snapshot atomic.Pointer[member]
-}
-
-func (h *receiptHost) ReadFromUDPAddrPort(buf []byte) (int, netip.AddrPort, error) {
-	h.snapshot.Store(&member{lastSeen: h.member.lastSeen, receipt: h.member.receipt})
-	return h.Host.ReadFromUDPAddrPort(buf)
-}
-
 func TestCheckedReceiptSimnet(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var net simnet.Network
@@ -57,7 +45,7 @@ func TestCheckedReceiptSimnet(t *testing.T) {
 			})
 			return n
 		}
-		var current *receiptHost
+		var current *Server
 		var stop context.CancelFunc
 		serve := func() {
 			s, err := New(id, cfg, log)
@@ -66,8 +54,8 @@ func TestCheckedReceiptSimnet(t *testing.T) {
 			}
 			var run context.Context
 			run, stop = context.WithCancel(ctx)
-			host := &receiptHost{Host: net.Host(addr.Addr().String(), simnet.Open), member: s.members[a.Public()]}
-			current = host
+			host := net.Host(addr.Addr().String(), simnet.Open)
+			current = s
 			running.Go(func() {
 				if err := s.Serve(run, host); err != nil {
 					t.Error(err)
@@ -77,8 +65,12 @@ func TestCheckedReceiptSimnet(t *testing.T) {
 		check := func(want string) {
 			t.Helper()
 			synctest.Wait()
-			if got := current.snapshot.Load().receiptStatus(time.Now()); got != want {
-				t.Fatalf("got %s, want %s", got, want)
+			snapshot := current.Membership()
+			row := snapshot.Members[0]
+			if len(snapshot.Members) != len(cfg.Nodes) || row.Slot != 1 || row.State != want ||
+				want == "applied" && (row.LastReport != "checked" || row.LastConfirmed.IsZero()) ||
+				want == "offline" && !row.LastConfirmed.IsZero() {
+				t.Fatalf("got %+v, want %s", row, want)
 			}
 		}
 

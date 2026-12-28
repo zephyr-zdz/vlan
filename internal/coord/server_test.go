@@ -389,6 +389,10 @@ func TestMembersFitInOnePacket(t *testing.T) {
 		if err != nil || json.Unmarshal(body, &reply) != nil || (len(reply.Check) == 12) != want || !slices.Equal(reply.Members, server.keys) {
 			t.Fatal("incorrect extension or roster")
 		}
+		row := server.Membership().Members[0]
+		if want && row.State != "pending" || !want && (row.State != "unsupported" || row.Reason != "packet_limit") {
+			t.Fatal(row)
+		}
 		t.Logf("members %d, checked %t, %d bytes", len(server.members), want, len(conn.sent[0].packet))
 	}
 	checked(s, true)
