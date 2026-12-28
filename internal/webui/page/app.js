@@ -4,11 +4,17 @@ const windows = navigator.userAgent.includes("Windows");
 const mac = navigator.userAgent.includes("Mac OS");
 const text = navigator.language.startsWith("zh") ? {
   lang: "zh-CN",
-  browserOnly: "请在浏览器中打开 vlan-ui 来标记并下载所选时段。",
-  clip: "标记与导出", mark: "立即标记", clearMark: "清除标记", download: "下载匿名 JSON",
+  reveal: "显示可复制文本", paste: "粘贴对端文本", apply: "导入文本", closeText: "关闭文本框",
+  importFile: "选择对端 JSON 文件", clearRemote: "清除对端", invalid: "无法导入。请使用未修改的 v1 JSON（最多 32 KiB）。",
+  transfer: "仅在本页处理。手动选择、复制或粘贴。时间和网络质量仍可能暴露活动规律。清除标记也会清除对端数据。",
+  sides: ["本地", "对端"], offset: "对端偏移（秒，−300 至 +300）", badOffset: "请输入范围内的整数。",
+  uncertainty: "时钟可能有偏差。正值将对端移到更晚，原始 UTC 区间不变。明细秒数相对本地标记。", disjoint: "调整后区间不重叠。",
+  guide: "两条路径从上至下为本地、对端。实线直连，虚线转发，点线断开，竖线标记。测量点为本地横线、对端竖线，空白表示缺测。",
+  initialPath: "起始路径", switchPath: "路径变化", bookmark: "标记", earlier: "上一页", later: "下一页",
+  clip: "标记与比较", mark: "立即标记", clearMark: "清除标记", download: "下载匿名 JSON",
   before: "标记前（秒）", after: "标记后（秒）", marked: "标记时间", unavailable: "暂无可用的近期历史。",
   limits: "前后合计 1 至 585 秒。请缩短范围或等待历史更新。",
-  privacy: "只保留本页当前设备的一个标记，最多 10 分钟。设备列表变化或切换设备会清除。仅手动下载所选时段的 UTC 起点、标记、路径类型、往返延迟和丢包，无设备名。时钟可能有偏差，缺测不补值。",
+  privacy: "只保留本页当前设备的一个标记，最多 10 分钟。设备列表变化或切换设备会清除。仅手动分享所选时段的 UTC 起点、标记、路径类型、往返延迟和丢包，无设备名。时钟可能有偏差，缺测不补值。",
   rechecks: "路径复查",
   recheckReasons: { route: "默认路由变更", link: "网络连接变更", wake: "设备唤醒或长时间暂停" },
   unknownRecheck: "原因未知",
@@ -58,11 +64,18 @@ const text = navigator.language.startsWith("zh") ? {
   },
 } : {
   lang: "en",
-  browserOnly: "Open vlan-ui in a browser to mark and download a selected window.",
-  clip: "Mark and export", mark: "Mark now", clearMark: "Clear mark", download: "Download anonymous JSON",
+  reveal: "Show text to copy", paste: "Paste peer text", apply: "Import text", closeText: "Close text",
+  importFile: "Choose peer JSON file", clearRemote: "Clear peer data", invalid: "Cannot import. Use unmodified v1 JSON up to 32 KiB.",
+  transfer: "Local only. Select, copy or paste manually. Times and quality may reveal activity. Clearing the mark also clears peer data.",
+  sides: ["Local", "Peer"], offset: "Peer shift (seconds, −300 to +300)", badOffset: "Enter a whole number within the limits.",
+  uncertainty: "Clocks may differ. Positive shifts move the peer later. Original UTC windows stay unchanged. Seconds below are relative to the local mark.",
+  disjoint: "Adjusted windows do not overlap.",
+  guide: "Paths from top to bottom: local, peer. Solid direct, dashed relay, dotted unreachable, vertical mark. Measurements: horizontal local ticks, vertical peer ticks. Blanks mean no data.",
+  initialPath: "Initial path", switchPath: "Path change", bookmark: "Mark", earlier: "Previous", later: "Next",
+  clip: "Mark and compare", mark: "Mark now", clearMark: "Clear mark", download: "Download anonymous JSON",
   before: "Seconds before", after: "Seconds after", marked: "Marked at", unavailable: "No recent history available.",
   limits: "Choose 1–585 seconds total. Shorten the range or wait for history to update.",
-  privacy: "One mark stays in this page for up to 10 minutes. Switching peers or a membership change clears it. Download only the selected UTC window, mark, path types, RTT and loss without names. Clocks may differ. Missing measurements stay missing.",
+  privacy: "One mark stays in this page for up to 10 minutes. Switching peers or a membership change clears it. Share only the selected UTC window, mark, path types, RTT and loss without names. Clocks may differ. Missing measurements stay missing.",
   rechecks: "Path rechecks",
   recheckReasons: { route: "Default route changed", link: "Network link changed", wake: "Wake or long pause" },
   unknownRecheck: "Unknown reason",
@@ -200,6 +213,7 @@ let historyRoster = -1;
 const browserDownload = ["http:", "https:"].includes(location.protocol);
 let confirmedHistory = null; // bracket each export snapshot with matching status polls
 let mark = null;
+let readingTimeline = false;
 let chosen = ""; // the key of a device, or nothing for this one
 let detail = false; // whether a narrow window shows the chosen device in place of the list
 let pointed = null; // the time under the pointer in the chart of the chosen device
@@ -554,6 +568,7 @@ function overview() {
 // Local to one page. Never serialize the history, the selection or the DOM.
 const timeline = (() => {
   const ttl = 600000;
+  const path = (value) => ["direct", "relay", "none"].includes(value);
   const maxAge = 15000;
   const maxSeconds = (ttl - maxAge) / 1000; // leave time to poll and confirm the end
   const bounded = (n, max) => Number.isFinite(n) && n >= 0 && n <= max;
@@ -601,7 +616,7 @@ const timeline = (() => {
     let previous = -Infinity;
     for (const c of row.changes) {
       const time = stamp(c?.time);
-      if (!(time >= previous) || !["direct", "relay", "none"].includes(c.path)) return null;
+      if (!(time >= previous) || !path(c.path)) return null;
       previous = time;
       if (time < start) initial = c.path;
       else if (time <= end) {
@@ -624,7 +639,62 @@ const timeline = (() => {
       markMs: mark.at - start, initial, changes, samples };
   }
 
-  return { maxSeconds, sameRoster, source, live, windowFor, clip };
+  // Only accept the compact, ASCII v1 emitted above. Its strings never
+  // contain brackets, braces or escapes. Bound nesting before JSON.parse.
+  const maxBytes = 32768;
+  const integer = (value, max) => Number.isInteger(value) && bounded(value, max);
+
+  function parse(raw) {
+    if (typeof raw !== "string" || raw.length > maxBytes || /[^\x09\x0a\x0d\x20-\x7e]/.test(raw)) return null;
+    const input = raw.trim();
+    if (!input.startsWith("{") || !input.endsWith("}") || /[{}]/.test(input.slice(1, -1))) return null;
+    if (input.replace(/"[A-Za-z0-9.:-]+"/g, "").includes('"')) return null;
+    let depth = 0;
+    for (const c of input) {
+      if (c === "[" && ++depth > 2) return null;
+      if (c === "]" && --depth < 0) return null;
+    }
+    let file;
+    try { file = JSON.parse(input); } catch { return null; }
+    const { version, startUTC, durationMs, markMs, initial, changes, samples } = file;
+    const start = stamp(startUTC);
+    if (version !== 1 || !Number.isFinite(start) || new Date(start).toISOString() !== startUTC ||
+        !integer(durationMs, maxSeconds * 1000) || !durationMs || durationMs % 1000 ||
+        !integer(markMs, durationMs) || markMs % 1000 || !(initial === null || path(initial))) return null;
+    const series = (rows, max, width, valid) => Array.isArray(rows) && rows.length <= max &&
+      rows.every((r, i) => Array.isArray(r) && r.length === width && integer(r[0], durationMs) &&
+        (!i || rows[i - 1][0] <= r[0]) && valid(r));
+    if (!series(changes, 100, 2, (r) => path(r[1])) ||
+        !series(samples, 600, 3, (r) => (r[1] === null || integer(r[1], 60000)) && integer(r[2], 10000)) ||
+        (!initial && !changes.length && !samples.length)) return null;
+    // Compare with a new allowlisted object to reject duplicate or extra
+    // keys and alternate numeric encodings (including rounded fractions).
+    const clean = { version, startUTC, durationMs, markMs, initial, changes, samples };
+    return JSON.stringify(clean) === input ? clean : null;
+  }
+
+  // Shift only the imported observations. Never pair nearest samples or
+  // infer a transition on the other side. Equal-time events keep their order.
+  function compare(local, remote, seconds) {
+    if (!Number.isInteger(seconds) || Math.abs(seconds) > 300) return null;
+    const rows = [];
+    const sides = [local, remote].map((file, side) => {
+      const start = stamp(file.startUTC) + (side ? seconds * 1000 : 0);
+      const end = start + file.durationMs;
+      const add = (ms, values) => rows.push({ time: start + ms, side, ...values });
+      if (file.initial) add(0, { initial: file.initial });
+      add(file.markMs, { mark: true });
+      for (const [ms, path] of file.changes) add(ms, { path });
+      for (const [ms, rtt, loss] of file.samples) add(ms, { rtt, loss });
+      return { start, end, file };
+    });
+    const [a, b] = sides;
+    rows.sort((a, b) => a.time - b.time);
+    return { sides, rows, start: Math.min(a.start, b.start), end: Math.max(a.end, b.end),
+      overlap: Math.max(a.start, b.start) < Math.min(a.end, b.end) };
+  }
+
+  return { maxSeconds, maxBytes, sameRoster, source, live, windowFor, clip, parse, compare };
 })();
 
 function selection(p) {
@@ -634,49 +704,157 @@ function selection(p) {
   return timeline.clip(row, mark, timeline.windowFor(mark, mark.before, mark.after, confirmedHistory, now));
 }
 
+const clipButton = (action, disabled = false) =>
+  h("button", { type: "button", "data-clip": action, disabled }, text[action]);
+
+function comparison(local) {
+  const remote = mark.remote;
+  const pair = timeline.compare(local, remote, mark.shift);
+  const interval = (file) => file.startUTC + " – " + new Date(Date.parse(file.startUTC) + file.durationMs).toISOString();
+  return h("div", { class: "compare", "data-key": "compare-" + mark.revision },
+    [local, remote].map((file, i) => h("p", null, h("b", null, text.sides[i]), " · ", interval(file))),
+    h("p", null, text.uncertainty),
+    h("label", null, text.offset, h("input", { type: "number", min: -300, max: 300, step: 1,
+      autocomplete: "off", "data-bound": "shift", value: Number.isFinite(mark.shift) ? mark.shift : "" })),
+    pair ? observations(pair) : h("p", { role: "status" }, text.badOffset));
+}
+
+// Use one adjusted UTC axis. Isolated ticks never bridge missing measurements.
+function observations({ sides, rows, start, end, overlap }) {
+  const x = (time) => Math.round(1000 * (time - start) / (end - start));
+  const svg = (height, parts) => h("svg", { viewBox: `0 0 1000 ${height}`, height, width: "100%",
+    preserveAspectRatio: "none", "aria-hidden": "true" }, parts);
+  const paths = sides.map(({ start, file }, i) => {
+    const y = 9 + i * 18;
+    const segments = [[0, file.initial], ...file.changes];
+    const at = x(start + file.markMs);
+    return [segments.map(([ms, path], j) => path && h("line", {
+      class: path, x1: x(start + ms), x2: x(start + (segments[j + 1]?.[0] ?? file.durationMs)), y1: y, y2: y })),
+      h("line", { class: "pin", x1: at, x2: at, y1: y - 8, y2: y + 8 })];
+  });
+  const metric = (key, top, label) => [h("b", null, label), svg(54, sides.map((_, i) => {
+    const d = rows.filter((r) => r.side === i && r[key] != null).map((r) => {
+      const y = 49 - 44 * r[key] / top;
+      return `M${x(r.time)} ${y.toFixed(1)}` + (i ? "v-4" : "h5");
+    }).join("");
+    return h("path", { class: i ? "peer-tick" : "local-tick", d });
+  }))];
+  const top = Math.max(1, ...rows.map((r) => r.rtt ?? 0));
+  const pathName = (p) => p === "relay" ? text.relayed : text[p];
+  const describe = (r) => {
+    if (r.initial) return text.initialPath + " · " + pathName(r.initial);
+    if (r.path) return text.switchPath + " · " + pathName(r.path);
+    if (r.mark) return text.bookmark;
+    return `RTT ${r.rtt === null ? "–" : r.rtt + " ms"} · ${text.columns.loss} ${r.loss / 100}%`;
+  };
+  const origin = sides[0].start + sides[0].file.markMs;
+  const first = Math.min(mark.page, Math.floor((rows.length - 1) / 10)) * 10;
+  return [
+    !overlap && h("p", { role: "status" }, text.disjoint),
+    overlap && [h("p", null, text.guide), h("p", null, new Date(start).toISOString(), " – ", new Date(end).toISOString()),
+      svg(36, paths), metric("rtt", top, `RTT 0–${top} ms`), metric("loss", 10000, text.columns.loss + " 0–100%")],
+    h("div", { class: "actions" }, clipButton("earlier", !first), clipButton("later", first + 10 >= rows.length)),
+    h("div", { "aria-live": "polite" }, rows.slice(first, first + 10).map((r) =>
+      h("p", null, new Date(r.time).toISOString(), ` (${(r.time - origin) / 1000} s) · `, text.sides[r.side], " · ", describe(r))))];
+}
+
 function clipControls(p) {
-  if (!browserDownload) return h("p", { class: "muted" }, text.browserOnly);
+  if (narrow.matches && !detail) return "";
   const ready = timeline.source(status, confirmedHistory, p, Date.now());
   const file = selection(p);
+  if (mark && !file) mark.mode = "";
   const field = (key) => h("label", null, text[key], h("input", { type: "number", min: 0, max: timeline.maxSeconds,
     step: 1, required: true, autocomplete: "off", "data-bound": key, value: Number.isFinite(mark[key]) ? mark[key] : "" }));
-  const button = (action, disabled) => h("button", { type: "button", "data-clip": action, disabled }, text[action]);
   return h("div", { class: "clip" },
     h("p", { class: "muted" }, text.privacy),
     mark && h("p", null, text.marked + " " + new Date(mark.at).toISOString()),
     mark && h("div", { class: "bounds" }, field("before"), field("after")),
     h("p", { role: "status" }, !ready ? text.unavailable : !mark ? "" : file ?
       file.startUTC + " – " + new Date(mark.at + mark.after * 1000).toISOString() : text.limits),
-    h("div", { class: "actions" }, !mark ? button("mark", !ready) :
-      [button("download", !file), button("clearMark", false)]));
+    h("div", { class: "actions" }, !mark ? clipButton("mark", !ready) :
+      [browserDownload && clipButton("download", !file), clipButton("reveal", !file),
+        clipButton("paste", !file), clipButton("clearMark"), mark.remote && clipButton("clearRemote")]),
+    mark && h("p", { class: "muted" }, text.transfer),
+    file && browserDownload && h("label", null, text.importFile, h("input", { type: "file",
+      accept: ".json,application/json", "data-import": "timeline", disabled: readingTimeline, autocomplete: "off" })),
+    file && mark.mode && h("div", { "data-key": mark.mode },
+      h("label", null, text[mark.mode], h("textarea", { id: "transfer", rows: 4, spellcheck: "false",
+        autocomplete: "off", maxlength: timeline.maxBytes + 1, readonly: mark.mode === "reveal" },
+        mark.mode === "reveal" && JSON.stringify(file))),
+      h("div", { class: "actions" }, mark.mode === "paste" && clipButton("apply"), clipButton("closeText"))),
+    mark?.invalid && h("p", { role: "alert" }, text.invalid),
+    file && mark.remote && comparison(file));
 }
+
+function acceptTimeline(raw) {
+  if (!selection(chosenPeer())) return;
+  // A new key recreates the edited offset input as well as resetting its value.
+  mark.revision = (mark.revision || 0) + 1;
+  mark.remote = timeline.parse(raw);
+  mark.invalid = !mark.remote;
+  mark.mode = "";
+  mark.shift = mark.page = 0;
+}
+
+document.addEventListener("change", async (e) => {
+  if (!browserDownload || e.target.dataset.import !== "timeline") return;
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file || readingTimeline || !selection(chosenPeer())) return;
+  const request = mark.request = {};
+  readingTimeline = true;
+  render();
+  let raw = "";
+  try {
+    if (file.size <= timeline.maxBytes) raw = await file.text();
+  } catch { /* Show only the generic error, never a file name. */ }
+  readingTimeline = false;
+  if (mark?.request === request) acceptTimeline(raw);
+  render();
+});
 
 document.addEventListener("input", (e) => {
   const key = e.target.dataset.bound;
-  if (!mark || !["before", "after"].includes(key)) return;
+  if (!mark || !["before", "after", "shift"].includes(key)) return;
   mark[key] = e.target.valueAsNumber;
+  mark.mode = "";
+  mark.request = null;
+  mark.page = 0;
   render();
 });
 
 document.addEventListener("click", (e) => {
   const action = e.target.dataset.clip;
-  if (!browserDownload || !action || !status) return;
+  if (!action || !status) return;
   const p = chosenPeer();
   const now = Date.now();
   if (action === "mark" && timeline.source(status, confirmedHistory, p, now)) {
     mark = { key: p.key, name: p.name, at: now, elapsed: performance.now(), before: 30, after: 0 };
   } else if (action === "clearMark") {
     mark = null;
-  } else if (action === "download") {
-    const file = selection(p);
-    if (file) {
-      const link = document.createElement("a");
-      link.download = "vlan-timeline.json";
-      link.href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: "application/json" }));
-      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+  } else if (mark) {
+    mark.request = null;
+    if (action === "clearRemote") {
+      mark.remote = null;
+      mark.invalid = false;
+    } else if (action === "paste" || action === "reveal") mark.mode = action;
+    else if (action === "closeText") mark.mode = "";
+    else if (action === "apply" && mark.mode === "paste") acceptTimeline($("transfer").value);
+    else if (action === "earlier") mark.page = Math.max(0, mark.page - 1);
+    else if (action === "later") mark.page++;
+    else if (action === "download" && browserDownload) {
+      const file = selection(p);
+      if (file) {
+        const link = document.createElement("a");
+        link.download = "vlan-timeline.json";
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: "application/json" }));
+        try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+      }
     }
   }
   render();
+  if (action === "paste" || action === "reveal") $("transfer")?.focus();
+  if (action === "apply" || action === "closeText") document.querySelector("[data-clip=paste]")?.focus();
   if (action === "mark") document.querySelector("[data-bound=before]")?.focus();
   if (action === "clearMark") document.querySelector("[data-clip=mark]")?.focus();
 });
@@ -685,6 +863,10 @@ function render() {
   if (!status) return;
   if (chosen && !chosenPeer()) [chosen, detail] = ["", false]; // it has left the network
   if (!timeline.live(mark, chosenPeer(), Date.now(), performance.now())) mark = null;
+  if (mark && (view !== "devices" || (narrow.matches && !detail) || !confirmedHistory)) {
+    mark.mode = "";
+    mark.request = null;
+  }
   update($("content"), [views[view]()]);
   for (const b of $("views").children) b.setAttribute("aria-pressed", String(b.dataset.view === view));
 }
@@ -845,7 +1027,7 @@ $("find").addEventListener("input", () => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.target.dataset.bound) return;
+  if (e.target.dataset.bound || e.target.dataset.import || e.target.id === "transfer") return;
   const typing = e.target === $("find");
   if (!status || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "/" && !typing) {
