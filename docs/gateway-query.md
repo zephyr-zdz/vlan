@@ -72,6 +72,14 @@ keys. Reject at three seconds and never extend a deadline on a retry.
 An unchanged live assignment survives successful renewal. Each query caps
 existing grants at the response deadline until renewed.
 
+A conflicting peer report immediately retires the affected assignment.
+If it interrupts a query, the authenticated reply can only renew still-live,
+unchanged assignments, even if the report is corrected before delivery.
+The same restriction applies while a reported mapping conflicts with a
+grant. Denials still revoke access. New or replaced assignments must wait
+for a fresh, conflict-free query. Without confirmation, the three-second
+deadline still applies, even though the next normal query is due later.
+
 Use the shorter of the server TTL from local query send time and 32 seconds
 from local registration send time. Check both monotonic and wall elapsed
 time, expiring on a backwards jump before the start. This covers ordinary

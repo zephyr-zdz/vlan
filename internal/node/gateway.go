@@ -141,6 +141,7 @@ type gateway struct {
 	changed                      chan struct{}
 	active                       map[wire.Key]GatewayGrant
 	query                        wire.GatewayQuery
+	renewOnly                    bool // a peer correction invalidated part of the pending query
 	server                       netip.AddrPort
 	paths                        [2]gatewayPath
 	floor                        int64 // only registrations sent after the last reset
@@ -261,7 +262,9 @@ func (g *gateway) checkPeer(p wire.Peer) {
 	for k, a := range g.active {
 		if grantConflict(k, a.IP, p) {
 			g.drop(k)
-			g.sent = time.Time{}
+			// The pending reply still has to confirm other live grants
+			// before their three-second deadline. It may not admit anyone.
+			g.renewOnly = true
 		}
 	}
 }
@@ -292,6 +295,7 @@ func (n *Node) queryGateway(now time.Time) {
 	}
 	rand.Read(g.query.Challenge[:])
 	g.sent, g.last = now, now
+	g.renewOnly = false
 	g.next = now.Add(gatewayRefresh)
 	for _, a := range g.active {
 		a.life.check(now, gatewayReply, false)
@@ -321,6 +325,7 @@ func (n *Node) applyGrant(src netip.AddrPort, body []byte) {
 		return
 	}
 	sent := g.sent
+	renewOnly := g.renewOnly
 	g.sent = time.Time{}
 	for i, a := range access {
 		if a.Seconds == 0 {
@@ -333,8 +338,11 @@ func (n *Node) applyGrant(src netip.AddrPort, body []byte) {
 		}
 		for _, p := range n.peers {
 			if grantConflict(k, a.IP, p.info) {
-				n.resetGateway()
-				return
+				// A conflicting report vetoes this assignment even on
+				// subsequent refreshes. Keep only independent renewals.
+				access[i] = wire.GatewayAccess{}
+				renewOnly = true
+				break
 			}
 		}
 	}
@@ -354,6 +362,10 @@ func (n *Node) applyGrant(src netip.AddrPort, body []byte) {
 			continue
 		}
 		if old, ok := g.active[k]; ok && old.life.check(sent, ttl, true) {
+			continue
+		}
+		if renewOnly {
+			delete(g.active, k) // absent or already expired
 			continue
 		}
 		// A previous generation may have expired while we were waiting
