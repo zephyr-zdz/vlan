@@ -43,6 +43,7 @@ const (
 )
 
 type serverConfig struct {
+	Gateway        *gatewayPolicy     `json:"gateway,omitempty"`
 	Listen         string             `json:"listen"`
 	PrivateKeyFile string             `json:"private_key_file"`
 	Network        netip.Prefix       `json:"network"`
@@ -53,7 +54,11 @@ type serverConfig struct {
 }
 
 func (c serverConfig) coord() coord.Config {
-	return coord.Config{Network: c.Network, Nodes: c.Nodes, Relay: c.Relay, Mailbox: c.Mailbox}
+	cfg := coord.Config{Network: c.Network, Nodes: c.Nodes, Relay: c.Relay, Mailbox: c.Mailbox}
+	if g := c.Gateway; g != nil {
+		cfg.GatewayTargets = map[wire.Key][]wire.Key{g.Member: g.Allow}
+	}
+	return cfg
 }
 
 type nodeConfig struct {
@@ -277,7 +282,11 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 	} else {
 		log.Warn("local member status unavailable")
 	}
-	log.Info("server started", "listen", conn.LocalAddr(), "public_key", id.Public(), "nodes", len(config.Nodes), "relay", config.Relay)
+	if config.Gateway != nil {
+		log.Info("server started with gateway policy")
+	} else {
+		log.Info("server started", "listen", conn.LocalAddr(), "public_key", id.Public(), "nodes", len(config.Nodes), "relay", config.Relay)
+	}
 	if err := notifyReady(); err != nil {
 		log.Warn("cannot tell systemd that the server is ready", "err", err)
 	}

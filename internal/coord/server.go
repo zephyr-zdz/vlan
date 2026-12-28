@@ -136,6 +136,9 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		}
 		channel, err := id.Channel(n.PublicKey)
 		if err != nil {
+			if len(config.GatewayTargets) > 0 {
+				return nil, errors.New("unusable member key")
+			}
 			return nil, fmt.Errorf("node %q: %w", n.Name, err)
 		}
 		// Refusing these would keep a server from starting that worked until now.
@@ -150,6 +153,13 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		s.keys = s.keys.With(n.PublicKey)
 		if len(config.Nodes) <= wire.MaxMembers {
 			s.roster = append(s.roster, wire.Assignment{Key: n.PublicKey, IP: n.IP})
+		}
+	}
+	for _, targets := range config.GatewayTargets {
+		for _, k := range targets {
+			if k == id.Public() {
+				return nil, errors.New("gateway client cannot be the server")
+			}
 		}
 	}
 	if err := s.configureGateways(config.GatewayTargets); err != nil {
@@ -255,6 +265,10 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 func (s *Server) reportUnknown(key wire.Key, src netip.AddrPort) {
 	if now := time.Now(); now.Sub(s.lastUnknown) >= unknownInterval {
 		s.lastUnknown = now
+		if len(s.gateways) > 0 {
+			s.log.Warn("ignored a device that is not a member")
+			return
+		}
 		s.log.Warn("ignored a device that is not a member", "public_key", key, "from", src)
 	}
 }
