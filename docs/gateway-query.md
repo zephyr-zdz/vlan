@@ -1,8 +1,8 @@
 # Gateway authorization query
 
 Refs #36 and #12. The coordinator and node support internal queries.
-There is no CLI or file setting. The internal [gateway](gateway-identity.md)
-requires explicit authorization. An internal caller must pin each
+The [gateway command](service-gateway.md) and server policy enable
+[restricted ingress](gateway-identity.md). The server must pin each
 gateway's full member key and 1–16 allowed target keys in
 `coord.Config.GatewayTargets`. An absent target may stay pinned after removal
 but receives no grant. Update gateway eligibility when removing a gateway.

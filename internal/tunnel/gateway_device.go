@@ -34,9 +34,7 @@ func (g *gateway) deliver(message []byte, from node.Source) {
 type members map[wire.Key]*memberGuard
 
 func (g *gateway) run(ctx context.Context, id *wire.Identity, n *node.Node, allowed []wire.Key, local netip.AddrPort, h gatewayHandler) error {
-	if !n.GatewayFor(id.Public(), allowed...) || !local.Addr().Is4() || !wire.UsableEndpoint(local) ||
-		wire.CheckNetwork(h.network) != nil || !h.network.Contains(local.Addr()) ||
-		local.Addr() == h.network.Addr() || local.Addr() == wire.Broadcast(h.network) || h.prepare == nil || h.serve == nil {
+	if !n.GatewayFor(id.Public(), allowed...) || !h.valid(local) {
 		return errors.New("invalid exclusive gateway configuration")
 	}
 	return g.serve(ctx, id, n, h, func(old members) members {

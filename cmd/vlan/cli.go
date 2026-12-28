@@ -91,6 +91,8 @@ func groups() []group {
 			{name: "member remove", args: "NAME", maxArgs: 1, summary: "remove a device", setup: memberRemoveCommand, details: memberDetails},
 		}},
 		{"Run in this terminal", []command{
+			{name: "gateway", summary: "run one restricted virtual TCP gateway until Ctrl-C", setup: gatewayCommand,
+				details: "Requires an explicit gateway file and server policy. See docs/service-gateway.md."},
 			{name: "node", summary: "run a node until Ctrl-C", setup: func(f *flag.FlagSet) runner { return runCommand(f, service.Node) },
 				details: "Needs administrator rights, to create the network interface, unless node.json has\n" +
 					"\"userspace\": true or \"no_interface\": true."},
@@ -141,6 +143,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if err == nil && len(positional) > c.maxArgs {
 		err = fmt.Errorf("unexpected argument %q", positional[c.maxArgs])
+	}
+	if c.name == "gateway" && err != nil {
+		return errors.New("invalid gateway arguments, see vlan help gateway")
 	}
 	// A missing flag value could consume --offline-readiness. Never fall
 	// through to a live examination or echo argument values in this mode.

@@ -374,6 +374,7 @@ func memberRemoveCommand(flags *flag.FlagSet) runner {
 		if i < 0 {
 			return fmt.Errorf("there is no device %q\nSee the names with: vlan member list", args[0])
 		}
+		m.config.removeGatewayKey(m.config.Nodes[i].PublicKey)
 		m.config.Nodes = slices.Delete(m.config.Nodes, i, i+1)
 		if err := m.save(ctx, "Removed "+args[0], out); err != nil {
 			return err
