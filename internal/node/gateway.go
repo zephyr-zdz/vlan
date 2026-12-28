@@ -101,10 +101,10 @@ func (a GatewayGrant) Valid() bool {
 	return a.life != nil && a.life.check(time.Time{}, 0, false)
 }
 
-// GatewayFor checks the exclusive single-key mode without exposing an
+// GatewayFor checks the entire ordered allowlist without exposing an
 // identity or accepting a caller-supplied grant.
-func (n *Node) GatewayFor(self, allowed wire.Key) bool {
-	return n.gateway != nil && self == n.cfg.Identity.Public() && len(n.gateway.query.Keys) == 1 && n.gateway.query.Keys[0] == allowed
+func (n *Node) GatewayFor(self wire.Key, allowed ...wire.Key) bool {
+	return n.gateway != nil && self == n.cfg.Identity.Public() && slices.Equal(n.gateway.query.Keys, allowed)
 }
 
 // GatewayChanged wakes a single consumer to take another snapshot. Done

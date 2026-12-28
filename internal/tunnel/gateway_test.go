@@ -24,15 +24,22 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-func TestGatewayIdentity(t *testing.T) { testGatewayIdentity(t, false) }
-func TestGatewayLeases(t *testing.T)   { testGatewayIdentity(t, true) }
+func TestGatewayIdentity(t *testing.T) { testGatewayIdentity(t, 0) }
+func TestGatewayLeases(t *testing.T)   { testGatewayIdentity(t, 1) }
 
-func testGatewayIdentity(t *testing.T, real bool) {
-	// n0 is the gateway, n1 is allowed, n2 is denied and n3 sends
+func TestGatewayAllowlist(t *testing.T) { testGatewayIdentity(t, 2) }
+
+func testGatewayIdentity(t *testing.T, count int) {
+	real := count > 0
+	// n0 is the gateway, n1 is allowed, n2 needs a second grant and n3 sends
 	// TCP from n1's address under its own authenticated WireGuard key.
 	var sim simnet.Network
 	log := slog.New(slog.DiscardHandler)
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	limit := 60 * time.Second
+	if count == 2 {
+		limit = 95 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	var running sync.WaitGroup
 	t.Cleanup(func() { cancel(); running.Wait() })
 	run := func(f func() error) {
@@ -56,18 +63,22 @@ func testGatewayIdentity(t *testing.T, real bool) {
 		cfg.Nodes = append(cfg.Nodes, coord.NodeConfig{Name: fmt.Sprint("n", i), PublicKey: id.Public(), IP: addr(fmt.Sprintf("10.77.0.%d", i+2))})
 	}
 	allowed := ids[1].Public()
+	policy := []wire.Key{allowed}
+	if count == 2 {
+		policy = append(policy, ids[2].Public())
+	}
 	if real {
-		cfg.GatewayTargets = map[wire.Key][]wire.Key{ids[0].Public(): {allowed}}
+		cfg.GatewayTargets = map[wire.Key][]wire.Key{ids[0].Public(): policy}
 	}
 	s, err := coord.New(server, cfg, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Only the original multi-peer proof uses the fixture lifetime as
-	// its authority. The single-peer path uses grants from the network.
+	// its authority. The other cases use grants from the network.
 	duration := 25 * time.Second
 	if real {
-		duration = 55 * time.Second
+		duration = limit - 5*time.Second
 	}
 	live, revoke := context.WithTimeout(ctx, duration)
 	defer revoke()
@@ -118,6 +129,10 @@ func testGatewayIdentity(t *testing.T, real bool) {
 			close(drained)
 		},
 	}
+	var multi allowlistTest
+	if count == 2 {
+		handler = multi.handler(t, policy)
+	}
 	var nodes [4]*node.Node
 	var clients [4]*userspace.Stack
 	var encrypted, attempts [4]atomic.Int64
@@ -145,7 +160,7 @@ func testGatewayIdentity(t *testing.T, real bool) {
 		}
 		var keys []wire.Key
 		if real && i == 0 {
-			keys = []wire.Key{allowed}
+			keys = policy
 		}
 		n, err := node.New(node.Config{GatewayKeys: keys, Identity: id, ServerKey: server.Public(), Log: log,
 			Resolve:        func(context.Context) ([]netip.AddrPort, error) { return []netip.AddrPort{serverAddr}, nil },
@@ -186,9 +201,9 @@ func testGatewayIdentity(t *testing.T, real bool) {
 			run(func() error {
 				defer close(ended)
 				if real {
-					return owner.run(ctx, id, n, allowed, local, handler)
+					return owner.run(ctx, id, n, policy, local, handler)
 				}
-				return g.run(id, n, handler, live.Done(), &owner)
+				return owner.serve(live, id, n, handler, func(members) members { return members{allowed: g} })
 			})
 		} else {
 			run(func() error { return data.Run(ctx, n) })
@@ -205,8 +220,10 @@ func testGatewayIdentity(t *testing.T, real bool) {
 	waitGuard := func() *memberGuard {
 		t.Helper()
 		for live.Err() == nil {
-			if next := owner.current.Load(); next != nil && next.valid() {
-				return next
+			if d := owner.current.Load(); d != nil {
+				if next := d.table()[allowed]; next != nil && next.valid() {
+					return next
+				}
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -214,6 +231,7 @@ func testGatewayIdentity(t *testing.T, real bool) {
 		return nil
 	}
 	g = waitGuard()
+	original := owner.current.Load()
 	if real {
 		duplicate := New(ids[0], newFakeTUN(), nil, log)
 		if err := duplicate.Run(ctx, nodes[0]); err != errDeviceBusy {
@@ -223,7 +241,7 @@ func testGatewayIdentity(t *testing.T, real bool) {
 		if nodes[0].GatewayFor(ids[2].Public(), allowed) || nodes[0].GatewayFor(ids[0].Public(), ids[2].Public()) || nodes[1].GatewayFor(ids[1].Public(), allowed) {
 			t.Fatal("gateway accepted a wrong identity or policy")
 		}
-		if err := other.run(ctx, ids[0], nodes[0], allowed, local, handler); err != errDeviceBusy {
+		if err := other.run(ctx, ids[0], nodes[0], policy, local, handler); err != errDeviceBusy {
 			t.Fatal("second owner was not rejected")
 		}
 	}
@@ -238,6 +256,19 @@ func testGatewayIdentity(t *testing.T, real bool) {
 	}
 	for range 3 {
 		await(setup)
+	}
+	if count == 2 {
+		if nodes[0].GatewayFor(ids[0].Public(), allowed) {
+			t.Fatal("accepted policy subset")
+		}
+		channel, err := server.Channel(ids[0].Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		multi.exercise(t, ctx, &sim, &owner, policy, clients, channel, local, &attempts[3])
+		cancel()
+		await(ended)
+		return
 	}
 	for _, i := range []int{2, 3, 1} {
 		to := local
@@ -278,7 +309,7 @@ func testGatewayIdentity(t *testing.T, real bool) {
 	}
 	if real {
 		time.Sleep(6 * time.Second)
-		if owner.current.Load() != g {
+		if owner.current.Load() != original {
 			t.Fatal("stable renewal rotated device")
 		}
 		a.SetDeadline(time.Now().Add(5 * time.Second))
@@ -307,7 +338,7 @@ func testGatewayIdentity(t *testing.T, real bool) {
 		sim.SetDrop(nil)
 		nodes[0].Moved()
 		next := waitGuard()
-		if next == g || next.bind == g.bind {
+		if next == g || original.bind.inbox == owner.current.Load().bind.inbox {
 			t.Fatal("reused revoked generation")
 		}
 		select {
@@ -423,8 +454,8 @@ func TestGatewayRoster(t *testing.T) {
 		packet[32] = 5 << 4
 		packet[8], packet[33] = 64, 2
 		fixChecksums(packet)
-		if old.bind == fresh.bind || old.bind.inbox == fresh.bind.inbox {
-			t.Fatal("inherited queued WireGuard messages")
+		if !(&gatewayDevice{used: old.peers}).reuses(members{fresh.key: fresh}) {
+			t.Fatal("address reuse did not require a new device")
 		}
 		for _, g := range []*memberGuard{old, fresh} {
 			d := gatewayIngress{newFakeTUN(), g}
