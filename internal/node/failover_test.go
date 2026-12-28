@@ -474,7 +474,10 @@ type relayLoss map[relayFlow]*rand.Rand
 func (loss relayLoss) drop(seed, phase uint64, f relayFlow, percent int) bool {
 	r := loss[f]
 	if r == nil {
-		// Preserve the original PCG seed and phase, with a byte per field.
+		// Keep the trial seed. Replace the shared second PCG word with
+		// a stream ID (phase in the low byte, then one byte per field).
+		// This changes the draws. Packet counts can vary with scheduling,
+		// but the nth draw of each flow no longer depends on other traffic.
 		stream := phase | uint64(f.from)<<8 | uint64(f.to)<<16 | uint64(f.outer)<<24 | uint64(f.inner)<<32
 		r = rand.New(rand.NewPCG(seed, stream))
 		loss[f] = r
@@ -500,6 +503,45 @@ func TestRelayLossIsolation(t *testing.T) {
 	}
 }
 
+func TestRelayLossReceiptInterference(t *testing.T) {
+	var links relayClassifier
+	links.setup(t, identity(t), []*wire.Identity{identity(t), identity(t), identity(t)})
+	// Replay the same 100 direct probes with and without interleaved
+	// authenticated receipts. No network timing or scheduling is involved.
+	classify := func(to byte, kind wire.Type) relayFlow {
+		links.packet = links.channels[to][0].Seal(kind, nil)
+		f, ok := links.classify(relayFlow{from: 0, to: to})
+		if !ok || f.outer != kind {
+			t.Fatal("failed to identify simulated packet")
+		}
+		return f
+	}
+	legacyShifts := 0
+	for seed := range uint64(10) {
+		quiet, noisy := relayLoss{}, relayLoss{}
+		// The former shared filter advances even when the extra packet
+		// is sent only to the coordinator.
+		before, after := rand.New(rand.NewPCG(seed, 2)), rand.New(rand.NewPCG(seed, 2))
+		for i := range 100 {
+			if i%25 == 0 {
+				noisy.drop(seed, 2, classify(3, wire.TypeMembershipReceipt), 15)
+				after.IntN(100)
+			}
+			probe := classify(1, wire.TypePing)
+			if (before.IntN(100) < 4) != (after.IntN(100) < 4) {
+				legacyShifts++
+			}
+			if quiet.drop(seed, 2, probe, 4) != noisy.drop(seed, 2, probe, 4) {
+				t.Fatalf("seed %d: receipt shifted loss on probe %d", seed, i)
+			}
+		}
+	}
+	if legacyShifts == 0 {
+		t.Fatal("control trace did not exercise shared-stream interference")
+	}
+	t.Logf("shared draws changed %d of 1000 probe decisions, isolated draws changed none", legacyShifts)
+}
+
 // Capture simulated receivers before the nodes start. The tap and filter
 // run under the same network lock and must never call back into a node.
 type relayClassifier struct {
@@ -510,7 +552,7 @@ type relayClassifier struct {
 
 func (c *relayClassifier) setup(t *testing.T, server *wire.Identity, nodes []*wire.Identity) {
 	// The three nodes have indices 0 through 2, the server has index 3.
-	ids := append(nodes, server)
+	ids := [...]*wire.Identity{nodes[0], nodes[1], nodes[2], server}
 	c.index = map[wire.Key]byte{}
 	for i, from := range ids {
 		c.index[from.Public()] = byte(i)
@@ -572,8 +614,12 @@ func (c *relayClassifier) install(n *trio, seed, phase uint64, percent int) rela
 		}
 		src, srcOK := hosts[from.Addr()]
 		dst, dstOK := hosts[to.Addr()]
+		if !srcOK || !dstOK {
+			n.t.Error("unknown host on lossy link")
+			return true
+		}
 		f, ok := c.classify(relayFlow{from: src, to: dst})
-		if !srcOK || !dstOK || !ok {
+		if !ok {
 			n.t.Error("unclassified packet on lossy link")
 		}
 		return loss.drop(seed, phase, f, share)
