@@ -59,6 +59,17 @@ const (
 	// TypeMembershipReceipt starts with SHA-256 of the sealed Registered
 	// datagram, sent only after applying its complete compact membership list.
 	TypeMembershipReceipt
+
+	// Direct member-coordinator wake control only. All use Wake.
+	TypeWakeBegin
+	TypeWakeChallenge
+	TypeWakeConfirm
+	TypeWakeReady
+	TypeWakeRedeem
+	TypeWakePermit
+	TypeWakeSent
+	TypeWakeCheck
+	TypeWakeObserved
 )
 
 // Register announces a node and the local endpoints it can be reached on.
