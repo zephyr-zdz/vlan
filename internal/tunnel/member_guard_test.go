@@ -46,6 +46,6 @@ func (l gatewayLease) guard(self, allowed wire.Key, local netip.AddrPort) (*memb
 	delete(peers, self)
 	return &memberGuard{
 		ctx: l.live, live: func() bool { return time.Now().Before(until) }, local: local, peer: peers[allowed], network: l.roster.Network,
-		key: allowed, self: self, peers: peers, bind: newBind(),
+		key: allowed, done: l.live.Done(), peers: peers,
 	}, nil
 }
