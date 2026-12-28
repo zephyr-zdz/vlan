@@ -8,7 +8,7 @@ Run only the [opt-in tests](../internal/tunnel/private_registration_test.go)
 with cached dependencies:
 
 ```sh
-GOPROXY=off GOTOOLCHAIN=local VLAN_TEST_PRIVATE_HTTPS=1 go test -race -count=1 -timeout=60s -run '^TestPrivateHTTPS' -v ./internal/tunnel
+GOPROXY=off GOTOOLCHAIN=local VLAN_TEST_PRIVATE_HTTPS=1 go test -race -count=1 -timeout=60s -run '^TestPrivateHTTPS(Admission|Bounds|Pressure|Lifetime|Restart|Cold)$' -v ./internal/tunnel
 ```
 
 ## What ran
@@ -82,8 +82,70 @@ The transport and reason in the
 test log describe the fixture only. This does not measure field demand,
 Internet latency, simultaneous startup traffic or service-level readiness.
 
-Keep this test-only. A mixed UDP/HTTPS pair, selective revocation while
-other sessions survive, live coordinator restart, prolonged overload,
-loss and p95 measurements, separate control and payload costs, and a
-bounded return to direct UDP remain open. No shipping fallback, automatic
-transport selection or deployment is proposed.
+The [recovery fixture](../internal/tunnel/https_recovery_test.go) below
+extends this lab. Neither experiment activates a production transport.
+
+## Mixed registration and recovery
+
+Run both stages with cached dependencies:
+
+```sh
+GOPROXY=off GOTOOLCHAIN=local VLAN_TEST_PRIVATE_HTTPS=1 go test -race -count=1 -run '^TestPrivateHTTPS' -timeout=150s -v ./internal/tunnel
+```
+
+Two port-restricted simnet clients use the same real coordinator and
+selector. Each client has at most one active route to the coordinator,
+either simulated UDP or the private pipe. A filter drops all simulated
+UDP involving an affected client. There is no random loss or seed.
+The test sets the outage schedule explicitly. It never installs peer
+addresses or selects a peer path. A network change calls `Node.Moved`
+to request fresh registration. Readiness requires the expected observed
+return address type, full peer key, assigned IP and selected path.
+The test log reports the phase reason and active transport only after
+matching both tagged TUN packets and checking their incoming WireGuard
+DATA sources. Direct and server-relayed deliveries are distinguished.
+
+A dual-HTTPS run also retires and recreates the private endpoint with
+fresh mutual TLS credentials and new return slots. The existing managed
+keys enroll again. Both running nodes must see their new slots in
+registration replies and exchange fresh packets. The coordinator stays
+alive. A separate withdrawal test leaves work in the HTTPS inbox, cancels
+the lab, checks refusal of old reads and writes, and rejects an old slot
+after re-enrollment. The new session must deliver only its own upload.
+This checks transport retirement, not revocation from the managed roster.
+
+The test tries UDP twice, waiting 250 ms and then 500 ms before the
+respective trials. During each one-second registration window HTTPS is
+deselected. The first trial must encounter blocked coordinator traffic and
+fail to register both clients over UDP. The lab discards the suspended
+queues, re-enrolls and verifies another relay exchange. The harness restores
+UDP just before the second trial. After both registrations and direct
+delivery, it stops the obsolete HTTPS workers and repeats the exchange
+without further HTTPS spending. No application sends are attempted during
+the registration gap. This bounded test schedule does not demonstrate
+automatic outage detection or uninterrupted failover.
+
+One Go 1.27.5 darwin/arm64 race run, wall-clock milliseconds to complete
+a sequential pair. Cold time starts before coordinator and node startup,
+after initial test CA setup. Loss and restoration times start at the
+respective filter changes. The last column is cumulative from restoration,
+including the first direct pair, shutdown and a second direct pair.
+
+| Scenario | Cold pair | Pair after UDP loss | Direct after restore | After HTTPS stop |
+| --- | ---: | ---: | ---: | ---: |
+| UDP control | 2652.0 | — | — | — |
+| A HTTPS, B UDP | 228.9 | — | 83.2 | 105.8 |
+| Both HTTPS | 188.8 | — | 74.4 | 99.3 |
+| Both UDP, then both HTTPS | 2648.6 | 919.5 | 5048.0 | 5071.5 |
+
+All 15 sampled pairs delivered 2/2, including the endpoint rebuild and
+three returns to relay after the first trial. Scheduling varies widely.
+The UDP control took 118.5 ms in a separate targeted run. The pipe lacks
+simnet's 10 ms per hop, so these numbers cannot rank the transports.
+The [simultaneous first-send limitation](udp-unavailable.md) still applies.
+
+Keep this test-only. Pair-wide shutdown on worker saturation fails closed
+but disrupts healthy peers. Budgets apply per lab session and reset on
+re-enrollment. Sustained backpressure, cumulative costs across restarts,
+loss and p95 measurements, selective withdrawal and live coordinator
+restart remain open. This supplies no evidence of deployment demand.
