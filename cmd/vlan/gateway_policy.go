@@ -32,14 +32,27 @@ func gatewayFields(data []byte, required ...string) error {
 }
 
 func (c *serverConfig) UnmarshalJSON(data []byte) error {
-	if _, err := service.ConfigFields(data, "gateway"); err != nil {
+	fields, err := service.ConfigFields(data, "gateway", "wake_rules")
+	if err != nil {
 		return err
 	}
 	type plain serverConfig
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	c.Gateway = nil
-	return d.Decode((*plain)(c))
+	c.WakeRules = nil
+	hasWake := fields["wake_rules"] != nil
+	if hasWake {
+		// Do not resolve wake pins against an earlier decode.
+		c.Nodes = nil
+	}
+	if err := d.Decode((*plain)(c)); err != nil {
+		if hasWake {
+			return errWakeConfig
+		}
+		return err
+	}
+	return c.checkWakeRules()
 }
 
 func gatewayKey(s string) (wire.Key, error) {

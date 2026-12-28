@@ -16,18 +16,32 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/node"
 	"github.com/zephyr-zdz/vlan/internal/service"
 	"github.com/zephyr-zdz/vlan/internal/upnp"
+	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
 // The default decoder accepts repeated, case-folded fields and silently
 // ignores null booleans. Neither may erase a router opt-out.
 func (c *nodeConfig) UnmarshalJSON(data []byte) error {
-	if _, err := service.ConfigFields(data, "no_upnp", "router_protocols"); err != nil {
+	fields, err := service.ConfigFields(data, "no_upnp", "router_protocols", "wake_requester", "wake_helper")
+	if err != nil {
 		return err
 	}
+	c.WakeHelper, c.WakeRequester = nil, nil
 	type plain nodeConfig
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
+	hasWake := fields["wake_requester"] != nil || fields["wake_helper"] != nil
+	if hasWake {
+		// Do not resolve wake pins against an earlier decode.
+		c.Server.PublicKey = wire.Key{}
+	}
 	if err := d.Decode((*plain)(c)); err != nil {
+		if hasWake {
+			return errWakeConfig
+		}
+		return err
+	}
+	if err := c.checkWakeBindings(); err != nil {
 		return err
 	}
 	return c.checkRouter()

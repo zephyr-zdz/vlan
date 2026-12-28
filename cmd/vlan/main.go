@@ -43,6 +43,7 @@ const (
 )
 
 type serverConfig struct {
+	WakeRules      []wakeServerRule   `json:"wake_rules,omitempty"`
 	Gateway        *gatewayPolicy     `json:"gateway,omitempty"`
 	Listen         string             `json:"listen"`
 	PrivateKeyFile string             `json:"private_key_file"`
@@ -62,6 +63,9 @@ func (c serverConfig) coord() coord.Config {
 }
 
 type nodeConfig struct {
+	WakeRequester []wakeRequesterRule `json:"wake_requester,omitempty"`
+	WakeHelper    *wakeHelperConfig   `json:"wake_helper,omitempty"`
+
 	Listen         string `json:"listen"`
 	PrivateKeyFile string `json:"private_key_file"`
 	ControlSocket  string `json:"control_socket,omitempty"` // optional
@@ -277,6 +281,9 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if len(config.WakeRules) > 0 {
+		log.Warn(wakeInactive)
+	}
 	if closeStatus, err := serveMembership(memberServer(path), server.Membership); err == nil {
 		defer closeStatus()
 	} else {
@@ -319,6 +326,12 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 	}
 	if err := config.check(); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := config.checkWakeIdentity(id); err != nil {
+		return err
+	}
+	if config.WakeRequester != nil || config.WakeHelper != nil {
+		log.Warn(wakeInactive)
 	}
 	if config.NoDiscovery && len(config.Services) > 0 {
 		log.Warn("no_discovery disables only automatic discovery. Other devices still see the configured services. Remove services to stop advertising them.")

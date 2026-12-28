@@ -212,7 +212,14 @@ func memberFlags(flags *flag.FlagSet) func(edit bool) (*members, error) {
 // save checks and writes the list, and makes an installed server use it. If only the last
 // part fails, the error says that the change is saved.
 func (m *members) save(ctx context.Context, done string, out io.Writer) error {
+	return m.saveWithRestart(ctx, done, out, restartService)
+}
+
+func (m *members) saveWithRestart(ctx context.Context, done string, out io.Writer, restart func(context.Context, service.Role, io.Writer) error) error {
 	defer m.release()
+	if err := m.config.checkWakeRules(); err != nil {
+		return err
+	}
 	if _, err := listenAddress(m.config.Listen); err != nil {
 		return fmt.Errorf("%s: %w", m.path, err)
 	}
@@ -232,13 +239,14 @@ func (m *members) save(ctx context.Context, done string, out io.Writer) error {
 	}
 	// Others may go on: whoever restarts the server last does so after the last change.
 	m.release()
+	if m.installed {
+		if err := restart(ctx, service.Server, out); err != nil {
+			return fmt.Errorf("the change is saved, but server activation is unconfirmed: %w", err)
+		}
+	}
 	fmt.Fprintf(out, "%s in %s\n", done, m.path)
 	if !m.installed {
 		fmt.Fprintln(out, "Restart the server if it is running, so that it reads the change.")
-		return nil
-	}
-	if err := restartService(ctx, service.Server, out); err != nil {
-		return fmt.Errorf("the change is saved, but the server does not use it yet: %w", err)
 	}
 	return nil
 }
@@ -375,6 +383,7 @@ func memberRemoveCommand(flags *flag.FlagSet) runner {
 			return fmt.Errorf("there is no device %q\nSee the names with: vlan member list", args[0])
 		}
 		m.config.removeGatewayKey(m.config.Nodes[i].PublicKey)
+		m.config.removeWakeKey(m.config.Nodes[i].PublicKey)
 		m.config.Nodes = slices.Delete(m.config.Nodes, i, i+1)
 		if err := m.save(ctx, "Removed "+args[0], out); err != nil {
 			return err
