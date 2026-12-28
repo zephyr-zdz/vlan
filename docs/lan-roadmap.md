@@ -38,28 +38,36 @@ do not establish interoperability or field performance.
 ## What the measurements change
 
 [Discovery fan-out](udp-fanout.md) (#116) stays intact. One admitted 94-byte
-SSDP or unknown game payload produced the following totals before encryption.
+SSDP or unknown game payload yielded one copy per reachable recipient.
+For 5, 20 and 70 recipients excluding the sender, those copies totaled
+710, 2,840 and 9,940 wrapped bytes respectively before encryption.
 Separate fake-interface checks saw all 570 intended deliveries across three
 destinations, two inputs and all sizes. Require evidence that filtering saves
 traffic without hiding unfamiliar lobbies before adding subscriptions.
 
 [Bounded probes](relay-scaling.md) (#37, #86, #89, #92) trade cold search
-time for lower large-network cost. The two fixtures count different populations.
+time for lower idle traffic in larger networks. Here the count includes
+the selector. Each column shows packets / UDP payload bytes per simulated
+minute, medians of three runs with a single selector and simulated peers.
 
-| Fan-out recipients excluding sender | Copies / wrapped bytes | Members including selector | Idle TX packets / bytes per simulated minute, baseline → bounded |
+| Members | Baseline selector TX | Bounded selector TX | All hops including TX, baseline → bounded |
 | ---: | ---: | ---: | ---: |
-| 5 | 5 / 710 | 5 | 132 / 13,355 → 144 / 15,638 |
-| 20 | 20 / 2,840 | 20 | 912 / 117,433 → 836 / 103,065 |
-| 70 | 70 / 9,940 | 70 | 6,762 / 1,079,936 → 3,036 / 374,190 |
+| 5 | 132 / 13,355 | 144 / 15,638 | 288 / 33,130 → 336 / 42,560 |
+| 20 | 912 / 117,433 | 836 / 103,065 | 2,508 / 380,686 → 2,204 / 321,218 |
+| 70 | 6,762 / 1,079,936 | 3,036 / 374,190 | 22,908 / 4,086,114 → 8,004 / 1,166,250 |
 
-Idle figures are three-run medians for one selector's outbound UDP payload
-traffic in simnet. All 360 warm cuts delivered authenticated relay DATA
+All 360 warm cuts delivered authenticated relay DATA
 within 5 simulated seconds. Bounded p95 was 1.210285 s, within one 50 ms
 send interval of baseline. At 70 members, median process CPU including all
 responders fell from 114.514 to 27.369 ms per 60 simulated seconds of
 idle time. With no direct path and only the last of 68 relays viable, startup
-took 5.77 s versus 0.57 s. At five members, keeping backup evidence within
-its 12 s lifetime costs 17.1% more TX bytes (~38 B/s).
+took 5.77 versus 0.57 simulated seconds. With one stable backup and 67
+alternatives, revisiting an improved path can take 536 s. Concurrent outages
+can trigger up to 16 explorations/s per affected destination.
+
+At five members, keeping backup evidence within its 12 s lifetime costs
+17.1% more bytes at the selector TX alone (~38 B/s). Including forwarding
+and replies, total idle bytes rose 28.5%.
 
 **Keep one path.** In [paired simulations](path-duplication.md) (#120), a
 one-second window capped at 30,000 copy bytes under independent 20%
@@ -91,7 +99,7 @@ in 42 ms. Two earlier runs also took about 4.54 s. The cause is unknown.
 
 Below TLS the pipes carried 31,260–83,824 bytes per session
 in both directions combined, excluding simulated UDP. These pipes model
-neither TCP nor WAN loss. One queue overflow retired both pipes. In a separate
+neither TCP nor WAN loss. One queue overflow retired both pipes. In one race-instrumented
 [backoff trial](private-https.md#automatic-registration-retries-in-the-lab),
 restoring UDP after the first relay pair yielded a verified direct pair
 2.213 s from controller start. Persistent outage exhausted four probes.
