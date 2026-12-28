@@ -149,3 +149,37 @@ reset or lock contention may end the call early. No helper callback runs
 under the node lock. The helper worker is
 joined during shutdown. Local filesystem sync and future adapter callbacks
 must finish before shutdown can complete.
+
+## Local requester command (inactive)
+
+This build does not start requester control or send Ethernet frames.
+`vlan wake desktop` requires a later activated Linux requester. The helper's
+separate `vlan init wake-helper` cannot activate it. There is no status,
+web, network or path option for submitting requests.
+
+The owner client uses only `/var/lib/vlan/wake-requester`, a dedicated
+0700 directory with trusted ancestors and single-link 0600 regular files.
+Processes sharing the owner UID are trusted. The daemon holds an exclusive
+directory lock. It publishes a fresh slot on startup and after consumption.
+One request can claim that slot. Its private file holds a local alias,
+timestamp, slot and random request ID. A crash can leave private files
+behind, but old slots cannot run after restart. The alias may also appear
+in shell history or process listings. Use a non-sensitive name.
+
+Admission expires in five seconds. The node has up to 90 seconds including
+observation. The client waits at most 97 seconds overall assuming responsive
+local storage and output. Interrupt withdraws the request on normal exit.
+The worker checks withdrawal every 100 ms. Cancellation, abrupt client death
+or timeout cannot guarantee that a packet was prevented. Check before retrying.
+
+Use `vlan wake -json desktop` for newline-delimited status and stage objects.
+Progress is best effort. Only a final `written` (helper queued the local
+packet) or `observed` (later authenticated registration) exits 0.
+`accepted` leaves the write uncertain. `unconfirmed` groups denial, loss
+and unavailability. Interrupted, cancelled or timed-out clients exit 1
+even if progress was seen. No stage proves a boot.
+
+`vlan wake -audit` reads only the last requester completion time (UTC) and
+stage, with optional `-json`. A successful read exits 0 regardless of stage.
+The record resets at daemon startup and may be stale after a crash.
+It provides no liveness guarantee or per-target history.

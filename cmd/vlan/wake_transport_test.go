@@ -48,12 +48,12 @@ func TestWakeTransport(t *testing.T) {
 	} {
 		t.Run(test, func(t *testing.T) {
 			l := newWakeLab(t)
-			synctest.Test(t, func(t *testing.T) { runWakeLab(t, l, test) })
+			synctest.Test(t, func(t *testing.T) { runWakeLab(t, l, test, (*node.Node).RequestWake) })
 		})
 	}
 }
 
-func runWakeLab(t *testing.T, l *wakeLab, test string) {
+func runWakeLab(t *testing.T, l *wakeLab, test string, request func(*node.Node, context.Context, string) node.WakeProgress) {
 	var sim simnet.Network
 	server := netip.MustParseAddrPort("203.0.113.1:1000")
 	var wg sync.WaitGroup
@@ -289,7 +289,7 @@ func runWakeLab(t *testing.T, l *wakeLab, test string) {
 		time.Sleep(600 * time.Millisecond)
 	}
 	result := make(chan node.WakeProgress, 1)
-	wg.Go(func() { result <- client.RequestWake(call, r.name) })
+	wg.Go(func() { result <- request(client, call, r.name) })
 	if test == "duplicate written" || test == "late observed" {
 		time.Sleep(time.Second)
 		start(target, "198.51.100.3", nil)
