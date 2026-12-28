@@ -37,6 +37,11 @@ func start(t testing.TB, server coord.Conn, addr netip.AddrPort, conns ...node.C
 
 func startConfigured(t testing.TB, configure func(int, *node.Config), server coord.Conn, addr netip.AddrPort, conns ...node.Conn) []member {
 	t.Helper()
+	return startWithCoordinator(t, coord.Config{}, configure, server, addr, conns...)
+}
+
+func startWithCoordinator(t testing.TB, config coord.Config, configure func(int, *node.Config), server coord.Conn, addr netip.AddrPort, conns ...node.Conn) []member {
+	t.Helper()
 	log := slog.New(slog.DiscardHandler)
 	ctx, cancel := context.WithCancel(context.Background())
 	identity := func() *wire.Identity {
@@ -55,7 +60,8 @@ func startConfigured(t testing.TB, configure func(int, *node.Config), server coo
 			Name: fmt.Sprint("n", i), PublicKey: ids[i].Public(), IP: netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 2)}),
 		})
 	}
-	s, err := coord.New(serverID, coord.Config{Network: network, Nodes: configs}, log)
+	config.Network, config.Nodes = network, configs
+	s, err := coord.New(serverID, config, log)
 	if err != nil {
 		t.Fatal(err)
 	}
