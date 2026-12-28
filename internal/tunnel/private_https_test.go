@@ -161,6 +161,7 @@ type labSession struct {
 	ctx     context.Context
 	revoke  context.CancelFunc
 	budget  labBudget
+	meter   *sessionMeter
 	workers sync.WaitGroup
 	server  labQueue
 	peers   [2]labPeer
@@ -280,7 +281,7 @@ func (p *labPeer) post(c io.ReadWriter, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err = req.Write(c); err != nil {
+	if err = p.session.meter.write(c, data, req.Write); err != nil {
 		return err
 	}
 	resp, err := http.ReadResponse(labReader(c), req)
@@ -328,7 +329,7 @@ func (s *labSession) exchange(h io.ReadWriter, i int) error {
 	if len(reply) > 0 {
 		resp.Body = io.NopCloser(bytes.NewReader(reply))
 	}
-	return resp.Write(h)
+	return s.meter.write(h, reply, resp.Write)
 }
 
 func (s *labSession) read(q labQueue, b []byte) (int, netip.AddrPort, error) {
