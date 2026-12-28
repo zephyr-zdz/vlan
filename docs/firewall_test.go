@@ -21,7 +21,7 @@ func TestFirewallExamples(t *testing.T) {
 	if !start || !end {
 		t.Fatal("missing Firewalls section")
 	}
-	blocks := regexp.MustCompile("(?ms)^```(\\w+)\n(.*?)^```$").FindAllStringSubmatch(section, -1)
+	blocks := regexp.MustCompile("(?ms)^```([^\n]*)\n(.*?)^```$").FindAllStringSubmatch(section, -1)
 	var shell, ps strings.Builder
 	var add, remove []string
 	names := map[string]bool{}
@@ -106,12 +106,20 @@ func TestFirewallExamples(t *testing.T) {
 	checkPermissions(t, "Linux", linux)
 
 	if runtime.GOOS == "windows" {
-		// The only program is this fixed parser call. Input is data even on syntax errors.
-		const parse = "$tokens=$null; $e=$null; [void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(),[ref]$tokens,[ref]$e); if ($e.Count) { exit 1 }"
+		// Keep the source separate from -Command and PowerShell's stdin handling.
+		// Require the parser to acknowledge the entire example, even on a clean exit.
+		const parse = `
+$source = $env:VLAN_DOCS_EXAMPLE
+if ([string]::IsNullOrWhiteSpace($source)) { exit 1 }
+$tokens = $errorsFound = $null
+[void][System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errorsFound)
+if ($errorsFound.Count) { $errorsFound.Message; exit 1 }
+[Console]::Write($source)
+`
 		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", parse)
-		cmd.Stdin = strings.NewReader(ps.String())
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("PowerShell parse: %v %s", err, out)
+		cmd.Env = append(os.Environ(), "VLAN_DOCS_EXAMPLE="+ps.String())
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != ps.String() {
+			t.Fatalf("PowerShell parse failed or input changed: %v (%d of %d bytes)", err, len(out), ps.Len())
 		}
 	} else {
 		cmd := exec.Command("/bin/sh", "-n")
