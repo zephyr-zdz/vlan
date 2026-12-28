@@ -119,7 +119,7 @@ func (n *Node) startWake(alias string, p *peer) *wakeCall {
 	// Synthetic connections implement the bounded write themselves.
 	c.writer, _ = n.conn.(wakeWriter)
 	if c.writer == nil {
-		c.writer = registeredWakeWriter(n.conn, c.run, n.cfg.Identity.Public())
+		c.writer = registeredWakeWriter(n.conn, c)
 		if c.writer == nil {
 			return nil
 		}

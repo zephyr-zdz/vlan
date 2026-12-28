@@ -18,7 +18,7 @@ import (
 
 func TestWakeUDP(t *testing.T) {
 	f := grants(t, 2)
-	if registeredWakeWriter(f.socket, t.Context(), f.cfg.Identity.Public()) != nil {
+	if registeredWakeWriter(f.socket, &wakeCall{n: f.Node, addr: f.r.Observed, b: wakeBinding{server: f.addr}}) != nil {
 		t.Fatal("unsupported connection acquired a sender")
 	}
 	packet := f.server.Seal(wire.TypeWakeBegin, wire.Wake{Request: [16]byte{1}}.Body())
@@ -39,7 +39,7 @@ func TestWakeUDP(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			w := wakeUDP{run: t.Context(), self: f.cfg.Identity.Public(),
+			w := wakeUDP{server: v4, peer: v6, run: t.Context(), self: f.cfg.Identity.Public(),
 				control: func(fn func(uintptr)) error { fn(91); return nil },
 				local: func(fd int) (unix.Sockaddr, error) {
 					if fd != 91 {
@@ -61,12 +61,15 @@ func TestWakeUDP(t *testing.T) {
 			}
 		})
 	}
-	w := wakeUDP{run: t.Context(), self: f.cfg.Identity.Public(), control: func(func(uintptr)) error { t.Fatal("unexpected descriptor access"); return nil }}
+	w := wakeUDP{server: v4, peer: v6, run: t.Context(), self: f.cfg.Identity.Public(), control: func(func(uintptr)) error { t.Fatal("unexpected descriptor access"); return nil }}
 	ctx, cancel := context.WithTimeout(t.Context(), wakeWriteLimit)
 	defer cancel()
 	for _, s := range []string{"127.0.0.1:80", "0.0.0.0:1", "255.255.255.255:7", "224.0.0.1:9", "192.0.2.1:0", "[::ffff:192.0.2.1]:9", "[fe80::1%en0]:9", "[2001:db8::1%en0]:9"} {
-		w.WriteWake(ctx, packet, netip.MustParseAddrPort(s))
+		if wakeEndpoint(netip.MustParseAddrPort(s)) {
+			t.Fatal("unsupported endpoint")
+		}
 	}
+	w.WriteWake(ctx, packet, netip.MustParseAddrPort("192.0.2.9:1000"))
 	w.WriteWake(ctx, nil, v4)
 	w.WriteWake(ctx, append(packet, make([]byte, 512)...), v4)
 	w.WriteWake(ctx, f.channel.Seal(wire.TypeWakeBegin, nil), v4)
@@ -89,7 +92,7 @@ func TestWakeUDPFailure(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), wakeWriteLimit)
 				defer cancel()
 				calls, want := 0, 0
-				w := wakeUDP{run: run, self: f.cfg.Identity.Public(),
+				w := wakeUDP{server: f.addr, peer: f.r.Observed, run: run, self: f.cfg.Identity.Public(),
 					control: func(fn func(uintptr)) error {
 						if name == "closed" {
 							return unix.EBADF

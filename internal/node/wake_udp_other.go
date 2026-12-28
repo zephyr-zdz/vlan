@@ -2,10 +2,4 @@
 
 package node
 
-import (
-	"context"
-
-	"github.com/zephyr-zdz/vlan/internal/wire"
-)
-
-func registeredWakeWriter(Conn, context.Context, wire.Key) wakeWriter { return nil }
+func registeredWakeWriter(Conn, *wakeCall) wakeWriter { return nil }

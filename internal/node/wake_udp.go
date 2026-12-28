@@ -15,24 +15,34 @@ import (
 )
 
 // Only Linux is enabled. Darwin also builds the injected syscall tests.
-func registeredWakeWriter(conn Conn, run context.Context, self wire.Key) wakeWriter {
+func registeredWakeWriter(conn Conn, c *wakeCall) wakeWriter {
 	udp, ok := conn.(*net.UDPConn)
 	if runtime.GOOS != "linux" || !ok || udp == nil {
+		return nil
+	}
+	// Reject an unsupported return path before redeeming or charging.
+	if !wakeEndpoint(c.b.server) || !wakeEndpoint(c.addr) || c.b.server == c.addr {
 		return nil
 	}
 	raw, err := udp.SyscallConn()
 	if err != nil {
 		return nil
 	}
-	return wakeUDP{run, self, raw.Control, unix.Getsockname, unix.SendmsgN}
+	return wakeUDP{run: c.run, self: c.n.cfg.Identity.Public(), server: c.b.server, peer: c.addr,
+		control: raw.Control, local: unix.Getsockname, send: unix.SendmsgN}
+}
+
+func wakeEndpoint(to netip.AddrPort) bool {
+	return wire.UsableEndpoint(to) && to.Addr().IsGlobalUnicast() && to.Addr().Zone() == "" && !to.Addr().Is4In6()
 }
 
 type wakeUDP struct {
-	run     context.Context
-	self    wire.Key
-	control func(func(uintptr)) error
-	local   func(int) (unix.Sockaddr, error)
-	send    func(int, []byte, []byte, unix.Sockaddr, int) (int, error)
+	server, peer netip.AddrPort
+	run          context.Context
+	self         wire.Key
+	control      func(func(uintptr)) error
+	local        func(int) (unix.Sockaddr, error)
+	send         func(int, []byte, []byte, unix.Sockaddr, int) (int, error)
 }
 
 // Only wakeCall.send selects a destination and seals a packet. Control
@@ -40,8 +50,7 @@ type wakeUDP struct {
 // not wait on the shared socket's write lock, poller or write deadline.
 func (w wakeUDP) WriteWake(ctx context.Context, packet []byte, to netip.AddrPort) bool {
 	until, ok := ctx.Deadline()
-	if !ok || time.Until(until) > wakeWriteLimit || !wire.UsableEndpoint(to) ||
-		!to.Addr().IsGlobalUnicast() || to.Addr().Zone() != "" || to.Addr().Is4In6() {
+	if !ok || time.Until(until) > wakeWriteLimit || (to != w.server && to != w.peer) || !wakeEndpoint(to) {
 		return false
 	}
 	if sender, ok := wire.Sender(packet); !ok || sender != w.self || len(packet) > 512 {
