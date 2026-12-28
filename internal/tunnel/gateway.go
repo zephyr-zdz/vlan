@@ -83,65 +83,42 @@ func tcpSum(ip []byte) uint16 {
 	return sum(tail, ip[12:20], []byte{0, 6, byte(n >> 8), byte(n)}, tcp)
 }
 
-// The handler must respect cancellation and finish before returning.
-// It receives no stack, raw device or dial capability.
+// Every accepted connection owns its preparation result, even on late success.
 type gatewayHandler struct {
-	prepare func(context.Context, wire.Key) error
-	serve   func(context.Context, wire.Key, net.Conn)
+	network netip.Prefix
+	prepare func(context.Context, wire.Key) (net.Conn, error)
+	serve   func(context.Context, wire.Key, *guardedConn, *guardedConn)
 }
 
 const gatewaySlots = 8
 
 func (g *memberGuard) handle(c net.Conn, h gatewayHandler) {
-	defer c.Close()
-	closed := make(chan struct{})
-	stop := context.AfterFunc(g.ctx, func() { c.Close(); close(closed) })
-	defer func() {
-		if !stop() {
-			<-closed
-		}
-	}()
+	defer closeOnCancel(g.ctx, c)()
 	local, ok := c.LocalAddr().(*net.TCPAddr)
 	remote, tcp := c.RemoteAddr().(*net.TCPAddr)
-	if !g.valid() || !ok || !tcp || local.AddrPort() != g.local || remote.AddrPort().Addr() != g.peer {
+	if !g.valid() || g.network != h.network || !ok || !tcp || local.AddrPort() != g.local || remote.AddrPort().Addr() != g.peer {
 		return
 	}
 	pending, cancel := context.WithTimeout(g.ctx, 5*time.Second)
-	err := h.prepare(pending, g.key)
-	ready := err == nil && pending.Err() == nil
+	deadline, _ := pending.Deadline()
+	backend, err := h.prepare(pending, g.key)
+	ready := err == nil && pending.Err() == nil && time.Now().Before(deadline)
 	cancel()
-	if ready && g.valid() {
-		h.serve(g.ctx, g.key, guardedConn{c, g})
+	if backend != nil {
+		defer closeOnCancel(g.ctx, backend)()
 	}
-}
-
-type guardedConn struct {
-	net.Conn
-	guard *memberGuard
-}
-
-func (c guardedConn) Read(b []byte) (int, error) {
-	if !c.guard.valid() {
-		return 0, net.ErrClosed
+	if !ready || !g.valid() {
+		return
 	}
-	if err := c.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		return 0, err
+	pair := &gatewaySession{guard: g, front: c, back: backend}
+	if pair.touch() != nil {
+		return
 	}
-	n, err := c.Conn.Read(b)
-	if !c.guard.valid() {
-		return 0, net.ErrClosed
+	var target *guardedConn
+	if backend != nil {
+		target = &guardedConn{backend, pair}
 	}
-	return n, err
-}
-
-func (c guardedConn) Write(b []byte) (int, error) {
-	if !c.guard.valid() {
-		return 0, net.ErrClosed
-	}
-	if err := c.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		return 0, err
-	}
-	return c.Conn.Write(b)
+	h.serve(g.ctx, g.key, &guardedConn{c, pair}, target)
 }
 
 // start owns the listener, pending and active handlers and reply pump.

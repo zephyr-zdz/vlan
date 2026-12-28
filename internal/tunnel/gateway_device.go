@@ -34,14 +34,16 @@ func (g *gateway) deliver(message []byte, from node.Source) {
 type members map[wire.Key]*memberGuard
 
 func (g *gateway) run(ctx context.Context, id *wire.Identity, n *node.Node, allowed []wire.Key, local netip.AddrPort, h gatewayHandler) error {
-	if !n.GatewayFor(id.Public(), allowed...) || !local.Addr().Is4() || !wire.UsableEndpoint(local) || h.prepare == nil || h.serve == nil {
+	if !n.GatewayFor(id.Public(), allowed...) || !local.Addr().Is4() || !wire.UsableEndpoint(local) ||
+		wire.CheckNetwork(h.network) != nil || !h.network.Contains(local.Addr()) ||
+		local.Addr() == h.network.Addr() || local.Addr() == wire.Broadcast(h.network) || h.prepare == nil || h.serve == nil {
 		return errors.New("invalid exclusive gateway configuration")
 	}
 	return g.serve(ctx, id, n, h, func(old members) members {
 		next := members{}
 		seen := map[netip.Addr]bool{}
 		for _, a := range n.GatewayGrants() {
-			if a.Local != local.Addr() || !a.Valid() {
+			if a.Local != local.Addr() || a.Network != h.network || !a.Valid() {
 				continue
 			}
 			if seen[a.IP] || next[a.Key] != nil {

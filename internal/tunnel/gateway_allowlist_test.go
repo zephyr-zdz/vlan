@@ -26,18 +26,18 @@ type allowlistTest struct {
 func (a *allowlistTest) handler(t *testing.T, keys []wire.Key) gatewayHandler {
 	a.waiting = make(chan struct{})
 	a.canceled = make(chan error, 1)
-	return gatewayHandler{
-		prepare: func(ctx context.Context, k wire.Key) error {
+	return gatewayHandler{network: network,
+		prepare: func(ctx context.Context, k wire.Key) (net.Conn, error) {
 			a.admitted.Add(1)
 			if k == keys[0] && a.pending.CompareAndSwap(true, false) {
 				close(a.waiting)
 				<-ctx.Done()
 				a.canceled <- ctx.Err()
-				return nil
+				return nil, nil
 			}
-			return nil
+			return nil, nil
 		},
-		serve: func(ctx context.Context, k wire.Key, c net.Conn) {
+		serve: func(ctx context.Context, k wire.Key, c, _ *guardedConn) {
 			if k != keys[0] && k != keys[1] {
 				t.Error("unauthorized member")
 				return
@@ -141,40 +141,7 @@ func (a *allowlistTest) exercise(t *testing.T, ctx context.Context, sim *simnet.
 	case <-time.After(time.Second):
 		t.Fatal("no pending work")
 	}
-	// Hold coordinator replies until the partial removal is observable.
-	// Otherwise a concurrent refresh could replace the device before
-	// the test sees the intermediate state. Simnet serializes tap and
-	// drop under its network lock. Inject bypasses this outbound filter.
-	gatewayAddr := netip.MustParseAddrPort("198.51.100.1:1000")
-	var packet []byte
-	var held [][]byte
-	sim.SetTap(func(p []byte) { packet = p })
-	sim.SetDrop(func(from, to netip.AddrPort) bool {
-		if from != serverAddr || to != gatewayAddr {
-			return false
-		}
-		if len(held) < 32 {
-			held = append(held, append([]byte(nil), packet...))
-		} else {
-			t.Error("unexpected coordinator burst during removal")
-		}
-		return true
-	})
-	// An authenticated conflicting assignment revokes access while a
-	// preparation is pending. A peer report alone can never grant access.
-	stamp := time.Now().UnixNano()
-	report := func(ip netip.Addr) {
-		stamp++
-		packet, err := server.SealJSON(wire.TypePeer, wire.Peer{
-			Time: stamp, Key: keys[0], Name: "n1", IP: ip,
-			Endpoints: []netip.AddrPort{netip.MustParseAddrPort("198.51.100.2:1000")},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sim.Inject(serverAddr, gatewayAddr, packet)
-	}
-	report(addr("10.77.0.99"))
+	restore := withdraw(t, sim, server, old)
 	select {
 	case err := <-a.canceled:
 		if !errors.Is(err, context.Canceled) {
@@ -192,12 +159,7 @@ func (a *allowlistTest) exercise(t *testing.T, ctx context.Context, sim *simnet.
 	if old.valid() || owner.current.Load() != d || lookup(2) != stable {
 		t.Fatal("wrong grant retired")
 	}
-	report(old.peer)
-	sim.SetDrop(nil)
-	sim.SetTap(nil)
-	for _, p := range held {
-		sim.Inject(serverAddr, gatewayAddr, p)
-	}
+	restore()
 	probe(two, 2)
 	wait(func() bool { return lookup(1) != nil })
 	if lookup(1) == old || lookup(2) != stable || owner.current.Load() == d {
@@ -286,5 +248,52 @@ func TestGatewayReplyIsolation(t *testing.T) {
 	var b [20]byte
 	if n, err := d.Read([][]byte{b[:]}, []int{0}, 0); err != nil || n != 1 || b[8] != 2 {
 		t.Fatal("reply crossed generations or destinations")
+	}
+}
+
+// withdraw sends a conflicting authenticated report and returns the
+// restoration step. Only a subsequent coordinator grant restores access.
+func withdraw(t *testing.T, sim *simnet.Network, server *wire.Channel, old *memberGuard) func() {
+	// Hold coordinator replies until the partial removal is observable.
+	// Otherwise a concurrent refresh could replace the device before
+	// the test sees the intermediate state. Simnet serializes tap and
+	// drop under its network lock. Inject bypasses this outbound filter.
+	gatewayAddr := netip.MustParseAddrPort("198.51.100.1:1000")
+	var packet []byte
+	var held [][]byte
+	sim.SetTap(func(p []byte) { packet = p })
+	sim.SetDrop(func(from, to netip.AddrPort) bool {
+		if from != serverAddr || to != gatewayAddr {
+			return false
+		}
+		if len(held) < 32 {
+			held = append(held, append([]byte(nil), packet...))
+		} else {
+			t.Error("unexpected coordinator burst during removal")
+		}
+		return true
+	})
+	// An authenticated conflicting assignment revokes access while a
+	// preparation is pending. A peer report alone can never grant access.
+	stamp := time.Now().UnixNano()
+	report := func(ip netip.Addr) {
+		stamp++
+		packet, err := server.SealJSON(wire.TypePeer, wire.Peer{
+			Time: stamp, Key: old.key, Name: "n1", IP: ip,
+			Endpoints: []netip.AddrPort{netip.MustParseAddrPort("198.51.100.2:1000")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sim.Inject(serverAddr, gatewayAddr, packet)
+	}
+	report(addr("10.77.0.99"))
+	return func() {
+		report(old.peer)
+		sim.SetDrop(nil)
+		sim.SetTap(nil)
+		for _, p := range held {
+			sim.Inject(serverAddr, gatewayAddr, p)
+		}
 	}
 }
