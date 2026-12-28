@@ -232,7 +232,13 @@ func (n *Node) bindGateway(r registration, src netip.AddrPort, packet []byte) {
 	g.server, g.registered = src, r.at
 	g.query.Binding = sha256.Sum256(packet)
 	g.sent = time.Time{}
-	g.next = g.last.Add(time.Second)
+	// The coordinator spaces arrivals by one second across both families.
+	// Leave half a second for a faster path, and briefly coalesce replies
+	// when the higher sequence number can still supersede this binding.
+	g.next = g.last.Add(1500 * time.Millisecond)
+	if wait := r.at.Add(serverAnswer); r.time < n.lastTime && wait.After(g.next) {
+		g.next = wait
+	}
 	n.wakeUp()
 }
 
@@ -343,6 +349,18 @@ func (n *Node) applyGrant(src netip.AddrPort, body []byte) {
 		}
 		if old, ok := g.active[k]; ok && old.life.check(sent, ttl, true) {
 			continue
+		}
+		// A previous generation may have expired while we were waiting
+		// for its timer lock. Check again before publishing a replacement.
+		if grantRemaining(sent, ttl, time.Now()) <= 0 {
+			delete(g.active, k)
+			continue
+		}
+		select {
+		case <-n.runDone:
+			n.resetGateway()
+			return
+		default:
 		}
 		l := &grantLife{done: make(chan struct{}), stopped: n.runDone, changed: g.changed, start: sent, ttl: ttl}
 		grant := GatewayGrant{k, a.IP, n.self.IP, n.self.Network, l.done, l}

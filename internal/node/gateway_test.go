@@ -155,6 +155,12 @@ func TestGatewayCorrelation(t *testing.T) {
 		}
 		f.bind(t)
 		time.Sleep(time.Second)
+		f.socket.packet = nil
+		f.queryGateway(time.Now())
+		if f.socket.packet != nil {
+			t.Fatal("missing arrival margin")
+		}
+		time.Sleep(500 * time.Millisecond)
 		next := f.ask(t)
 		if next.Challenge == q.Challenge || next.Binding == q.Binding {
 			t.Fatal("reused query")
@@ -304,6 +310,14 @@ func TestGatewaySimnet(t *testing.T) {
 		}
 		ordinary := start(target, "198.51.100.1")
 		n := start(client, "198.51.100.2", target.Public())
+		defer func() {
+			cancel()
+			for range 3 {
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}
+		}()
 		time.Sleep(2 * time.Second)
 		if ordinary.GatewayChanged() != nil || len(ordinary.GatewayGrants()) != 0 {
 			t.Fatal("default node opted in")
@@ -333,6 +347,37 @@ func TestGatewaySimnet(t *testing.T) {
 			t.Fatal("redundant notification")
 		default:
 		}
+		// The server rate-limits arrivals. Delay a query by 300ms, then
+		// register on a faster path while the first response is in flight.
+		net.SetLatency(func(from, to netip.Addr) time.Duration { return 300 * time.Millisecond })
+		var sent time.Time
+		for range 110 {
+			time.Sleep(50 * time.Millisecond)
+			n.mu.Lock()
+			sent = n.gateway.sent
+			n.mu.Unlock()
+			if !sent.IsZero() {
+				break
+			}
+		}
+		if sent.IsZero() {
+			t.Fatal("no renewal query")
+		}
+		time.Sleep(time.Until(sent.Add(400 * time.Millisecond)))
+		net.SetLatency(nil)
+		n.mu.Lock()
+		n.register(time.Now())
+		n.mu.Unlock()
+		// Exercise the earliest tick at which a zero-margin client would
+		// send again. At the server the two arrivals would be 710ms apart.
+		time.Sleep(time.Until(sent.Add(time.Second)))
+		n.mu.Lock()
+		n.queryGateway(time.Now())
+		n.mu.Unlock()
+		time.Sleep(2200 * time.Millisecond)
+		if !a.Valid() {
+			t.Fatal("rate-limited after faster registration")
+		}
 		net.SetDrop(func(from, to netip.AddrPort) bool { return from == addr || to == addr })
 		time.Sleep(9 * time.Second)
 		synctest.Wait()
@@ -355,11 +400,7 @@ func TestGatewaySimnet(t *testing.T) {
 			t.Fatal("missing fresh grant on recovery")
 		}
 		cancel()
-		for range 3 {
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-		}
+		synctest.Wait()
 		revoked(t, current[0])
 	})
 }
@@ -521,6 +562,12 @@ func TestGatewayFamilies(t *testing.T) {
 			t.Fatal("first family rotated live assignment")
 		}
 		f.addr = f.serverAddrs[0]
+		f.socket.packet = nil
+		f.queryGateway(time.Now())
+		if f.socket.packet != nil {
+			t.Fatal("did not wait for the second family")
+		}
+		time.Sleep(time.Second)
 		v4query := f.ask(t)
 		deny := f.channel.Seal(wire.TypeGatewayGrant, v4query.Body([]wire.GatewayAccess{{}}))
 		f.handle(v6, v6packet)
@@ -530,6 +577,12 @@ func TestGatewayFamilies(t *testing.T) {
 		}
 		f.addr = v6
 		time.Sleep(time.Second)
+		f.socket.packet = nil
+		f.queryGateway(time.Now())
+		if f.socket.packet != nil {
+			t.Fatal("missing arrival margin")
+		}
+		time.Sleep(500 * time.Millisecond)
 		next := f.ask(t)
 		if next.Binding != sha256.Sum256(v6packet) {
 			t.Fatal("wrong latest binding")
@@ -564,7 +617,7 @@ func TestGatewayRestart(t *testing.T) {
 		if f.gateway.server.IsValid() {
 			t.Fatal("pre-restart registration rebound gateway")
 		}
-		time.Sleep(time.Second)
+		time.Sleep(1500 * time.Millisecond)
 		f.bind(t)
 		q := f.ask(t)
 		f.handle(f.addr, reply)

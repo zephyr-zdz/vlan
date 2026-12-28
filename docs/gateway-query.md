@@ -61,7 +61,10 @@ Short IDs and peer reports can veto access but never authorize it.
 One random challenge is outstanding at a time. A new registration round
 retires it. Query the latest applied binding every five seconds, including
 when the server ignores queries, stopping at binding expiry. A fresh binding
-can prompt an earlier query, at most once per second. Only a direct,
+can prompt an earlier query. Allow up to one second for the second family
+to answer. Space sends by at least 1.5 seconds to leave 500 ms of margin
+for the coordinator's one-second arrival limit. Larger latency changes or
+packet loss can still interrupt a lease. Only a direct,
 authenticated grant from the pinned coordinator at the same address and
 port can answer. Require an exact match of challenge, binding and ordered
 keys. Reject at three seconds and never extend a deadline on a retry.
