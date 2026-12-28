@@ -174,13 +174,21 @@ func Uninstall(role Role) (string, error) {
 }
 
 // Restart restarts a service, for example to read a changed configuration.
-func Restart(role Role) error {
+func Restart(role Role, check func(Role, string, bool) error) error {
 	s, err := current(role == Node && ByUser())
 	if err != nil {
 		return err
 	}
+	return s.restartInstalled(role, check)
+}
+
+func (s *system) restartInstalled(role Role, check func(Role, string, bool) error) error {
 	if !s.installed(role) {
 		return fmt.Errorf("the %s service is not installed", role)
+	}
+	path := s.configFile(role)
+	if err := check(role, path, s.home != ""); err != nil {
+		return err
 	}
 	if s.goos == "darwin" {
 		return s.run("/bin/launchctl", "kickstart", "-k", "system/"+launchdLabel)
@@ -271,7 +279,11 @@ func Administrator() bool { return os.Geteuid() == 0 }
 
 // ConfigFile returns the configuration file of an installed service.
 func ConfigFile(role Role) string {
-	return installation(role).configDir() + "/" + string(role) + ".json"
+	return installation(role).configFile(role)
+}
+
+func (s *system) configFile(role Role) string {
+	return s.path(s.configDir() + "/" + string(role) + ".json")
 }
 
 // LogCommand returns a program that shows the end of the log and, with follow,

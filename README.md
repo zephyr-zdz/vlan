@@ -370,6 +370,12 @@ go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
 
 `vlan status` and `vlan-ui` work without `sudo` for the user who installed the node.
 
+`vlan service restart [node|server]` checks the installed copy of `node.json` or
+`server.json` and its key before stopping the service. If the file is missing,
+restore the installed copy and retry. If validation fails, check the contents
+and read permissions. A Linux user node still needs `userspace` or `no_interface`.
+A successful check cannot guarantee that the service will start.
+
 `vlan doctor` checks one thing after the other, from the node on this machine to the
 service on the other one: whether the list of devices is current, where the name leads,
 which interface the system uses, and the path. It only reads, and connects to the other

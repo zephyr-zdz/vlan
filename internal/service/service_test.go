@@ -365,3 +365,66 @@ func TestUninstallRemovesLeftoversOfAnUpdate(t *testing.T) {
 		}
 	}
 }
+
+func TestRestartInstalled(t *testing.T) {
+	for _, test := range []struct {
+		goos         string
+		role         Role
+		user, daemon bool
+	}{
+		{"linux", Server, false, false},
+		{"linux", Node, false, false},
+		{"linux", Node, true, false},
+		{"linux", Node, true, true},
+		{"darwin", Node, false, false},
+		{"darwin", Server, false, false},
+	} {
+		f := newFixture(t, test.goos)
+		if test.user {
+			f.home = testHome
+		}
+		target := f.definition(test.role)
+		if test.daemon {
+			target = f.marker()
+		}
+		checked := 0
+		var failure error
+		check := func(role Role, path string, user bool) error {
+			checked++
+			if role != test.role || path != f.path(f.configDir()+"/"+string(role)+".json") || user != test.user {
+				t.Fatalf("wrong restart target for %+v", test)
+			}
+			return failure
+		}
+		absent := func() {
+			t.Helper()
+			err := f.restartInstalled(test.role, check)
+			if err == nil || !strings.Contains(err.Error(), "not installed") || checked != 0 || len(f.calls) != 0 {
+				t.Fatalf("unexpected restart of uninstalled service %+v: %v", test, err)
+			}
+		}
+		absent()
+		if err := os.MkdirAll(filepath.Dir(f.path(target)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.path(target), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if test.goos == "darwin" && test.role == Server {
+			absent()
+			continue
+		}
+		for i, cause := range []error{os.ErrNotExist, os.ErrPermission, errors.New("read error")} {
+			failure = cause
+			if err := f.restartInstalled(test.role, check); err != cause || checked != i+1 || len(f.calls) != 0 {
+				t.Fatalf("failed check reached manager for %+v: %v, %v", test, err, f.calls)
+			}
+		}
+		if !test.daemon { // only exercise fake systemctl and launchctl
+			failure = nil
+			if err := f.restartInstalled(test.role, check); err != nil || len(f.calls) != 1 {
+				t.Fatalf("restart after repair for %+v: %v, %v", test, err, f.calls)
+			}
+		}
+	}
+}

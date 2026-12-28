@@ -245,3 +245,55 @@ func TestInitRelayOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRestartConfig(t *testing.T) {
+	for _, role := range []service.Role{service.Node, service.Server} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			path := string(role) + ".json"
+			reject := func(path, want string) {
+				t.Helper()
+				err := checkRestartConfig(role, path, false)
+				if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "private-value") {
+					t.Fatalf("expected %q without configuration data, got %v", want, err)
+				}
+			}
+			reject(path, "missing")
+			reject(".", "regular file")
+
+			reject("private-value\x00", "regular file")
+			if err := keygen(string(role)+".key", io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			valid := `{"private_key_file":"server.key","network":"10.9.0.0/29"}`
+			if role == service.Node {
+				valid = fmt.Sprintf(`{"private_key_file":"node.key","server":{"address":"offline.invalid:47700","public_key":%q}}`, newKey(t))
+			}
+			write := func(data string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(`{"private-value":true}`)
+			reject(path, "check the installed")
+			write(strings.Replace(valid, string(role)+".key", "private-value", 1))
+			reject(path, "key file")
+			write(valid)
+			if err := checkRestartConfig(role, path, false); err != nil {
+				t.Fatal(err)
+			}
+			if role == service.Node {
+				if err := checkRestartConfig(role, path, true); err == nil {
+					t.Fatal("accepted a privileged interface for a user node")
+				}
+				write(strings.Replace(valid, "47700", "99999", 1))
+				reject(path, "check the installed")
+				write(strings.Replace(valid, "{", `{"userspace":true,`, 1))
+				if err := checkRestartConfig(role, path, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
