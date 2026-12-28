@@ -24,12 +24,12 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/wire"
 )
 
-func TestGatewayIdentity(t *testing.T) { testGatewayIdentity(t, 0) }
-func TestGatewayLeases(t *testing.T)   { testGatewayIdentity(t, 1) }
+func TestGatewayIdentity(t *testing.T) { testGatewayIdentity(t, 0, nil) }
+func TestGatewayLeases(t *testing.T)   { testGatewayIdentity(t, 1, nil) }
 
-func TestGatewayAllowlist(t *testing.T) { testGatewayIdentity(t, 2) }
+func TestGatewayAllowlist(t *testing.T) { testGatewayIdentity(t, 2, nil) }
 
-func testGatewayIdentity(t *testing.T, count int) {
+func testGatewayIdentity(t *testing.T, count int, fixed *targetTest) {
 	real := count > 0
 	// n0 is the gateway, n1 is allowed, n2 needs a second grant and n3 sends
 	// TCP from n1's address under its own authenticated WireGuard key.
@@ -130,7 +130,9 @@ func testGatewayIdentity(t *testing.T, count int) {
 		},
 	}
 	var multi allowlistTest
-	if count == 2 {
+	if fixed != nil {
+		handler = fixed.handler(t)
+	} else if count == 2 {
 		handler = multi.handler(t, policy)
 	}
 	var nodes [4]*node.Node
@@ -265,7 +267,11 @@ func testGatewayIdentity(t *testing.T, count int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		multi.exercise(t, ctx, &sim, &owner, policy, clients, channel, local, &attempts[3])
+		if fixed != nil {
+			fixed.exercise(t, ctx, &sim, &owner, policy, clients, channel, local, &attempts[3])
+		} else {
+			multi.exercise(t, ctx, &sim, &owner, policy, clients, channel, local, &attempts[3])
+		}
 		cancel()
 		await(ended)
 		return

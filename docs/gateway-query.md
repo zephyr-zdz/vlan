@@ -1,7 +1,8 @@
 # Gateway authorization query
 
 Refs #36 and #12. The coordinator and node support internal queries.
-There is no listener, forwarding, CLI or file setting. An internal caller must pin each
+There is no CLI or file setting. The internal [gateway](gateway-identity.md)
+requires explicit authorization. An internal caller must pin each
 gateway's full member key and 1–16 allowed target keys in
 `coord.Config.GatewayTargets`. An absent target may stay pinned after removal
 but receives no grant. Update gateway eligibility when removing a gateway.

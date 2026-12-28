@@ -1,7 +1,7 @@
 # Restricted gateway ingress
 
-Refs #36. This internal tunnel mode has no CLI, configuration file switch
-or backend. Only tests currently start it. It owns one identity, 1–16
+Refs #36. Only tests currently start this internal tunnel mode. No CLI or
+configuration file activates it. It owns one identity, 1–16
 explicitly allowed full keys and one exact virtual IPv4 TCP socket. A second WireGuard
 device for that identity is rejected in this process, including an ordinary
 tunnel. Do not run the same identity in another process.
@@ -25,6 +25,32 @@ IPv4 and TCP lengths and checksums, rejecting IP options and fragments.
 gVisor handles TCP state. There is no OS listener, self-delivery, broadcast
 adapter, local dial API or general loopback forwarder in this path.
 
+## Fixed TCP destination
+
+One rule binds the listener to one canonical RFC1918 IPv4 literal and a
+nonzero decimal TCP port outside the entire virtual network. The configured
+network must match the live grant. Hostnames, URLs, mapped IPv6 addresses,
+lists and ranges are invalid. The gateway dials the fixed address directly
+with TCP4. It does no name lookup or proxy discovery and never interprets
+HTTP Host, CONNECT, TLS SNI or other client data to select a destination.
+There is no UDP discovery, subnet routing or activation by service cards
+or cached membership.
+
+Operators must trust the chosen service and its routing. A private address
+alone cannot identify the intended machine. If the dial's local IP matches
+the target, the gateway closes it before copying bytes. This check occurs
+after TCP connection establishment. Other interface aliases, NAT, port
+redirects, address reassignment and backend proxies can still create loops
+or expose other services. Do not point a rule at a forwarding proxy or
+another gateway. The service sees the gateway as the TCP source. Keep
+application authentication enabled.
+
+TLS passes through unchanged. Clients need a trusted certificate matching
+the name or IP they verify. A certificate for the printer's DNS name does
+not normally cover the gateway's virtual IP. Use a client that can verify
+the correct service name or provision a matching certificate. The gateway
+does not change DNS, install certificates or relax verification.
+
 ## Lifetime and limits
 
 An unchanged live renewal keeps the same cancellation channel, stack and
@@ -46,8 +72,13 @@ revocation until authorization expires.
 
 - At most eight pending and serving handlers per member and twelve across
   the gateway. Each member has its own listener backlog of eight.
-- Five-second preparation context and 30-second per-operation stream
-  deadlines. Internal handlers must honor cancellation and return promptly.
+- Each dial occupies a handler slot and has a five-second timeout. Even a
+  late successful connection is closed. Cancellation closes both sockets
+  and waits for both copy directions. Dialers must honor cancellation.
+- After setup, either direction making progress refreshes a shared 30-second
+  idle deadline. TCP half-close lets a service answer after request EOF.
+  The guarded streams use the standard buffered copy path in each direction
+  (32 KiB per direction in this Go version).
 - TCP send and receive buffer settings cap each direction at 64 KiB.
   The device inbox and each stack’s outbound queue hold 1024 packets each.
   These limits do not describe total process memory.
@@ -55,7 +86,7 @@ revocation until authorization expires.
 ## Reproduce
 
 ```sh
-GOPROXY=off GOTOOLCHAIN=local go test -mod=readonly -race -count=2 -timeout=4m ./internal/userspace ./internal/tunnel -run '^Test(Ingress|Gateway.*|PrivateRelay)$'
+GOPROXY=off GOTOOLCHAIN=local go test -mod=readonly -race -count=2 -timeout=6m ./internal/userspace ./internal/tunnel -run '^Test(Ingress|Gateway.*|FixedTarget.*|PrivateRelay)$'
 ```
 
 TestGatewayAllowlist checks two authenticated clients and a denied third,
@@ -69,5 +100,8 @@ admission on the original client and saturation. TestGatewayIdentity keeps
 the earlier full-roster fixture on the same implementation so a denied key
 can complete a WireGuard handshake and attempt to spoof another source.
 TestGatewayRoster uses a synthetic clock and packet sink for address reuse.
-No fixture contacts a real service. Fixed private backends, TLS passthrough
-and operator activation remain separate work.
+TestGatewayFixed maps only the expected synthetic address to a loopback
+test socket. It exercises an IPP-style exchange, TLS name verification with
+a temporary in-memory CA, selective revocation during a delayed dial and an
+active session, reapproval and expiry. TestFixedTargetLifetime uses in-memory
+pipes and a virtual clock. No fixture dials a private LAN service.
