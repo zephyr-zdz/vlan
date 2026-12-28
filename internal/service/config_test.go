@@ -17,6 +17,9 @@ func TestConvertAmbiguous(t *testing.T) {
 		`"server":{"address":"one","Address":"two"}`,
 		`"nodes":[{"name":"one","n\u0061me":"two"}]`,
 		`"gateway":{"allow":[],"ALLOW":[]}`,
+		`"wake_rules":[{"target":"a","Target":"b"}]`,
+		`"wake_requester":[{"alias":"a","ALIAS":"b"}]`,
+		`"wake_helper":{"targets":[{"target_mac":"a","Target_MAC":"b"}]}`,
 		`"services":[{"port":1,"Port":2}]`,
 		`"relay_budget":{"network":null,"Network":null}`,
 	} {

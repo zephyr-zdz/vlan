@@ -1,7 +1,7 @@
 # Wake authorization protocol
 
-Refs #17. This is internal coordinator support only. No CLI, operator
-configuration, helper, listener or LAN write is enabled. The coordinator
+Refs #17. The [configuration preview](wake-helper.md#configuration-preview)
+does not activate this internal protocol. The coordinator
 cannot verify physical proximity, a packet write or the cause of a boot.
 
 ## Scope

@@ -244,8 +244,11 @@ func checkConfig(role service.Role, path string) error {
 		if _, _, err := node.ParseServerAddress(config.Server.Address); err != nil {
 			return fmt.Errorf("%s: server.address: %w", path, err)
 		}
-		_, err := loadIdentity(beside(path, config.PrivateKeyFile))
-		return err
+		id, err := loadIdentity(beside(path, config.PrivateKeyFile))
+		if err != nil {
+			return err
+		}
+		return config.checkWakeIdentity(id)
 	}
 	config := serverConfig{Listen: ":" + defaultPort}
 	if err := loadConfig(path, &config); err != nil {

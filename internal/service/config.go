@@ -62,7 +62,7 @@ func ConfigFields(data []byte, exact ...string) (map[string]json.RawMessage, err
 		seen[folded] = true
 		fields[name] = raw
 		switch folded {
-		case "SERVER", "NODES", "SERVICES", "GATEWAY", "RELAY_BUDGET":
+		case "SERVER", "NODES", "SERVICES", "GATEWAY", "RELAY_BUDGET", "WAKE_RULES", "WAKE_REQUESTER", "WAKE_HELPER":
 			nested := json.NewDecoder(bytes.NewReader(raw))
 			nested.UseNumber()
 			if err := checkNested(nested); err != nil {

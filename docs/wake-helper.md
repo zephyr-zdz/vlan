@@ -1,8 +1,30 @@
 # Local wake helper policy
 
 Refs #17. This is an internal delivery boundary for the
-[coordinator protocol](wake-authorization.md). Only synthetic fixtures enable it. There is no CLI,
-operator configuration, socket implementation or NIC adapter.
+[coordinator protocol](wake-authorization.md). Only synthetic fixtures
+enable it. There is no wake command or production packet writer.
+
+## Configuration preview
+
+These optional fields are validated and preserved only. Startup warns
+when they are present. They grant no authority and enable no delivery.
+Omit them to keep the default. Use one managed network and full member
+public keys. Each list requires 1–32 entries.
+
+- Server `wake_rules` lists distinct objects with `requester`, `helper`
+  and `target`. All three must be different current members. Removing
+  any of them prunes the rule in the same configuration replacement.
+  Restart must succeed before a saved membership change takes effect.
+- A node can have one role. `wake_requester` lists objects with `alias`,
+  `helper` and `target`. The helper alone uses `wake_helper` with
+  `interface`, `local_mac` and a `targets` list of objects with `alias`,
+  `requester`, `target` and `target_mac`. Use unique aliases and targets,
+  identical pins on both sides and lowercase colon-separated MACs.
+  Protect the helper configuration and its backups as private files.
+
+Static checks cannot establish current remote membership or verify that
+a named interface is physical wired Ethernet. Both checks will be needed
+before delivery. No interface is inspected during validation.
 
 ## Trust boundary
 
