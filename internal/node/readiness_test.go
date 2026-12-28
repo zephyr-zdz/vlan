@@ -82,6 +82,7 @@ func TestReadiness(t *testing.T) {
 		{"bad network", "invalid", func(s *State) { s.Self.Network = netip.MustParsePrefix("0.0.0.0/0") }},
 		{"address", "invalid", func(s *State) { s.Peers[0].IP = s.Self.IP }},
 		{"duplicate", "invalid", func(s *State) { s.Peers[1].Key = s.Peers[0].Key }},
+		{"case alias", "invalid", func(s *State) { s.Peers[0].Name = "nas"; s.Peers[1].Name = "NAſ" }},
 		{"duplicate name", "invalid", func(s *State) { s.Peers[1].Name = s.Peers[0].Name }},
 		{"missing member", "revoked", func(s *State) { s.Self.Members = s.Self.Members[:16] }},
 		{"removed self", "revoked", func(s *State) { s.Self.Members = s.Self.Members[8:] }},

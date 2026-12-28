@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/node"
@@ -36,6 +37,11 @@ func readinessFile(path string, dst any) string {
 		return "unreadable"
 	}
 	defer f.Close()
+	// A save can atomically replace the file between Lstat and Open.
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return "unreadable"
+	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil || len(data) > limit {
 		return "unreadable"
@@ -65,8 +71,13 @@ func uniqueFields(d *json.Decoder, depth int) bool {
 		if tok == json.Delim('{') {
 			k, err := d.Token()
 			name, ok := k.(string)
+			// Both schemas have only ASCII field names. Reject Unicode
+			// aliases before folding, without restricting string values.
+			if err != nil || !ok || utf8.RuneCountInString(name) != len(name) {
+				return false
+			}
 			name = strings.ToLower(name)
-			if err != nil || !ok || seen[name] {
+			if seen[name] {
 				return false
 			}
 			seen[name] = true

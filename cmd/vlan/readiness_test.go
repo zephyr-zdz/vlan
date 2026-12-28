@@ -80,6 +80,9 @@ func TestOfflineReadiness(t *testing.T) {
 	}
 	write(path, append([]byte(`{"Time":null,`), data[1:]...))
 	check("invalid", "-config", config)
+	// The JSON decoder accepts long s as a case alias of ASCII s.
+	write(path, append([]byte(`{"ſelf":null,`), data[1:]...))
+	check("invalid", "-config", config)
 	write(path, data)
 	out := check("unverified_node", "-config", config, "-json")
 	var result node.Readiness
