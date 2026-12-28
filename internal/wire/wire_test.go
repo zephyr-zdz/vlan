@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/netip"
 	"testing"
 )
@@ -147,4 +148,41 @@ func TestCheckNetwork(t *testing.T) {
 	if got := Broadcast(netip.MustParsePrefix("10.77.4.0/22")); got != netip.MustParseAddr("10.77.7.255") {
 		t.Errorf("got broadcast address %v", got)
 	}
+}
+
+func TestReceiptCompatibility(t *testing.T) {
+	a, b, _, _ := pair(t)
+	r := Register{Time: 1234567890123456789, Preferred: true}
+	for i := range 12 {
+		addr := netip.MustParseAddr("2001:db8:1111:2222:3333:4444:5555:6666")
+		r.Endpoints = append(r.Endpoints, netip.AddrPortFrom(addr, uint16(65535-i)))
+	}
+	legacy, err := a.SealJSON(TypeRegister, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, err := b.Open(legacy)
+	if err != nil || bytes.Contains(body, []byte("receipt")) {
+		t.Fatal("legacy registration changed")
+	}
+	r.Receipt = true
+	p, err := a.SealJSON(TypeRegister, r)
+	if err != nil || len(p) > 1280-48 {
+		t.Fatal("registration did not fit")
+	}
+	var old struct {
+		Time      int64
+		Endpoints []netip.AddrPort
+		Preferred bool
+	}
+	typ, body, err := b.Open(p)
+	if err != nil || typ != TypeRegister || json.Unmarshal(body, &old) != nil ||
+		old.Time != r.Time || !old.Preferred || len(old.Endpoints) != len(r.Endpoints) {
+		t.Fatal("old server cannot read registration")
+	}
+	size := len(a.Seal(TypeMembershipReceipt, make([]byte, 32)))
+	if size != 97 {
+		t.Fatalf("sealed receipt: %d bytes", size)
+	}
+	t.Logf("sealed Register with 12 IPv6 endpoints: legacy %d, capable %d, sealed receipt %d bytes", len(legacy), len(p), size)
 }
