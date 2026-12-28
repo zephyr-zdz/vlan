@@ -32,6 +32,7 @@ func identity(t *testing.T) *wire.Identity {
 }
 
 type options struct {
+	inspect      func(t *testing.T, server *wire.Identity, nodes []*wire.Identity) // before starting the simulation
 	serverRelays bool
 	noRelay      int // index of a node that does not relay, if not 0
 	onTunnel     func(node int, message []byte, from node.Source)
@@ -59,6 +60,9 @@ func startWith(t *testing.T, o options, server coord.Conn, addr netip.AddrPort, 
 		members = append(members, coord.NodeConfig{
 			Name: fmt.Sprint("n", i), PublicKey: ids[i].Public(), IP: netip.AddrFrom4([4]byte{10, 77, 0, byte(i + 2)}),
 		})
+	}
+	if o.inspect != nil {
+		o.inspect(t, serverID, ids)
 	}
 	s, err := coord.New(serverID, coord.Config{
 		Network: netip.MustParsePrefix("10.77.0.0/24"), Nodes: members, Relay: o.serverRelays,

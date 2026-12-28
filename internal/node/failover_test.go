@@ -21,6 +21,7 @@ const echoEvery = 50 * time.Millisecond
 var (
 	hostA = netip.MustParseAddr("198.51.100.1")
 	hostB = netip.MustParseAddr("198.51.100.2")
+	hostC = netip.MustParseAddr("198.51.100.3")
 )
 
 // trio is a network of n0 and n1, which exchange data, and n2, which can relay.
@@ -36,9 +37,13 @@ type trio struct {
 }
 
 func newTrio(t *testing.T) *trio {
+	return startTrio(t, options{})
+}
+
+func startTrio(t *testing.T, o options) *trio {
 	n := &trio{t: t, answered: map[uint32]bool{}}
 	ready := make(chan struct{})
-	n.nodes = startWith(t, options{onTunnel: func(i int, message []byte, from node.Source) {
+	o.onTunnel = func(i int, message []byte, from node.Source) {
 		<-ready
 		seq := binary.BigEndian.Uint32(message[4:])
 		if i == 1 {
@@ -48,9 +53,10 @@ func newTrio(t *testing.T) *trio {
 		n.mu.Lock()
 		n.answered[seq] = true
 		n.mu.Unlock()
-	}}, n.network.Host("203.0.113.1", simnet.Open), serverAddr,
+	}
+	n.nodes = startWith(t, o, n.network.Host("203.0.113.1", simnet.Open), serverAddr,
 		n.network.Host(hostA.String(), simnet.PortRestricted), n.network.Host(hostB.String(), simnet.PortRestricted),
-		n.network.Host("198.51.100.3", simnet.PortRestricted))
+		n.network.Host(hostC.String(), simnet.PortRestricted))
 	close(ready)
 	n.network.SetLatency(func(_, _ netip.Addr) time.Duration { return 10 * time.Millisecond })
 	n.network.SetTap(func([]byte) { n.packets.Add(1) })
@@ -456,30 +462,157 @@ func TestModerateLossSeldomSwitches(t *testing.T) {
 	}
 }
 
+// A peer can both probe a relay and forward probes for others. Each
+// direction and packet class needs its own draws, including inside relays.
+type relayFlow struct {
+	from, to     byte
+	outer, inner wire.Type
+}
+
+type relayLoss map[relayFlow]*rand.Rand
+
+func (loss relayLoss) drop(seed, phase uint64, f relayFlow, percent int) bool {
+	r := loss[f]
+	if r == nil {
+		// Preserve the original PCG seed and phase, with a byte per field.
+		stream := phase | uint64(f.from)<<8 | uint64(f.to)<<16 | uint64(f.outer)<<24 | uint64(f.inner)<<32
+		r = rand.New(rand.NewPCG(seed, stream))
+		loss[f] = r
+	}
+	return r.IntN(100) < percent
+}
+
+func TestRelayLossIsolation(t *testing.T) {
+	quiet, noisy := relayLoss{}, relayLoss{}
+	probe := relayFlow{0, 1, wire.TypePing, 0}
+	for range 100 {
+		for _, other := range []relayFlow{
+			{0, 3, wire.TypeMembershipReceipt, 0},
+			{1, 0, wire.TypePing, 0},
+			{0, 1, wire.TypePong, 0},
+			{0, 2, wire.TypeRelay, wire.TypePing},
+		} {
+			noisy.drop(7, 2, other, 15)
+		}
+		if quiet.drop(7, 2, probe, 4) != noisy.drop(7, 2, probe, 4) {
+			t.Fatal("unrelated traffic shifted direct probe loss")
+		}
+	}
+}
+
+// Capture simulated receivers before the nodes start. The tap and filter
+// run under the same network lock and must never call back into a node.
+type relayClassifier struct {
+	packet   []byte // the packet currently passing through simnet
+	channels [4][4]*wire.Channel
+	index    map[wire.Key]byte
+}
+
+func (c *relayClassifier) setup(t *testing.T, server *wire.Identity, nodes []*wire.Identity) {
+	// The three nodes have indices 0 through 2, the server has index 3.
+	ids := append(nodes, server)
+	c.index = map[wire.Key]byte{}
+	for i, from := range ids {
+		c.index[from.Public()] = byte(i)
+		for j, to := range ids {
+			if i == j {
+				continue
+			}
+			ch, err := to.Channel(from.Public())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.channels[i][j] = ch
+		}
+	}
+}
+
+func (c *relayClassifier) classify(f relayFlow) (relayFlow, bool) {
+	ch := c.channels[f.from][f.to]
+	if ch == nil {
+		return f, false
+	}
+	kind, body, err := ch.Open(c.packet)
+	f.outer = kind
+	if kind != wire.TypeRelay && kind != wire.TypeRelayed {
+		return f, err == nil
+	}
+	key, inner, ok := wire.ParseRelayBody(body)
+	peer, known := c.index[key]
+	src, dst := f.from, f.to
+	if kind == wire.TypeRelay {
+		dst = peer
+	} else {
+		src = peer
+	}
+	ch = c.channels[src][dst]
+	if !ok || !known || ch == nil {
+		return f, false
+	}
+	f.inner, _, err = ch.Open(inner)
+	return f, err == nil
+}
+
+// Phase 1 loses only n0 -> n1, restarting the streams when the rate changes.
+// Phase 2 also loses the reverse direction and every other link touching n0.
+func (c *relayClassifier) install(n *trio, seed, phase uint64, percent int) relayLoss {
+	hosts := map[netip.Addr]byte{hostA: 0, hostB: 1, hostC: 2, serverAddr.Addr(): 3}
+	loss := relayLoss{}
+
+	n.network.SetDrop(func(from, to netip.AddrPort) bool {
+		if from.Addr() != hostA && to.Addr() != hostA {
+			return false
+		}
+		if phase == 1 && (from.Addr() != hostA || to.Addr() != hostB) {
+			return false
+		}
+		share := 15
+		if between(from, to) {
+			share = percent
+		}
+		src, srcOK := hosts[from.Addr()]
+		dst, dstOK := hosts[to.Addr()]
+		f, ok := c.classify(relayFlow{from: src, to: dst})
+		if !srcOK || !dstOK || !ok {
+			n.t.Error("unclassified packet on lossy link")
+		}
+		return loss.drop(seed, phase, f, share)
+	})
+	return loss
+}
+
 // A lossy direct path is still better than an even worse relay.
 func TestLeavesWorseRelay(t *testing.T) {
 	for seed := range uint64(10) {
 		synctest.Test(t, func(t *testing.T) {
-			n := newTrio(t)
-			n.drop(30, seed)
+			var links relayClassifier
+			n := startTrio(t, options{inspect: links.setup})
+			n.network.SetTap(func(p []byte) {
+				n.packets.Add(1)
+				links.packet = p
+			})
+			links.install(n, seed, 1, 30)
 			time.Sleep(time.Minute)
 			n.want(node.PathRelay)
-			n.drop(4, seed)
+			links.install(n, seed, 1, 4)
 			time.Sleep(10 * time.Minute)
-			random := rand.New(rand.NewPCG(seed, 2))
-			n.network.SetDrop(func(from, to netip.AddrPort) bool {
-				share := 15
-				if between(from, to) {
-					share = 4
-				}
-				return (from.Addr() == hostA || to.Addr() == hostA) && random.IntN(100) < share
-			})
+			loss := links.install(n, seed, 2, 4)
 			time.Sleep(time.Minute)
 			direct := 0
 			for range 100 {
 				time.Sleep(time.Second)
 				if path(t, n.nodes[0], "n1").Path == node.PathDirect {
 					direct++
+				}
+			}
+			// Uninstall under the network lock before inspecting the streams.
+			n.network.SetDrop(nil)
+			for _, f := range []relayFlow{
+				{0, 1, wire.TypePing, 0}, {1, 0, wire.TypePong, 0},
+				{0, 2, wire.TypeRelay, wire.TypePing}, {2, 0, wire.TypeRelayed, wire.TypePong},
+			} {
+				if loss[f] == nil {
+					t.Errorf("seed %d: missing loss stream %+v", seed, f)
 				}
 			}
 			if direct < 90 {
