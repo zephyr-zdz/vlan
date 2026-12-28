@@ -134,6 +134,11 @@ func TestWakeObservation(t *testing.T) {
 		f.step(t, 0, wire.TypeWakeCheck, check, 0)
 		late := f.registerWake(t, 2, 10)
 		f.step(t, 1, wire.TypeWakeSent, q, 0)
+		f.step(t, 0, wire.TypeWakeSent, p, 0)
+		f.step(t, 2, wire.TypeWakeSent, p, 0)
+		if f.wake.rules[f.party].phase != wire.TypeWakePermit {
+			t.Fatal("wrong sender consumed permit")
+		}
 		f.step(t, 1, wire.TypeWakeSent, p, 0)
 		time.Sleep(time.Second)
 		f.handle(&f.recorder, evil, late)
@@ -141,6 +146,9 @@ func TestWakeObservation(t *testing.T) {
 		time.Sleep(33 * time.Second)
 		f.bind(t, 0, 2)
 		f.bind(t, 1, 2)
+		// The cooldown has passed and both observers have new bindings.
+		// A new Begin must still leave the live observation untouched.
+		f.step(t, 0, wire.TypeWakeBegin, f.begin(), 0)
 		check.Binding = f.digest[0]
 		check.Nonce[0]++
 		report := f.registerWake(t, 2, 11)
