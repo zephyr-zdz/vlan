@@ -634,7 +634,10 @@ A read samples these independently in loaded order. The JSON fields are
 `reason` and optional historical `last_confirmed` and `last_report`. No names,
 keys, addresses or configuration paths cross this socket. A slot is local
 to this server instance. A missing capability can also mean that the node
-omitted the request to stay within its packet budget.
+omitted the request to stay within its packet budget. It describes the
+negotiated capability, not a detected client version. After expiry a delayed
+registration on the older address family cannot establish capability.
+An incomplete roster takes precedence over a missing capability.
 
 A separate Unix stream accepts one fixed request and returns a versioned
 snapshot up to 1 MiB. It has no mutation operation or node control access.

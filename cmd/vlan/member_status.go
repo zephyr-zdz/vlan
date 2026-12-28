@@ -24,6 +24,7 @@ const maxMembershipBytes = 1 << 20
 type membershipEndpoint struct {
 	address string
 	allow   func(*net.UnixConn) bool
+	bind    func(*net.UnixAddr) (*net.UnixListener, error)
 }
 
 // Use a dedicated, read-only local socket. Never inherit node control
@@ -32,7 +33,7 @@ func serveMembership(e membershipEndpoint, snapshot func() coord.Membership) (fu
 	if e.address == "" {
 		return nil, errMembership
 	}
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: e.address, Net: "unix"})
+	l, err := e.bind(&net.UnixAddr{Name: e.address, Net: "unix"})
 	if err != nil {
 		return nil, errMembership
 	}

@@ -17,7 +17,8 @@ import (
 // An abstract Unix socket survives neither process exit nor reboot. Its
 // name is public. Authenticate both ends with kernel credentials.
 func linuxEndpoint(address string, allow func(*unix.Ucred) bool) membershipEndpoint {
-	return membershipEndpoint{address, func(c *net.UnixConn) bool {
+	bind := func(a *net.UnixAddr) (*net.UnixListener, error) { return net.ListenUnix("unix", a) }
+	check := func(c *net.UnixConn) bool {
 		raw, err := c.SyscallConn()
 		if err != nil {
 			return false
@@ -28,7 +29,8 @@ func linuxEndpoint(address string, allow func(*unix.Ucred) bool) membershipEndpo
 			ok = err == nil && allow(peer)
 		})
 		return err == nil && ok
-	}}
+	}
+	return membershipEndpoint{address, check, bind}
 }
 
 func foregroundEndpoint(path string) membershipEndpoint {

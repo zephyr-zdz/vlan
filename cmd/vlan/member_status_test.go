@@ -154,4 +154,26 @@ func TestMemberIPC(t *testing.T) {
 	unavailable()
 	fake.Close()
 	<-done
+	if runtime.GOOS == "darwin" {
+		stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: e.address, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale.SetUnlinkOnClose(false)
+		stale.Close()
+		restart, err := serveMembership(e, s.Membership)
+		if err != nil {
+			t.Fatal("stale socket blocked restart")
+		}
+		restart()
+		if err := os.WriteFile(e.address, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := serveMembership(e, s.Membership); err == nil {
+			t.Fatal("replaced regular file")
+		}
+		if b, err := os.ReadFile(e.address); err != nil || string(b) != "fixture" {
+			t.Fatal("damaged regular file")
+		}
+	}
 }

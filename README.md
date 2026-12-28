@@ -396,7 +396,8 @@ every full key or continuing enforcement. Restart clears all reports.
 For a foreground server, run `vlan member status -config server.json` as
 the same user with the same configuration path. Linux supports both modes.
 On macOS use a short, private directory (mode 0700) for the foreground
-configuration. Windows has no local server status transport. A stopped,
+configuration. Use a path without symlinks, such as `/private/tmp` instead
+of `/tmp` for a parent directory. Windows has no local server status transport. A stopped,
 older or inaccessible server gives a nonzero exit and, with `-json`,
 `{"error":"unavailable"}`. The command never falls back to saved data.
 
