@@ -1,8 +1,8 @@
 # Local wake helper policy
 
 Refs #17. This is an internal delivery boundary for the
-[coordinator protocol](wake-authorization.md). Nothing calls it from a
-running node. There is no CLI, configuration entry, socket or NIC adapter.
+[coordinator protocol](wake-authorization.md). Only synthetic fixtures enable it. There is no CLI,
+operator configuration, socket implementation or NIC adapter.
 
 ## Trust boundary
 
@@ -10,7 +10,7 @@ running node. There is no CLI, configuration entry, socket or NIC adapter.
   roster. Each of 1–32 static rules has a distinct lowercase ASCII alias,
   target key and individual destination MAC. Each permits one requester.
   An actor may have several targets. No discovery or alias normalization.
-- The future peer receiver must authenticate the full sender on its own
+- The peer receiver must authenticate the full sender on its own
   Channel, enforce the direct path and check the local request deadline
   before calling the policy. Never use an outer relay identity. Pass only
   that sender, exact alias, parties, request ID and ticket. The policy
@@ -28,8 +28,8 @@ running node. There is no CLI, configuration entry, socket or NIC adapter.
   to the pinned unicast MAC. No IP, multicast, broadcast or fallback.
   Some sleeping NICs cannot receive unicast.
 - The payload is six FF bytes and sixteen copies of the destination MAC.
-  A successful writer reports local submission only. A future integration
-  must separately implement Sent and registration observation.
+  A successful writer reports local submission only. Sent and registration observation
+  are separate steps in the transport below.
 
 ## Local state and limits
 
@@ -60,3 +60,48 @@ delivery on persistence failure. Reject time before the latest charge,
 and backwards samples within a run. Trust the OS clock and owner. There
 is no external defense against owner rollback of the entire directory,
 forward clock jumps or changes between unrecorded samples across reboot.
+
+## Internal node transport
+
+The [coordinator exchange](wake-authorization.md) and the delivery boundary
+can now be exercised together in simnet. Only tests implement the required
+cancellable datagram writer on the registered socket. Production sockets
+remain ineligible. No shared socket deadlines are changed.
+
+Each opted-in node has one role and at most 32 static aliases. Bind each
+alias on both sides to the same three full keys. A checked local registration
+and a successful receipt write are prerequisites. Only the coordinator can
+confirm that the receipt was accepted. The sleeping target need not have a
+live path. Compact membership and endpoint checks can veto an operation.
+They never replace peer Channel authentication or coordinator approval.
+
+Direct encrypted peer operations 24–27 use the measured peer endpoint.
+Relay envelopes are rejected. Ask carries the 16-byte Request, 16-byte
+Ticket and exact ASCII alias. After redeeming and persisting the charge,
+the helper sends Accepted with Request and a fresh 16-byte challenge. The
+requester echoes both in Ack. Missing or reordered acknowledgement prevents
+delivery, without a refund. Only a successful injected write permits Sent
+to the coordinator and Written to the requester. Written carries Request
+and the opaque Permit ID required for Check. Neither peer response echoes
+the ticket, parties, alias, LAN mapping or denial details.
+
+RequestWake returns the furthest confirmed stage. Unconfirmed includes
+denials, unsupported peers, lost messages and unavailable paths. Accepted
+alone leaves delivery unknown. Written alone leaves registration unknown.
+Observed requires the coordinator's correlated evidence. No result proves
+that the machine booted. Cancellation or revocation cannot recall a write
+already admitted. An earlier charge can survive a failed exchange.
+
+One call runs per node, with a four-reply buffer and a 250 ms start gate.
+Writes must honor cancellation and a 250 ms deadline. Coordinator exchanges
+have one second, Ack has 500 ms, helper processing has two seconds and
+request setup has five seconds. Only Check polls again, at most 45 times
+with increasing nonces and at least 1.2 seconds between attempts, within
+90 seconds overall. Each step discards queued leftovers before sending
+and checks up to eight replies within its deadline. A late one-shot
+Observed cannot confirm a later poll. Observation skips ticks during
+periodic registration until a new checked binding is available. A binding
+reset or lock contention may end the call early. No helper callback runs
+under the node lock. The helper worker is
+joined during shutdown. Local filesystem sync and future adapter callbacks
+must finish before shutdown can complete.

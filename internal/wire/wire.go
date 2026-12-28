@@ -70,6 +70,12 @@ const (
 	TypeWakeSent
 	TypeWakeCheck
 	TypeWakeObserved
+
+	// Direct peer Channels only. Never accept these via relay envelopes.
+	TypeWakeAsk
+	TypeWakeAccepted
+	TypeWakeWritten
+	TypeWakeAck
 )
 
 // Register announces a node and the local endpoints it can be reached on.
