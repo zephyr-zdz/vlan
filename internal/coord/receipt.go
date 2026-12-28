@@ -1,0 +1,105 @@
+package coord
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"net/netip"
+	"slices"
+	"time"
+
+	"github.com/zephyr-zdz/vlan/internal/wire"
+)
+
+// membershipRevision identifies the validated authorization view. All fields
+// after the version tag are fixed width. Never reorder the actual wire list.
+func membershipRevision(network netip.Prefix, nodes []NodeConfig) [32]byte {
+	ordered := slices.Clone(nodes)
+	slices.SortFunc(ordered, func(a, b NodeConfig) int {
+		return bytes.Compare(a.PublicKey[:], b.PublicKey[:])
+	})
+	h := sha256.New()
+	h.Write([]byte("vlan/membership/v1"))
+	h.Write(network.Addr().AsSlice())
+	h.Write([]byte{byte(network.Bits())})
+	for _, n := range ordered {
+		h.Write(n.PublicKey[:])
+		h.Write(n.IP.AsSlice())
+	}
+	return [32]byte(h.Sum(nil))
+}
+
+type receiptBinding struct {
+	src    netip.AddrPort
+	at     time.Time
+	seq    int64
+	digest [32]byte
+}
+
+// Owned by the server loop. A new configuration always gets new members,
+// so confirmed can only refer to this server's immutable revision.
+type membershipReceipt struct {
+	supported bool
+	bindings  [2]receiptBinding
+	confirmed time.Time
+	floor     int64 // highest registration already confirmed or superseded by a downgrade
+}
+
+func (m *member) trackReceipt(family int, src netip.AddrPort, r wire.Register, packet []byte, complete bool, previous time.Time) {
+	a := &m.receipt
+	if !recentReceipt(m.lastSeen, previous, onlineFor) {
+		*a = membershipReceipt{floor: a.floor}
+	}
+	// A delayed registration on the other family cannot change capability.
+	// The latest registration on this family always replaces its slot,
+	// even on a short write.
+	a.bindings[family] = receiptBinding{}
+	if r.Time >= m.lastTime[1-family] {
+		if !r.Receipt || !complete {
+			*a = membershipReceipt{floor: r.Time}
+			return
+		}
+		a.supported = true
+	}
+	if a.supported && complete && r.Receipt && r.Time > a.floor && len(packet) > 0 && len(packet) <= 1280-48 {
+		a.bindings[family] = receiptBinding{src, m.lastSeen, r.Time, sha256.Sum256(packet)}
+	}
+}
+
+// Expire on either elapsed clock, including sleep and backward wall steps.
+func recentReceipt(now, then time.Time, limit time.Duration) bool {
+	elapsed, wall := now.Sub(then), now.Round(0).Sub(then.Round(0))
+	return !then.IsZero() && wall >= 0 && wall < limit && elapsed >= 0 && elapsed < limit
+}
+
+func (a *membershipReceipt) accept(src netip.AddrPort, body []byte, now time.Time) {
+	if len(body) != sha256.Size {
+		return
+	}
+	for _, b := range a.bindings {
+		if b.src != src || !recentReceipt(now, b.at, 32*time.Second) || b.digest != [32]byte(body) {
+			continue
+		}
+		a.confirmed, a.floor = now, b.seq
+		for i, other := range a.bindings {
+			if other.seq <= b.seq {
+				a.bindings[i] = receiptBinding{}
+			}
+		}
+		return
+	}
+}
+
+// receiptStatus describes a trusted node's report, never enforcement.
+// confirmed records server receipt time, even when no longer fresh.
+func (m *member) receiptStatus(now time.Time) string {
+	switch {
+	case !recentReceipt(now, m.lastSeen, onlineFor):
+		return "offline"
+	case !m.receipt.supported:
+		return "unsupported"
+	case recentReceipt(now, m.receipt.confirmed, onlineFor):
+		return "applied"
+	default:
+		return "pending"
+	}
+}
