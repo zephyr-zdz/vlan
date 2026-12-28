@@ -101,7 +101,7 @@ func TestWakeInit(t *testing.T) {
 }
 
 func TestWakeInitRefusal(t *testing.T) {
-	for _, name := range []string{"cancel", "state mode", "config mode", "key mode", "key link", "config link", "state link", "key path", "role", "missing", "partial"} {
+	for _, name := range []string{"cancel", "state mode", "config directory", "config mode", "key mode", "key link", "config link", "state link", "key path", "role", "missing", "partial"} {
 		t.Run(name, func(t *testing.T) {
 			h, c, _ := wakeInstallation(t)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -118,6 +118,12 @@ func TestWakeInitRefusal(t *testing.T) {
 				cancel()
 			case "state mode":
 				must(os.Chmod(h.state, 0755))
+			case "config directory":
+				// A standard installation can have private files in a 0755 directory.
+				must(os.Chmod(h.config, 0755))
+				if (&fakeWired{}).platform(h).trusted(config, "node") {
+					t.Fatal("runtime accepted non-private directory")
+				}
 			case "config mode":
 				must(os.Chmod(config, 0644))
 			case "key mode":

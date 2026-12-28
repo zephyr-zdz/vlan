@@ -36,7 +36,7 @@ func (h wakeHome) provision(ctx context.Context) error {
 			return errWake
 		}
 	}
-	if ctx.Err() != nil || !trustedDir(h.config, false) || !privateBudgetDir(h.state) {
+	if ctx.Err() != nil || !privateBudgetDir(h.config) || !privateBudgetDir(h.state) {
 		return errWake
 	}
 	config, key := filepath.Join(h.config, nodeFile), filepath.Join(h.config, "node.key")

@@ -35,10 +35,13 @@ trusted hosts and owners, one instance each. Activation requires private
 or `node.key` named exactly so, and private node state at `/var/lib/vlan`
 (0700). No path overrides.
 
-The helper must already have AF_PACKET raw socket permission (CAP_NET_RAW
-in the governing user namespace). The default systemd service deliberately
-lacks it. Keep existing permissions and sandbox intact. Leave wake off if
-unsupported. Requester and server need no extra packet privileges.
+The standard installer requests 0755 for a new `/etc/vlan`. It does not
+ensure the owner-only 0700 required by both helper initialization and
+runtime. The helper must already have AF_PACKET raw socket permission
+(CAP_NET_RAW in the governing user namespace). The default systemd node
+service deliberately lacks it. Keep existing permissions and sandbox intact.
+Leave wake off if unsupported. Requester and server need no extra packet
+privileges.
 
 1. Server: `vlan server -config /etc/vlan/server.json -wake`.
 2. Consenting helper only: reserve state once with `vlan init wake-helper`.
@@ -95,11 +98,14 @@ Link changes after the last check can cause loss.
 Only the installed Linux node owner can run `vlan init wake-helper` to
 reserve the single local slot. This is optional preparation only. It
 does not start a node, inspect a NIC, send traffic or change permissions.
-It requires an existing trusted `/etc/vlan` with owner-only, single-link
-`node.json` and `node.key` (0600), a validated `wake_helper` configuration
-naming exactly `node.key`, and a private `/var/lib/vlan` (0700). No path
-flags or environment overrides. Use a local filesystem with locking and
-directory sync. Do not copy the same helper identity to another instance.
+Success reserves state only. It does not verify packet privileges, device
+eligibility or physical wake support. Even a matching NIC cannot guarantee
+delivery or boot. Initialization requires a private `/etc/vlan` (0700) with
+owner-only, single-link `node.json` and `node.key` (0600), a validated
+`wake_helper` configuration naming exactly `node.key`, and a private
+`/var/lib/vlan` (0700). No path flags or environment overrides. Use a local
+filesystem with locking and directory sync. Do not copy the same helper
+identity to another instance.
 
 Creation reserves `/var/lib/vlan/wake-helper` exclusively. Even an empty
 directory blocks reinitialization. A helper must use that same slot and
