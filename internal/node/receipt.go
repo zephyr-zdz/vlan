@@ -11,6 +11,10 @@ import (
 )
 
 func (n *Node) resetRegistrationBindings() {
+	if n.wol != nil {
+		n.wol.binding = wakeBinding{}
+		n.wol.epoch++
+	}
 	n.resetGateway()
 	n.receiptFloor = n.lastTime
 }
@@ -19,6 +23,9 @@ func (n *Node) resetRegistrationBindings() {
 // installed the roster and removed departed peers. A failed check only
 // suppresses this report, never the normal registration or gateway path.
 func (n *Node) reportMembership(r registration, src netip.AddrPort, packet, body []byte) {
+	if n.wol != nil {
+		n.wol.binding = wakeBinding{}
+	}
 	s := n.self
 	if !n.running || n.restored || !r.checked || r.time <= n.receiptFloor || r.at != n.lastRegister ||
 		r.to != src || !slices.Contains(n.serverAddrs, src) || !wire.UsableEndpoint(src) ||
@@ -62,6 +69,9 @@ func (n *Node) reportMembership(r registration, src netip.AddrPort, packet, body
 		return
 	default:
 	}
-	report := wire.CheckedReceipt(sha256.Sum256(packet), known)
-	n.write(src, n.server.Seal(wire.TypeMembershipReceipt, report))
+	digest := sha256.Sum256(packet)
+	report := wire.CheckedReceipt(digest, known)
+	if n.writeTo(n.conn, src, n.server.Seal(wire.TypeMembershipReceipt, report)) && n.wol != nil {
+		n.wol.binding = wakeBinding{digest, src, r.at}
+	}
 }

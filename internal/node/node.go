@@ -131,6 +131,7 @@ type Conn interface {
 type Config struct {
 	Identity  *wire.Identity
 	ServerKey wire.Key
+	Wake      *WakeConfig `json:"-"`
 	// GatewayKeys opts in to querying these exact member keys. Internal only.
 	GatewayKeys []wire.Key `json:"-"`
 	// Resolve returns the server's addresses: at most one per address family.
@@ -445,6 +446,7 @@ type Node struct {
 	cfg     Config
 	server  *wire.Channel
 	gateway *gateway
+	wol     *wakeTransport
 
 	mu           sync.Mutex
 	conn         Conn
@@ -494,7 +496,11 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Node{cfg: cfg, server: server, gateway: g, peers: map[wire.Key]*peer{}, answeredBy: map[netip.AddrPort]time.Time{}, changed: make(chan struct{}, 1), wake: make(chan struct{}, 1)}, nil
+	wol, err := newWakeTransport(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Node{cfg: cfg, wol: wol, server: server, gateway: g, peers: map[wire.Key]*peer{}, answeredBy: map[netip.AddrPort]time.Time{}, changed: make(chan struct{}, 1), wake: make(chan struct{}, 1)}, nil
 }
 
 // Run operates the node on conn until ctx is cancelled. It closes conn.
@@ -503,6 +509,9 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	defer cancel(nil)
 	n.mu.Lock()
 	n.runDone = ctx.Done()
+	if n.wol != nil {
+		n.wol.run = ctx
+	}
 	n.receiptFloor = n.lastTime
 	n.conn, n.started, n.running = conn, time.Now(), true
 	for _, p := range n.peers {
@@ -517,6 +526,9 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	}()
 
 	var background sync.WaitGroup
+	if n.wol != nil && n.wol.deliver != nil {
+		background.Go(func() { n.serveWake(ctx) })
+	}
 	if n.cfg.Allowance != nil && !n.cfg.NoRelay {
 		background.Go(func() { n.refreshAllowance(ctx) })
 	}
@@ -939,6 +951,10 @@ func (n *Node) handle(src netip.AddrPort, packet []byte) {
 				n.reportMembership(answered, src, packet, body)
 			}
 		}
+	case wire.TypeWakeChallenge, wire.TypeWakeReady, wire.TypeWakePermit, wire.TypeWakeObserved:
+		if n.wol != nil {
+			n.wakeResponse(typ, src, nil, body, packet)
+		}
 	case wire.TypeGatewayGrant:
 		if n.gateway != nil {
 			n.applyGrant(src, body)
@@ -1203,6 +1219,10 @@ func (n *Node) handlePeer(key wire.Key, from route, packet []byte) {
 	}
 	now := time.Now()
 	switch typ {
+	case wire.TypeWakeAsk, wire.TypeWakeAccepted, wire.TypeWakeWritten, wire.TypeWakeAck:
+		if n.wol != nil && from.addr.IsValid() && from.addr == p.directAddr {
+			n.wakeResponse(typ, from.addr, p, body, nil)
+		}
 	case wire.TypePing:
 		var ping wire.Ping
 		if json.Unmarshal(body, &ping) != nil {
@@ -1575,6 +1595,9 @@ func (n *Node) register(now time.Time) {
 		return
 	}
 	n.lastRegister, n.registerAt = now, time.Time{}
+	if n.wol != nil {
+		n.wol.binding = wakeBinding{}
+	}
 	n.receiptFloor = n.lastTime
 	if n.gateway != nil {
 		// Do not race a new registration with a query on its old binding.
