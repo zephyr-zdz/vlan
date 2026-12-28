@@ -207,7 +207,13 @@ func (s *labSession) start(a *labTrust, i int, key wire.Key, client *tls.Config)
 			return nil
 		},
 	})
-	stop := context.AfterFunc(s.ctx, func() { x.Close(); y.Close() })
+	// Join the cancellation callback as well as the two HTTP workers.
+	s.workers.Add(1)
+	context.AfterFunc(s.ctx, func() {
+		defer s.workers.Done()
+		x.Close()
+		y.Close()
+	})
 	deadline := time.Now().Add(2 * time.Second)
 	x.SetDeadline(deadline)
 	y.SetDeadline(deadline)
@@ -225,7 +231,6 @@ func (s *labSession) start(a *labTrust, i int, key wire.Key, client *tls.Config)
 	}
 	serverErr := <-result
 	if err != nil || serverErr != nil {
-		stop()
 		x.Close()
 		y.Close()
 		s.revoke()
@@ -332,19 +337,19 @@ func (s *labSession) exchange(h io.ReadWriter, i int) error {
 	return s.meter.write(h, reply, resp.Write)
 }
 
-func (s *labSession) read(q labQueue, b []byte) (int, netip.AddrPort, error) {
+func (q labQueue) read(ctx context.Context, b []byte) (int, netip.AddrPort, error) {
 	select {
 	case f := <-q:
-		if s.ctx.Err() == nil && len(b) >= len(f.data) {
+		if ctx.Err() == nil && len(b) >= len(f.data) {
 			return copy(b, f.data), f.src, nil
 		}
-	case <-s.ctx.Done():
+	case <-ctx.Done():
 	}
 	return 0, netip.AddrPort{}, net.ErrClosed
 }
 
 func (s *labSession) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
-	return s.read(s.server, b)
+	return s.server.read(s.ctx, b)
 }
 func (s *labSession) WriteToUDPAddrPort(b []byte, to netip.AddrPort) (int, error) {
 	if s.ctx.Err() != nil {
@@ -369,7 +374,7 @@ func (s *labSession) SetReadDeadline(t time.Time) error {
 }
 
 func (p *labPeer) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
-	return p.session.read(p.in, b)
+	return p.in.read(p.session.ctx, b)
 }
 func (p *labPeer) WriteToUDPAddrPort(b []byte, to netip.AddrPort) (int, error) {
 	if p.session.ctx.Err() != nil {
