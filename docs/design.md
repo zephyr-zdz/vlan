@@ -557,7 +557,7 @@ captured one cannot be replayed to a running server. The server keeps these
 timestamps in memory only: after a restart, an old packet could set a wrong
 endpoint until the next genuine registration.
 
-### Compact membership receipts (coordinator support)
+### Compact membership receipts
 
 A server instance has one immutable membership revision. SHA-256 covers the
 literal ASCII tag `vlan/membership/v1`, the four network address bytes, one
@@ -566,14 +566,39 @@ IPv4 bytes in ascending bytewise key order. Names, endpoints, relay policy
 and gateway grants are excluded. This non-secret value compares authorization
 views for equality only. It carries no ordering or synchronization guarantee.
 
-A capable node sets `receipt: true` in authenticated `Register`. Old servers
-ignore the field and unknown packet types. There is no server echo or growth
-in `Registered`. A node may send at most one authenticated
-`TypeMembershipReceipt` per accepted response, with exactly the 32 SHA-256
-bytes of the entire sealed `Registered` datagram. No retries or replies.
-The existing 70-member IPv6 test measures 1208 sealed bytes either way.
-With 12 IPv6 endpoints the test registration grows from 713 to 728 bytes.
-The separate receipt costs 97 bytes before UDP and IP headers.
+Nodes request a checked receipt with `checked: true` in authenticated
+`Register`. The optional `c` in `Registered` carries the first 11 bytes of
+SHA-256 of the sealed request and one byte giving the member count. This
+echo distinguishes flights even if a timestamp repeats across restarts.
+Authentication still comes from the existing channel. The echo is never
+saved. Old servers ignore the request field and get no receipt. The
+coordinator still accepts the earlier bare digest only for a registration
+requesting `receipt: true` without `checked`.
+
+The node reports only after accepting the list and finishing removals.
+It requires a successful write, the current round and endpoint, a matching
+address family, a reply under 3 s old, and the exact negotiated JSON
+encoding with a complete, unique list including self. Changed mappings,
+moves, new server addresses, shutdown and server goodbyes invalidate
+outstanding checks. Cache restoration and gateway grants cannot trigger
+a receipt. Ordinary registration and removal do not depend on the check.
+
+One authenticated `TypeMembershipReceipt` carries the SHA-256 of the entire
+sealed response, a nine-byte bitmap of known positions in wire order
+(low bit first), and SHA-256 of the corresponding full public keys and
+four-byte IPv4 addresses in that order. The node includes itself and every
+retained peer. Conflicting local assignments suppress the report. The
+server recomputes the subset from its own roster and requires the sender
+among the set bits. A mismatch consumes the binding and clears confirmation.
+This detects a stale retained key even if its eight-byte prefix is reused,
+or a stale virtual address. No extra peer records or keys are distributed.
+
+The checked request adds 15 bytes. The 70-member IPv6 fixture grows from
+1208 to 1231 sealed response bytes. If either extension would exceed 1232
+bytes the sender falls back to ordinary registration without the check.
+The checked receipt costs 138 bytes before IP and UDP headers. There is no
+reply or retry. In a steady single-path simulation one node sent four
+registrations and four receipts over 100 s.
 
 For each member the server keeps the latest binding per address family
 to allow one return path to fail. A new registration replaces that slot
@@ -595,17 +620,11 @@ sealed response, so the old receipt cannot confirm it.
   for the same view need not erase that report. Reconnection after expiry
   requires fresh confirmation.
 
-Node emission and owner-only local status are separate follow-ups. Nodes
-must authenticate and correlate a live response, validate the complete
-list including self, and finish removals before reporting. Withhold on
-cache restore, missing or malformed lists, stale responses, incomplete
-application or conflicting known key/IP evidence. A gateway grant covers
-only a subset and cannot substitute. An eight-byte prefix can be reused
-across configurations. The server revision distinguishes those changes,
-but the compact list alone cannot reveal them to a node. Never infer full
-identity verification from a receipt. For ambiguous retained peers a future
-check could compare only already-known live bindings through the authenticated
-channel, withholding a report until consistent, without listing offline keys.
+A receipt is a trusted report about a compact list at application time.
+The coordinator cannot tell if a dishonest sender omitted a peer. Unknown
+positions reveal no full identity, and later peer records may change the
+local view. A receipt grants no access and makes no claim about tunnel
+enforcement. Owner-only local status is a separate follow-up.
 
 ### While the server is down
 
