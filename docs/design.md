@@ -1,5 +1,8 @@
 # Design
 
+See [Self-hosted LAN decisions](lan-roadmap.md) for current operator choices
+and the measurements behind them.
+
 Status: draft. M1 and the code of M2 are implemented. The services of M4
 are implemented too, and so is M6, which was only tested on single machines. Everything
 else marked M3 or later is a plan. Tested on real machines so far (2026-12-26): macOS 27 (arm64) and
