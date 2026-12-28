@@ -317,11 +317,23 @@ scripts/formula.sh VERSION > ../homebrew-tap/Formula/vlan.rb
 ```
 
 `scripts/publish.sh` signs the list of the files with the key in `release.key`, which git
-ignores, and `vlan update` accepts nothing else, from version 0.9.0 on. So someone who
-controls the GitHub account, but not the key, cannot change what runs on devices that are set
-up already. The installers and Homebrew come from that account themselves, so a first
-installation, and every update with Homebrew, is only as safe as the account. To check files first, get the source from a
-place that you trust, download them into an empty directory, and run:
+ignores, and `vlan update` accepts nothing else, from version 0.9.0 on. The updater also
+checks the selected programs' Go build metadata, including platform,
+command and release version. It skips a CLI downgrade by commit time or
+known release number. A valid signature cannot establish which release
+is newest.
+
+**Before first install**, obtain the source and check its trust set through
+an independent trusted channel. Stage a complete release in a private
+directory, obtain the expected version independently and follow the
+[offline bundle check](docs/release-bundle.md) before running downloaded
+code. Keep the verified bytes unchanged. Running the mutable installer URL
+again can download different bytes. Neither the bootstrap installers nor
+Homebrew establish this initial trust for you.
+
+For a subset, the following command verifies the signed list and checks
+the files present. It does not require a complete release or check build
+identity.
 
 ```bash
 go run ./scripts/sign verify DIRECTORY
