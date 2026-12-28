@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -303,14 +304,61 @@ func TestPrivateHTTPSRestart(t *testing.T) {
 	}
 }
 
+// Cold participants share the TLS session, but own only their endpoint.
+// Cancellation can reach the coordinator or either Node.Run first. Its
+// read interrupt must not revoke the session under the remaining readers.
+// Session failure or explicit withdrawal still closes every child.
+type coldConn struct {
+	session, ctx context.Context
+	cancel       context.CancelFunc
+	in           labQueue
+	write        func([]byte, netip.AddrPort) (int, error)
+}
+
+func (s *labSession) coldEndpoints() (coord.Conn, [2]node.Conn) {
+	endpoint := func(in labQueue, writer node.Conn) *coldConn {
+		ctx, cancel := context.WithCancel(s.ctx)
+		return &coldConn{s.ctx, ctx, cancel, in, writer.WriteToUDPAddrPort}
+	}
+	return endpoint(s.server, s), [2]node.Conn{
+		endpoint(s.peers[0].in, &s.peers[0]),
+		endpoint(s.peers[1].in, &s.peers[1]),
+	}
+}
+
+func (c *coldConn) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
+	n, src, err := c.in.read(c.ctx, b)
+	// Revocation may still be propagating to the child on a queued read.
+	if c.session.Err() != nil {
+		return 0, netip.AddrPort{}, net.ErrClosed
+	}
+	return n, src, err
+}
+
+func (c *coldConn) WriteToUDPAddrPort(b []byte, to netip.AddrPort) (int, error) {
+	if c.ctx.Err() != nil {
+		return 0, net.ErrClosed
+	}
+	return c.write(b, to)
+}
+
+func (c *coldConn) Close() error { c.cancel(); return nil }
+
+func (c *coldConn) SetReadDeadline(t time.Time) error {
+	if t.After(time.Now()) {
+		return labDenied
+	}
+	return c.Close()
+}
+
 func TestPrivateHTTPSCold(t *testing.T) {
 	privateExperiment(t)
 	for _, name := range []string{"fresh", "full-restart"} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
 			a := newLabTrust(t)
-			// The coordinator helper owns shutdown. t.Context is canceled before
-			// its cleanup runs, which would close the transport under live nodes.
+			// Cleanup runs in reverse order: join all participants first,
+			// then revoke the shared session and join its workers.
 			s := newLab(context.Background())
 			t.Cleanup(func() {
 				s.shutdown()
@@ -329,7 +377,8 @@ func TestPrivateHTTPSCold(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			m := startWithCoordinator(t, coord.Config{Relay: true}, configure, s, serverAddr, &s.peers[0], &s.peers[1])
+			server, peers := s.coldEndpoints()
+			m := startWithCoordinator(t, coord.Config{Relay: true}, configure, server, serverAddr, peers[0], peers[1])
 			for i := range m {
 				wait := time.NewTimer(10 * time.Second)
 				defer wait.Stop()
