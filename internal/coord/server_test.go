@@ -301,21 +301,21 @@ func TestDualStackDelayedPreference(t *testing.T) {
 		m := s.members[key]
 		var conn recorder
 		v6 := netip.MustParseAddrPort("[2001:db8::2]:6000")
-		s.register(&conn, m, addrB, wire.Register{Time: 2, Preferred: true})
-		s.register(&conn, m, v6, wire.Register{Time: 1, Preferred: true})
+		s.register(&conn, m, addrB, wire.Register{Time: 2, Preferred: true}, nil)
+		s.register(&conn, m, v6, wire.Register{Time: 1, Preferred: true}, nil)
 		if got := m.relayTarget(); got != addrB {
 			t.Errorf("delayed preference moved the relay to %s", got)
 		}
 		// A newer preference can move the relay. When both families miss
 		// a cycle, a slightly later arrival is no evidence of recovery.
-		s.register(&conn, m, v6, wire.Register{Time: 3, Preferred: true})
+		s.register(&conn, m, v6, wire.Register{Time: 3, Preferred: true}, nil)
 		time.Sleep(time.Millisecond)
-		s.register(&conn, m, addrB, wire.Register{Time: 4})
+		s.register(&conn, m, addrB, wire.Register{Time: 4}, nil)
 		time.Sleep(relayFreshFor + time.Second)
 		if got := m.relayTarget(); got != v6 {
 			t.Errorf("fell back to an equally stale %s", got)
 		}
-		s.register(&conn, m, addrB, wire.Register{Time: 5})
+		s.register(&conn, m, addrB, wire.Register{Time: 5}, nil)
 		if got := m.relayTarget(); got != addrB {
 			t.Errorf("ignored a fresh fallback and stayed on %s", got)
 		}
@@ -372,7 +372,26 @@ func TestMembersFitInOnePacket(t *testing.T) {
 	if len(conn.sent) != 1 || len(conn.sent[0].packet) != legacy || legacy > 1280-48 {
 		t.Fatal("expected one unchanged response within the IPv6 MTU")
 	}
-	t.Logf("sealed Registered with %d members: %d bytes with or without receipts", wire.MaxMembers, legacy)
+	t.Logf("sealed Registered with %d members: %d bytes with or without bare receipts", wire.MaxMembers, legacy)
+	checked := func(server *Server, want bool) {
+		t.Helper()
+		req, err := c.SealJSON(wire.TypeRegister, wire.Register{Time: seq + 2, Checked: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.sent = nil
+		server.handle(&conn, long, req)
+		if len(conn.sent) != 1 || len(conn.sent[0].packet) > 1280-48 {
+			t.Fatal("unexpected size or extra packet")
+		}
+		_, body, err := c.Open(conn.sent[0].packet)
+		var reply wire.RegisteredCheck
+		if err != nil || json.Unmarshal(body, &reply) != nil || (len(reply.Check) == 12) != want || !slices.Equal(reply.Members, server.keys) {
+			t.Fatal("incorrect extension or roster")
+		}
+		t.Logf("members %d, checked %t, %d bytes", len(server.members), want, len(conn.sent[0].packet))
+	}
+	checked(s, true)
 	_, body, err := c.Open(conn.sent[0].packet)
 	var r wire.Registered
 	if err != nil || json.Unmarshal(body, &r) != nil {
@@ -382,6 +401,15 @@ func TestMembersFitInOnePacket(t *testing.T) {
 		if r.Members.Contains(n.PublicKey) != (i < wire.MaxMembers) {
 			t.Errorf("member %d is wrong in the list", i)
 		}
+	}
+	// A longer escaped name fits the legacy packet but leaves no room for the extension.
+	nodes[0].Name = strings.Repeat(`"`, 25) + strings.Repeat("a", 38)
+	for _, count := range []int{70, 71} {
+		other, err := New(id, Config{Network: large, Nodes: nodes[:count], Mailbox: s.mailbox}, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked(other, false)
 	}
 }
 

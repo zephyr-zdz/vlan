@@ -87,8 +87,9 @@ type Server struct {
 	relay    bool
 	mailbox  string
 	members  map[wire.Key]*member
-	keys     wire.Members // of all members
-	revision [32]byte     // immutable for this server instance
+	keys     wire.Members      // of all members
+	roster   []wire.Assignment // same order as keys, for checked receipts
+	revision [32]byte          // immutable for this server instance
 	log      *slog.Logger
 
 	gateways    map[wire.Key]*gateway
@@ -140,6 +141,9 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 		names[n.Name], ips[n.IP] = true, true
 		s.members[n.PublicKey] = &member{NodeConfig: n, channel: channel}
 		s.keys = s.keys.With(n.PublicKey)
+		if len(config.Nodes) <= wire.MaxMembers {
+			s.roster = append(s.roster, wire.Assignment{Key: n.PublicKey, IP: n.IP})
+		}
 	}
 	if err := s.configureGateways(config.GatewayTargets); err != nil {
 		return nil, err
@@ -213,10 +217,10 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 	case wire.TypeRegister:
 		var r wire.Register
 		if json.Unmarshal(body, &r) == nil {
-			s.register(conn, from, src, r)
+			s.register(conn, from, src, r, packet)
 		}
 	case wire.TypeMembershipReceipt:
-		from.receipt.accept(src, body, time.Now())
+		from.acceptReceipt(src, body, time.Now(), s.roster)
 	case wire.TypeGatewayQuery:
 		s.gatewayQuery(conn, from, src, body)
 	case wire.TypeRelay:
@@ -262,7 +266,7 @@ func (m *member) relayTarget() netip.AddrPort {
 	return m.relayAddr
 }
 
-func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Register) {
+func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Register, request []byte) {
 	family := 0
 	if src.Addr().Is6() {
 		family = 1
@@ -298,10 +302,28 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 		}
 	}
 
-	packet := s.send(conn, m, wire.TypeRegistered, wire.Registered{
+	reply := wire.Registered{
 		Time: r.Time, Observed: src, Name: m.Name, IP: m.IP, Network: s.network, Relay: s.relay, Members: s.keys, Mailbox: s.mailbox,
-	})
-	m.trackReceipt(family, src, r, packet, s.keys.HasCount(len(s.members)), previous)
+	}
+	complete := s.keys.HasCount(len(s.members))
+	var packet []byte
+	if r.Checked && complete {
+		tag := wire.RequestTag(request)
+		checked := wire.RegisteredCheck{Registered: reply, Check: append(tag[:], byte(len(s.members)))}
+		p, err := m.channel.SealJSON(wire.TypeRegistered, checked)
+		if err == nil && len(p) <= 1280-48 {
+			if s.write(conn, src, p) {
+				packet = p
+			}
+		} else {
+			// Never let the optional extension cause fragmentation.
+			complete = false
+			packet = s.send(conn, m, wire.TypeRegistered, reply)
+		}
+	} else {
+		packet = s.send(conn, m, wire.TypeRegistered, reply)
+	}
+	m.trackReceipt(family, src, r, packet, complete, previous)
 	if g := s.gateways[m.PublicKey]; g != nil {
 		g.register(family, src, m.lastSeen, packet)
 	}

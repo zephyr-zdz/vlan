@@ -29,10 +29,11 @@ func membershipRevision(network netip.Prefix, nodes []NodeConfig) [32]byte {
 }
 
 type receiptBinding struct {
-	src    netip.AddrPort
-	at     time.Time
-	seq    int64
-	digest [32]byte
+	src     netip.AddrPort
+	at      time.Time
+	seq     int64
+	digest  [32]byte
+	checked bool
 }
 
 // Owned by the server loop. A new configuration always gets new members,
@@ -54,14 +55,14 @@ func (m *member) trackReceipt(family int, src netip.AddrPort, r wire.Register, p
 	// even on a short write.
 	a.bindings[family] = receiptBinding{}
 	if r.Time >= m.lastTime[1-family] {
-		if !r.Receipt || !complete {
+		if (!r.Receipt && !r.Checked) || !complete {
 			*a = membershipReceipt{floor: r.Time}
 			return
 		}
 		a.supported = true
 	}
-	if a.supported && complete && r.Receipt && r.Time > a.floor && len(packet) > 0 && len(packet) <= 1280-48 {
-		a.bindings[family] = receiptBinding{src, m.lastSeen, r.Time, sha256.Sum256(packet)}
+	if a.supported && complete && (r.Receipt || r.Checked) && r.Time > a.floor && len(packet) > 0 && len(packet) <= 1280-48 {
+		a.bindings[family] = receiptBinding{src, m.lastSeen, r.Time, sha256.Sum256(packet), r.Checked}
 	}
 }
 
@@ -71,15 +72,24 @@ func recentReceipt(now, then time.Time, limit time.Duration) bool {
 	return !then.IsZero() && wall >= 0 && wall < limit && elapsed >= 0 && elapsed < limit
 }
 
-func (a *membershipReceipt) accept(src netip.AddrPort, body []byte, now time.Time) {
-	if len(body) != sha256.Size {
+func (m *member) acceptReceipt(src netip.AddrPort, body []byte, now time.Time, roster []wire.Assignment) {
+	a := &m.receipt
+	if len(body) < sha256.Size {
 		return
 	}
 	for _, b := range a.bindings {
 		if b.src != src || !recentReceipt(now, b.at, 32*time.Second) || b.digest != [32]byte(body) {
 			continue
 		}
+		if !b.checked && len(body) != sha256.Size {
+			return
+		}
 		a.confirmed, a.floor = now, b.seq
+		if b.checked && !wire.MatchesReceipt(body, b.digest, roster, m.PublicKey) {
+			// Consume even a conflicting report. Older evidence can no
+			// longer establish that the retained assignments agree.
+			a.confirmed = time.Time{}
+		}
 		for i, other := range a.bindings {
 			if other.seq <= b.seq {
 				a.bindings[i] = receiptBinding{}

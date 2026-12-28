@@ -56,7 +56,7 @@ const (
 
 	TypeGatewayQuery // gateway to server
 	TypeGatewayGrant // server to gateway
-	// TypeMembershipReceipt carries exactly SHA-256 of the sealed Registered
+	// TypeMembershipReceipt starts with SHA-256 of the sealed Registered
 	// datagram, sent only after applying its complete compact membership list.
 	TypeMembershipReceipt
 )
@@ -69,6 +69,8 @@ type Register struct {
 	Preferred bool `json:"preferred,omitempty"`
 	// Receipt advertises support for TypeMembershipReceipt.
 	Receipt bool `json:"receipt,omitempty"`
+	// Checked requests the retained-assignment check instead of a bare receipt.
+	Checked bool `json:"checked,omitempty"`
 }
 
 // Registered acknowledges a Register.
@@ -309,13 +311,21 @@ func (c *Channel) Seal(t Type, body []byte) []byte {
 
 // SealJSON seals a message encoded as JSON.
 func (c *Channel) SealJSON(t Type, message any) ([]byte, error) {
+	body, err := encodeJSON(message)
+	if err != nil {
+		return nil, err
+	}
+	return c.Seal(t, body), nil
+}
+
+func encodeJSON(message any) ([]byte, error) {
 	var body bytes.Buffer
 	encoder := json.NewEncoder(&body)
 	encoder.SetEscapeHTML(false) // it would make some names much longer
 	if err := encoder.Encode(message); err != nil {
 		return nil, err
 	}
-	return c.Seal(t, body.Bytes()), nil
+	return body.Bytes(), nil
 }
 
 // Open authenticates a packet from the peer and returns its contents.

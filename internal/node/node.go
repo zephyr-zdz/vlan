@@ -433,9 +433,11 @@ func (p *peer) path(r route) *path {
 
 // registration is a Register that was sent.
 type registration struct {
-	time int64
-	to   netip.AddrPort
-	at   time.Time // the same for all addresses
+	time    int64
+	to      netip.AddrPort
+	at      time.Time // the same for all addresses
+	checked bool
+	tag     [11]byte
 }
 
 // Node is one member of the network.
@@ -457,6 +459,7 @@ type Node struct {
 	lastRegister time.Time
 	lastAck      time.Time
 	lastTime     int64
+	receiptFloor int64          // disregard flights before the latest path reset
 	unanswered   []registration // the latest ones
 	registerAt   time.Time      // earlier than usual, unless zero
 	self         wire.Registered
@@ -500,6 +503,7 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	defer cancel(nil)
 	n.mu.Lock()
 	n.runDone = ctx.Done()
+	n.receiptFloor = n.lastTime
 	n.conn, n.started, n.running = conn, time.Now(), true
 	for _, p := range n.peers {
 		p.demandStart = n.started
@@ -544,7 +548,7 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	conn.Close()
 	n.mu.Lock()
 	n.running = false
-	n.resetGateway()
+	n.resetRegistrationBindings()
 	n.mu.Unlock()
 	<-done
 	background.Wait()
@@ -561,7 +565,7 @@ func (n *Node) SetMapped(public netip.AddrPort) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.mapped != public {
-		n.resetGateway()
+		n.resetRegistrationBindings()
 	}
 	n.mapped = public
 	n.registerSoon(0) // so that the others learn about it
@@ -580,7 +584,7 @@ func (n *Node) Recheck(reason string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.generation++
-	n.resetGateway()
+	n.resetRegistrationBindings()
 	if n.stopLookup != nil {
 		n.stopLookup()
 	}
@@ -837,7 +841,7 @@ func (n *Node) resolve(ctx context.Context) {
 		return
 	}
 	if !slices.Equal(addrs, n.serverAddrs) {
-		n.resetGateway()
+		n.resetRegistrationBindings()
 		n.registerSoon(0)
 	}
 	n.serverAddrs, n.unresolved, n.moved = addrs, false, false
@@ -928,8 +932,11 @@ func (n *Node) handle(src netip.AddrPort, packet []byte) {
 	case wire.TypeRegistered:
 		var r wire.Registered
 		if json.Unmarshal(body, &r) == nil {
-			if answered, applied := n.handleRegistered(r); applied && n.gateway != nil {
-				n.bindGateway(answered, src, packet)
+			if answered, applied := n.handleRegistered(r); applied {
+				if n.gateway != nil {
+					n.bindGateway(answered, src, packet)
+				}
+				n.reportMembership(answered, src, packet, body)
 			}
 		}
 	case wire.TypeGatewayGrant:
@@ -941,7 +948,7 @@ func (n *Node) handle(src netip.AddrPort, packet []byte) {
 		// goodbye is a replay.
 		var g wire.Goodbye
 		if json.Unmarshal(body, &g) == nil && g.Time >= n.self.Time {
-			n.resetGateway()
+			n.resetRegistrationBindings()
 			n.registerSoon(serverRestart)
 		}
 	case wire.TypePeer:
@@ -1568,6 +1575,7 @@ func (n *Node) register(now time.Time) {
 		return
 	}
 	n.lastRegister, n.registerAt = now, time.Time{}
+	n.receiptFloor = n.lastTime
 	if n.gateway != nil {
 		// Do not race a new registration with a query on its old binding.
 		n.gateway.sent = time.Time{}
@@ -1577,16 +1585,22 @@ func (n *Node) register(now time.Time) {
 	for _, addr := range n.serverAddrs {
 		// Strictly increasing even if the clock is coarse or steps back.
 		n.lastTime = max(n.lastTime+1, now.UnixNano())
-		n.unanswered = append(n.unanswered, registration{n.lastTime, addr, now})
-		n.unanswered = n.unanswered[max(0, len(n.unanswered)-maxUnanswered):]
-		packet, err := n.server.SealJSON(wire.TypeRegister, wire.Register{
-			Time: n.lastTime, Endpoints: endpoints, Preferred: n.self.Relay && addr == n.serverUsed,
-		})
+		req := wire.Register{Time: n.lastTime, Endpoints: endpoints, Preferred: n.self.Relay && addr == n.serverUsed, Checked: true}
+		packet, err := n.server.SealJSON(wire.TypeRegister, req)
+		if len(packet) > 1280-48 {
+			req.Checked = false
+			packet, err = n.server.SealJSON(wire.TypeRegister, req)
+		}
 		if err != nil {
 			n.cfg.Log.Error("encode failed", "err", err)
 			return
 		}
-		n.write(addr, packet)
+		r := registration{time: n.lastTime, to: addr, at: now}
+		if n.writeTo(n.conn, addr, packet) && req.Checked {
+			r.checked, r.tag = true, wire.RequestTag(packet)
+		}
+		n.unanswered = append(n.unanswered, r)
+		n.unanswered = n.unanswered[max(0, len(n.unanswered)-maxUnanswered):]
 	}
 }
 
