@@ -258,20 +258,32 @@ func changePath(edit func(path, dir string) string) error {
 }
 
 // Restart restarts the service, for example to read a changed configuration.
-func Restart(role Role) error {
+func Restart(role Role, check func(Role, string, bool) error) error {
 	m, s, err := open()
 	if err != nil {
 		return err
 	}
 	defer m.Disconnect()
-	if s == nil || role != Node {
+	if s == nil {
 		return fmt.Errorf("the %s service is not installed", role)
 	}
 	defer s.Close()
-	if err := stop(s); err != nil {
+	return restartInstalled(role, check, func() error {
+		if err := stop(s); err != nil {
+			return err
+		}
+		return s.Start()
+	})
+}
+
+func restartInstalled(role Role, check func(Role, string, bool) error, restart func() error) error {
+	if role != Node {
+		return fmt.Errorf("the %s service is not installed", role)
+	}
+	if err := check(role, ConfigFile(role), false); err != nil {
 		return err
 	}
-	return s.Start()
+	return restart()
 }
 
 var errNoUserService = errors.New("a service of a user is supported on Linux only")

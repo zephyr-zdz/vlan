@@ -102,12 +102,7 @@ func userName() string {
 }
 
 func restartService(ctx context.Context, role service.Role, out io.Writer) error {
-	if service.Installed(role) && canRead(service.ConfigFile(role)) {
-		if err := checkConfig(role, service.ConfigFile(role)); err != nil {
-			return fmt.Errorf("not restarted, because the configuration has a mistake: %w", err)
-		}
-	}
-	if err := service.Restart(role); errors.Is(err, service.ErrNotReady) {
+	if err := service.Restart(role, checkRestartConfig); errors.Is(err, service.ErrNotReady) {
 		return explainNotReady(err)
 	} else if err != nil {
 		return err
@@ -129,14 +124,23 @@ func uninstallService(role service.Role, out io.Writer) error {
 	return nil
 }
 
-// canRead is false for ordinary users, who then get the error about missing rights.
-func canRead(path string) bool {
-	file, err := os.Open(path)
-	if err != nil {
-		return false
+// checkRestartConfig runs after the manager has selected the installed service.
+// Keep paths and values from the configuration out of restart diagnostics.
+func checkRestartConfig(role service.Role, path string, byUser bool) error {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("not restarted: the installed %s.json is missing. Restore it and try again", role)
 	}
-	file.Close()
-	return true
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("not restarted: check that the installed %s.json is a readable regular file", role)
+	}
+	if err := checkConfig(role, path); err != nil {
+		return fmt.Errorf("not restarted: check the installed %s.json and its key file for errors and read permissions", role)
+	}
+	if byUser && checkRights(path) != nil {
+		return errors.New("not restarted: check node.json. A user service needs userspace or no_interface")
+	}
+	return nil
 }
 
 // installedRole returns the given role or else the one that is installed.
