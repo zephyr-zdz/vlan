@@ -35,8 +35,12 @@ exercise the optional membership receipt requiring usable observations.
 Each pipe allows one outstanding exchange. Each HTTP message is limited
 to 3,072 bytes including a body of at most 2,048 bytes. Queues hold 16
 datagrams each (one shared coordinator inbox and three queues per member).
-A full queue rejects new entries. Each pipe direction has a 64 KiB/s
-token bucket with an 8 KiB burst. All four writers share a 4 MiB cap.
+A full queue rejects new entries. At a node or coordinator write this
+returns an error to the caller. Inside an HTTP worker, overflow of the
+shared coordinator inbox or a client receive queue retires **both**
+connections. This conservative failure mode would disrupt healthy peers.
+Each pipe direction has a 64 KiB/s token bucket with an 8 KiB burst.
+All four writers share a 4 MiB cap.
 Reservations precede writes and include TLS negotiation, control, tunnel
 traffic and polling. Failed writes do not refund their reservation.
 Actual counts sum bytes written below TLS once per direction. No TCP/IP
@@ -44,10 +48,13 @@ overhead exists in these pipes.
 
 A session lasts at most 120 s with 2 s I/O deadlines. Cancellation,
 withdrawal or transport failure retires the entire pair. Tests check
-rejected certificates and mismatched senders, queue saturation, quota
-boundaries, deadline expiry and blocked reads. A fresh trust root rejects
-the retired client certificate. Restart here means rebuilding the lab,
-without resuming an old queue or keeping a live node session.
+rejected certificates, a control envelope from a different VLAN sender,
+queue saturation, quota boundaries, expiry via a 500 ms parent deadline
+and blocked reads. The mismatch test covers control only. We do not wait
+out the full session cap or separately test the exchange timeout.
+A fresh trust root rejects the retired client certificate. Restart here
+means rebuilding the lab, without resuming an old queue or keeping a
+live node session.
 
 ## Observations and limits
 

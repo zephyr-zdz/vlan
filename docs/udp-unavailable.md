@@ -86,12 +86,34 @@ receive deadline with UDP enabled under race instrumentation. Its cause is
 unresolved. The table uses sequential transfers as in TestTunnel. These are
 wall-clock observations from simnet, not latency targets or field statistics.
 
-In a separate exploratory comparison at the default 10 ms one-way delay
-with no simulated loss, sequential first sends delivered both ways in 4/4
-trials and simultaneous first sends in 3/4. One simultaneous trial missed
-the 10 s deadline **without** race instrumentation. Both role orders were
-tested with and without the race detector. The root cause and field rate
-remain unknown. These controls are separate from the outage rows above.
+### Why the HTTPS lab also sends sequentially
+
+A separate exploratory check of the enabled UDP control delivered both
+ways in 4/4 sequential trials and 3/4 simultaneous trials. One simultaneous
+trial missed 10 s **without** race instrumentation. The root cause and
+field rate remain unknown. Treating a simultaneous miss as evidence of
+an HTTPS transport failure would confound the comparison.
+
+Historical observations on the #124 sources, in milliseconds from first
+submission to the second matching TUN read, rounded to 0.1 ms:
+
+| Instrumentation | Submitted first | Sequential | Simultaneous |
+| --- | --- | ---: | ---: |
+| Race | A | 59.1 | 5174.8 |
+| Race | B | 63.7 | 5268.1 |
+| Ordinary | A | 49.1 | 5073.8 |
+| Ordinary | B | 47.9 | Neither by 10 s |
+
+The temporary overlay was removed. The command above runs the sequential
+fixture only. To reconstruct the comparison, use fresh enabled pairs at
+the 8 s sample with the same 10 ms one-way simnet delay and no loss.
+Reverse the submission order for B. In the simultaneous variant submit
+both tagged packets back to back before reading either TUN. Watch both
+receivers, require exact matches and direct DATA, and enforce 10 s from
+each submission. The overlay also timed transport events. Runs used four
+parallel subtests, with additional delay experiments in the ordinary
+batch excluded from this table. Scheduling and fresh identities vary.
+These are observations, not a reproducible failure rate or a CI gate.
 
 ## Decision
 

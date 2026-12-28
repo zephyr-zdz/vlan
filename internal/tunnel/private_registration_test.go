@@ -156,6 +156,69 @@ func TestPrivateHTTPSBounds(t *testing.T) {
 	}
 }
 
+// A worker failing admission retires the pair, including the other
+// client. Exercise both directions without starting a coordinator reader.
+func TestPrivateHTTPSPressure(t *testing.T) {
+	privateExperiment(t)
+	for _, name := range []string{"coordinator inbox", "client inbox", "shared quota"} {
+		t.Run(name, func(t *testing.T) {
+			a := newLabTrust(t)
+			s := newLab(t.Context())
+			defer s.shutdown()
+			var ids [2]*wire.Identity
+			for i := range ids {
+				id, err := wire.NewIdentity()
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids[i] = id
+				if s.start(a, i, id.Public(), a.client(i)) != nil {
+					t.Fatal("admission failed")
+				}
+			}
+			p := &s.peers[0]
+			ch, err := ids[0].Channel(ids[1].Public())
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame := ch.Seal(wire.TypePing, nil)
+			switch name {
+			case "shared quota":
+				s.budget.mu.Lock()
+				s.budget.used = labTotal
+				s.budget.mu.Unlock()
+				// The next poll on either pipe must fail.
+			case "coordinator inbox", "client inbox":
+				q := s.server
+				if name == "client inbox" {
+					q = p.in
+				}
+				for range labDepth {
+					if q.put(serverAddr, frame) != nil {
+						t.Fatal("early overflow")
+					}
+				}
+				if name == "client inbox" {
+					_, err = s.WriteToUDPAddrPort(frame, labSlot(0))
+				} else {
+					_, err = p.WriteToUDPAddrPort(frame, serverAddr)
+				}
+				if err != nil {
+					t.Fatal("frame never reached worker queue")
+				}
+			}
+			select {
+			case <-s.ctx.Done():
+			case <-time.After(time.Second):
+				t.Fatal("pressure did not retire pair")
+			}
+			if _, err := s.peers[1].WriteToUDPAddrPort(frame, serverAddr); !errors.Is(err, net.ErrClosed) {
+				t.Fatal("second pipe survived")
+			}
+		})
+	}
+}
+
 func TestPrivateHTTPSLifetime(t *testing.T) {
 	privateExperiment(t)
 	a := newLabTrust(t)
