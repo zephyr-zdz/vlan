@@ -365,3 +365,17 @@ func TestUninstallRemovesLeftoversOfAnUpdate(t *testing.T) {
 		}
 	}
 }
+
+func TestAmbiguousBeforeInstall(t *testing.T) {
+	f := newFixture(t, "linux")
+	path := filepath.Join(t.TempDir(), "server.json")
+	if err := os.WriteFile(path, []byte(`{"private_key_file":"absent","relay":true,"Relay":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.install(Options{Role: Server, Config: path}); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatal("missed preflight")
+	}
+	if files, err := os.ReadDir(f.root); err != nil || len(files) != 0 || len(f.calls) != 0 {
+		t.Fatal("service changed before validation")
+	}
+}
