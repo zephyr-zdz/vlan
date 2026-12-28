@@ -288,6 +288,9 @@ func restartInstalled(role Role, check func(Role, string, bool) error, restart f
 
 var errNoUserService = errors.New("a service of a user is supported on Linux only")
 
+// CheckNodeUpdate is only needed for Unix system service definitions.
+func CheckNodeUpdate() error { return nil }
+
 // ByUser is about a kind of service that only Linux has.
 func ByUser() bool { return false }
 

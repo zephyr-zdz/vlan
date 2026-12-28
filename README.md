@@ -370,6 +370,22 @@ go run ./scripts/sign keygen backup /Volumes/DISK/backup.key
 
 `vlan status` and `vlan-ui` work without `sudo` for the user who installed the node.
 
+On Linux and macOS, updating or reinstalling an existing system node keeps
+the original control socket reader, even if another administrator runs the
+command. A root-only installation stays root-only. This also applies when
+resuming an update. The installer checks the managed unit or plist and
+leaves it in place. If it cannot recognize the file, check its ownership,
+permissions and local edits before retrying. A local `vlan.service.d`
+directory beside the unit also prevents installation. This check covers the
+managed definition, not the effective settings of external service overrides.
+On a machine with both roles, an older updater or the shell installer may
+already have updated the server before the node check runs.
+
+To deliberately change the reader, uninstall the node service first, then
+restore the saved node as the intended installer. This interrupts service.
+Older installers, including an old program used for rollback, may instead
+assign access to the person running them.
+
 `vlan service restart [node|server]` checks the installed copy of `node.json` or
 `server.json` and its key before stopping the service. If the file is missing,
 restore the installed copy and retry. If validation fails, check the contents

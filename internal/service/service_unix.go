@@ -365,6 +365,19 @@ func (s *system) install(o Options) error {
 	if s.home != "" && o.Role != Node {
 		return errors.New("the server cannot be a service of a user; use sudo and leave out -user")
 	}
+	// Old updaters and the shell installer also use ordinary service install.
+	// Keep the existing definition (including absence of a delegated reader).
+	keepDefinition := false
+	if o.Role == Node && s.home == "" {
+		var err error
+		keepDefinition, err = s.managedNode()
+		if err != nil {
+			return err
+		}
+		if !keepDefinition && o.User != "" && !validReader(o.User) {
+			return errors.New("invalid status user ID; check the invoking user")
+		}
+	}
 	// Check the configuration before anything changes.
 	if _, _, err := convert(o.Config, "", ""); err != nil {
 		return err
@@ -419,16 +432,18 @@ func (s *system) install(o Options) error {
 	if standalone {
 		return s.installDaemon(host)
 	}
-	text := unit(o)
-	switch {
-	case s.goos == "darwin":
-		text = plist(o)
-	case s.home != "":
-		text = userUnit(host)
-	}
 	installed := s.installed(o.Role)
-	if err := WriteFile(s.path(s.definition(o.Role)), []byte(text), 0o644); err != nil {
-		return err
+	if !keepDefinition {
+		text := unit(o)
+		switch {
+		case s.goos == "darwin":
+			text = plist(o)
+		case s.home != "":
+			text = userUnit(host)
+		}
+		if err := WriteFile(s.path(s.definition(o.Role)), []byte(text), 0o644); err != nil {
+			return err
+		}
 	}
 	if s.goos == "linux" {
 		name := unitName(o.Role)

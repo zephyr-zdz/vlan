@@ -41,6 +41,8 @@ type updater struct {
 	roles    []service.Role
 	state    string // file that lists the roles which an update has not finished
 	previous string // where the program that worked before stays until then
+	// Inspect the system definition before any role changes.
+	checkNode func() error
 	// install lets the new program install itself for a role.
 	install func(ctx context.Context, program string, role service.Role) error
 }
@@ -70,6 +72,7 @@ func updateCommand(flags *flag.FlagSet) runner {
 		u := updater{
 			url: updateURL, homebrew: homebrew, keys: keys, platform: runtime.GOOS + "-" + runtime.GOARCH, program: service.Program(), byUser: service.ByUser(),
 			state: service.UpdateState(), previous: service.PreviousProgram(),
+			checkNode: service.CheckNodeUpdate,
 			install: func(ctx context.Context, program string, role service.Role) error {
 				args := []string{"service", "install", string(role), "-config", service.ConfigFile(role)}
 				if service.ByUser() {
@@ -215,6 +218,11 @@ func (u updater) run(ctx context.Context, check bool, out io.Writer) error {
 	if check {
 		fmt.Fprintf(out, "There is a new version, %s. The installed one is %s.\n", published, installedOne)
 		return nil
+	}
+	if !u.byUser && slices.Contains(roles, service.Node) && u.checkNode != nil {
+		if err := u.checkNode(); err != nil {
+			return err
+		}
 	}
 	// Other users may not change the program before it runs.
 	dir, err := os.MkdirTemp("", "vlan-update-")
