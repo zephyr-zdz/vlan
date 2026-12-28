@@ -210,3 +210,111 @@ status and explicit restart notification. It covers cold registration
 timeouts, not continuous path monitoring. Scheduling and the earlier
 simultaneous-send limitation preclude field latency or reliability claims.
 There is no new evidence of demand for deployment.
+
+## Paired session measurements
+
+The [session tests](../internal/tunnel/https_session_test.go) use the same
+isolated coordinator, mutual TLS, managed keys and WireGuard tunnels.
+Reproduce the measurements with cached dependencies and the explicit lab gate:
+
+```sh
+GOPROXY=off GOTOOLCHAIN=local VLAN_TEST_PRIVATE_HTTPS=1 go test -race -count=1 -timeout=100s -run '^TestPrivateHTTPS(Sessions|Drain|SlowConsumer)$' -v ./internal/tunnel
+```
+
+Each row is one fresh session on Go 1.27.5 darwin/arm64 under the race
+detector. Rows identify seed / condition / number of UDP-disabled clients.
+With one, A uses HTTPS and B simulated UDP. With two, both use HTTPS.
+Only the erasure plan is seeded. Clean rows repeat the same control.
+Each run sends a warm-up pair, then 40 unique 100-byte messages alternating
+directions one at a time. Receipt requires exact bytes at the other TUN.
+The test independently checks DATA source and relay origin.
+
+In drop runs, PCG(seed, 39) permutes the 20 positions per direction,
+A first. At the receiving node, after VLAN relay authentication and before
+WireGuard delivery, the harness discards the first attempt at the first
+three selected positions per direction. It observes each discard, waits
+150 ms checking for non-delivery, then resends the same application message
+once for the first two positions. The third stays lost. This synthetic
+timeout starts at the discard. No transport retransmission is inferred.
+A missing planned discard within one second or an unexpected ten-second
+delivery timeout fails the test. There were no unexpected timeouts.
+
+Each clean session delivered 40/40. Each drop session delivered 38/40,
+with six erased attempts, six synthetic timeouts, four successful application
+retries and two censored messages. Across eight sessions that is 312/320.
+The loss count follows the imposed policy. Delivered-only p50 and p95 use
+sorted rank ceil(p × delivered count), pooling directions within each row.
+Delay spans first packet preparation through TUN verification, including
+the wait and retry when applicable. The imposed wait dominates impaired p95.
+
+Wall-clock milliseconds. Registration, relay readiness and first delivery
+start before node and coordinator setup, after test certificate creation.
+Registration requires both assigned IPs and observations. Readiness adds
+the expected slots, peer identities and relay paths. Status sampling uses
+a 10 ms ticker. Recovery starts at filter removal and includes a scheduled
+250 ms wait, pipe shutdown, fresh UDP registration, direct selection and
+another verified pair. The automatic 1/2/2-second backoff above is separate.
+
+| Session | Registered | Relay ready | First | p50 | p95 | Recovery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7/clean/1 | 43.00 | 95.04 | 151.48 | 12.27 | 14.34 | 337.03 |
+| 7/clean/2 | 48.19 | 99.75 | 142.89 | 8.49 | 19.43 | 323.75 |
+| 7/drop/1 | 40.67 | 92.37 | 149.21 | 12.26 | 187.38 | 333.73 |
+| 7/drop/2 | 48.73 | 100.34 | 143.53 | 16.74 | 191.32 | 313.04 |
+| 19/clean/1 | 42.46 | 4562.87 | 4626.62 | 12.53 | 14.19 | 337.13 |
+| 19/clean/2 | 64.97 | 115.33 | 158.97 | 12.78 | 15.32 | 322.93 |
+| 19/drop/1 | 44.94 | 95.15 | 152.11 | 12.64 | 186.95 | 334.82 |
+| 19/drop/2 | 69.79 | 120.05 | 164.27 | 12.96 | 187.20 | 325.59 |
+
+The slow mixed control registered quickly but waited over four seconds
+for relay readiness. Two earlier mixed controls also took about 4.54 s
+to reach readiness. The cause is unconfirmed. Longer polling increases
+session cost. These small samples cannot rank transports.
+
+### Bytes per relay session
+
+Up and down are actual pipe writes below TLS from setup through shutdown,
+summed across enabled pipes. The next five columns partition their sum.
+DATA counts complete relay envelopes for this workload (84 bytes plus
+160 bytes of encrypted DATA). Other counts remaining tunnel envelopes,
+including handshakes. Control counts remaining HTTP bodies. HTTP counts
+non-body plaintext including empty polls. TLS is the residual including
+setup, record overhead and any shutdown fragments. The meter separately
+counts accepted plaintext from failed HTTP writes, zero in this run.
+Simnet counts attempted UDP payload bytes separately through the scheduled
+probe wait, before switching to direct. It excludes IP/UDP headers.
+Neither column group includes the subsequent direct pair.
+
+| Session | Up | Down | DATA | Other | Control | HTTP | TLS residual | Simnet |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7/clean/1 | 15708 | 15552 | 10248 | 408 | 1366 | 8825 | 10413 | 12160 |
+| 7/clean/2 | 31230 | 31042 | 20496 | 816 | 2716 | 17507 | 20737 | 0 |
+| 7/drop/1 | 21534 | 20500 | 11224 | 408 | 1366 | 14839 | 14197 | 13136 |
+| 7/drop/2 | 42884 | 40940 | 22448 | 816 | 2716 | 29535 | 28309 | 0 |
+| 19/clean/1 | 39537 | 34820 | 10248 | 408 | 2139 | 35002 | 26560 | 13668 |
+| 19/clean/2 | 31103 | 30940 | 20496 | 816 | 2716 | 17364 | 20651 | 0 |
+| 19/drop/1 | 21913 | 20813 | 11224 | 408 | 1364 | 15268 | 14462 | 13134 |
+| 19/drop/2 | 42877 | 40932 | 22448 | 816 | 2704 | 29535 | 28306 | 0 |
+
+Each direction of a transfer crosses two relay legs. The measured DATA
+totals include both warm-ups and erased attempts. In mixed sessions one
+leg is in Simnet (the same DATA count as the pipe), in dual sessions both
+legs are in the pipes. Four retries therefore account for 4 × 2 × 244 =
+1,952 bytes already included per drop session. This is a derived subtotal.
+The first row reserved 31,387 bytes and wrote 31,260. Reservations can
+outlive a cancelled write. All sessions retained the 4 MiB cap and each
+writer's 64 KiB/s limit with 8 KiB burst. No TCP stack, WAN loss or TCP
+retransmission exists in this experiment.
+
+The slow-consumer pair used separate runs with the same 24 paced reads.
+Both reached 16 queued frames (16 × 65 = 1,040 body bytes, excluding
+metadata and other queues). One overflow retired both pipes. In the
+other run, draining in order and receiving a fresh frame on the same
+session took 99 µs. This measures inbox recovery without a coordinator
+consumer, not application recovery from session termination.
+
+**Keep the prototype test-only.** The gated suite also covers certificate
+and sender rejection, withdrawal, coordinator restart and transport status.
+Production would need evidence of user demand, operator-managed enrollment,
+continuous path monitoring, peer isolation under overload and realistic
+network measurements. The earlier simultaneous-start failure remains open.

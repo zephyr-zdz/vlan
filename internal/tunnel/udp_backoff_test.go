@@ -383,6 +383,10 @@ func TestPrivateHTTPSBackoff(t *testing.T) {
 // processes these frames. This isolates transport pressure from registration.
 func TestPrivateHTTPSSlowConsumer(t *testing.T) {
 	privateExperiment(t)
+	slowInbox(t, false)
+}
+
+func slowInbox(t *testing.T, drain bool) {
 	a := newLabTrust(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -417,7 +421,8 @@ func TestPrivateHTTPSSlowConsumer(t *testing.T) {
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 	var buf [wire.MaxPacket]byte
-	for i := range 24 {
+	const rounds = 24
+	for i := range rounds {
 		pending[(i+labDepth-1)%labDepth] = send()
 		if !retryWait(s.ctx, time.Second, func() bool { return len(s.server) == labDepth }) {
 			t.Fatal("queue did not fill")
@@ -428,9 +433,30 @@ func TestPrivateHTTPSSlowConsumer(t *testing.T) {
 			t.Fatal("inbox lost FIFO order")
 		}
 	}
-	send()
+	pending[(rounds+labDepth-1)%labDepth] = send()
 	if !retryWait(s.ctx, time.Second, func() bool { return len(s.server) == labDepth }) {
 		t.Fatal("not saturated")
+	}
+	if drain {
+		start := time.Now()
+		for i := rounds; i < rounds+labDepth; i++ {
+			n, from, err := s.ReadFromUDPAddrPort(buf[:])
+			if err != nil || from != labSlot(0) || !bytes.Equal(buf[:n], pending[i%labDepth]) {
+				t.Fatal("drain lost FIFO order")
+			}
+		}
+		if len(s.server) != 0 {
+			t.Fatal("unexpected backlog")
+		}
+		next := send()
+		n, from, err := s.ReadFromUDPAddrPort(buf[:])
+		if err != nil || from != labSlot(0) || !bytes.Equal(buf[:n], next) {
+			t.Fatal("no fresh delivery")
+		}
+		elapsed := time.Since(start)
+		s.shutdown()
+		t.Logf("peak=%d queuedBodyBytes=%d drained=%d fresh=1 recovery=%v written=%v", labDepth, labDepth*len(next), rounds+labDepth, elapsed, s.budget.written)
+		return
 	}
 	frame := send()
 	select {
