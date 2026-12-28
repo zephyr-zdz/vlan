@@ -47,8 +47,68 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      - run: go test -count=1 $(go list ./... | grep -v /scripts$)
+      - name: Go tests
         if: ${{ !cancelled() }}
+        run: |
+          list=$(go list ./... | tr -d '\r' | grep -v '/scripts$') || {
+            result=$?
+            echo '### Windows Go package selection failed' >> "$GITHUB_STEP_SUMMARY" || :
+            exit "$result"
+          }
+          read -r -a packages <<< "${list//$'\n'/ }"
+          (( ${#packages[@]} )) || exit 1
+          log="$RUNNER_TEMP/windows-go-test.json"
+
+          # Drain a broken pipeline stage so Go can finish with its own exit status.
+          drain() { cat >/dev/null; return "$1"; }
+
+          # Escape runner commands without rewriting IPv6 addresses or qualified names.
+          sanitize='def commands:
+            ("debug|notice|warning|error|group|endgroup|stop-commands|echo|add-mask|add-path"
+             + "|save-state|set-env|set-output|add-matcher|remove-matcher|internal-set-repo-path");
+          def safe:
+            gsub("(?<lead>^|[[:space:]])::(?<cmd>(?i:\(commands))(?: [^\\r\\n]*?)?)::";
+                   "\(.lead): : \(.cmd): : ")
+            | gsub("##\\["; "# #[");'
+
+          result=0
+          go test -count=1 -json "${packages[@]}" |
+            { tee "$log" || drain "$?"; } |
+            { jq --unbuffered -Rnr "$sanitize"'
+            foreach (inputs, null) as $line ({};
+              .event = (try ($line | fromjson) catch null)
+              | .valid = (.event | type == "object" and (.Action | type == "string")
+                  and (.Output == null or (.Output | type == "string")))
+              | if $line != null and (.valid | not) then .bad = true else . end;
+              if $line == null then
+                if .bad then error("Malformed Go test output") else empty end
+              elif .valid then (.event.Output // empty) | rtrimstr("\n")
+              else "[invalid Go event] " + $line end
+            ) | safe
+          ' || drain "$?"; } || {
+            codes=("${PIPESTATUS[@]}")
+            for code in "${codes[@]}"; do
+              if (( code )); then result=$code; break; fi
+            done
+          }
+          if (( result == 0 )); then
+            [[ -s "$log" ]] && exit 0
+            result=1
+          fi
+
+          # Bound both row count and label length. Keep the original Go failure.
+          {
+            echo '### Windows Go test failures'
+            echo 'First 100 failures (256 characters each). See Go tests for full output or runner errors.'
+            echo
+            jq -Rnr "$sanitize"'limit(100; inputs | fromjson? | objects
+              | select(.Action == "fail" or .Action == "build-fail")
+              | [(.Package // .ImportPath // "build"), .Test] | map(strings) | join(" ")
+              | .[:256] | gsub("[[:cntrl:]]"; "?")
+              | safe | .[:256]
+              | "    " + .)' < "$log"
+          } >> "$GITHUB_STEP_SUMMARY" || echo 'Could not write Go test summary' >&2 || :
+          exit "$result"
       - name: Installer
         run: go test -count=1 -v ./scripts
         if: ${{ !cancelled() }}
