@@ -40,9 +40,10 @@ func groups() []group {
 		{"See what is going on", []command{
 			{name: "status", summary: "show this device and its connections", setup: statusCommand,
 				details: "Works without administrator rights for the user who installed or started the node."},
-			{name: "doctor", args: "DEVICE", maxArgs: 1, summary: "find out why a device or one of its services cannot be reached", setup: doctorCommand,
+			{name: "doctor", args: "DEVICE | --offline-readiness", maxArgs: 1, summary: "find out why a device or one of its services cannot be reached", setup: doctorCommand,
 				details: "DEVICE is the name or the virtual IP of another device. This changes nothing, and\n" +
-					"connects to the device only if -tcp names a port."},
+					"connects to the device only if -tcp names a port. With --offline-readiness, omit DEVICE\n" +
+					"and -tcp to inspect local memory and saved membership without network probes."},
 			{name: "netcheck", summary: "show the public address, NAT, UPnP and country of this device", setup: netcheckCommand,
 				details: "Asks servers of Cloudflare how they see this device, and the local network for a router\n" +
 					"with UPnP. It changes nothing and needs no running node."},
@@ -137,6 +138,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if err == nil && len(positional) > c.maxArgs {
 		err = fmt.Errorf("unexpected argument %q", positional[c.maxArgs])
+	}
+	// A missing flag value could consume --offline-readiness. Never fall
+	// through to a live examination or echo argument values in this mode.
+	if c.name == "doctor" {
+		for _, arg := range rest {
+			name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+			if name == "offline-readiness" && strings.HasPrefix(arg, "-") && (err != nil || flags.Lookup(name).Value.String() != "true") {
+				return errors.New("invalid offline readiness arguments, see vlan help doctor")
+			}
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%w\nSee: vlan help %s", err, c.name)

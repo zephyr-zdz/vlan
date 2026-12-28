@@ -431,7 +431,9 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 		describeMappings(s.Peers, manageHosts, mappings.Load())
 		return s
 	}
-	source := control.Source{Status: status, History: n.History}
+	source := control.Source{Status: status, History: n.History, Readiness: func(peer string) node.Readiness {
+		return localReadiness(n, state, peer)
+	}}
 	if stack != nil {
 		source.Connect = func(ctx context.Context, to netip.AddrPort) (pipe.Conn, error) { return connectTo(ctx, n, stack, to) }
 	}
