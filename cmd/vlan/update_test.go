@@ -50,11 +50,14 @@ func TestRecoveryByUser(t *testing.T) {
 func TestUpdate(t *testing.T) {
 	keys, sign := signer(t)
 	_, signOther := signer(t)
-	const old, latest = "old program", "new program"
+	at := time.Unix(1e9, 0)
+	const old = "old program"
+	latest := updateProgram("vlan", "linux-amd64", "v0.12.0", at)
+	windows := updateProgram("vlan", "windows-amd64", "v0.12.0", at)
 	good := map[string]string{
 		"SHA256SUMS": release.Checksum([]byte("x")) + "  vlan-linux-arm64\n" + release.Checksum([]byte(latest)) + "  vlan-linux-amd64\n" +
-			release.Checksum([]byte(latest)) + "  vlan-windows-amd64.exe\n",
-		"vlan-linux-amd64": latest, "vlan-windows-amd64.exe": latest,
+			release.Checksum([]byte(windows)) + "  vlan-windows-amd64.exe\n",
+		"vlan-linux-amd64": latest, "vlan-windows-amd64.exe": windows,
 	}
 	with := func(name, content string) map[string]string {
 		files := map[string]string{}
@@ -65,7 +68,7 @@ func TestUpdate(t *testing.T) {
 		return files
 	}
 	// The front end is published for some platforms only.
-	const ui = "front end"
+	ui := updateProgram("vlan-ui", "linux-amd64", "v0.12.0", at)
 	withUI := with("vlan-ui-linux-amd64", ui)
 	withUI["SHA256SUMS"] += release.Checksum([]byte(ui)) + "  vlan-ui-linux-amd64\n"
 	brokenUI := with("vlan-ui-linux-amd64", "other")
@@ -73,6 +76,8 @@ func TestUpdate(t *testing.T) {
 	for _, files := range []map[string]string{good, withUI, brokenUI} {
 		files["SHA256SUMS.sig"] = sign(files["SHA256SUMS"])
 	}
+	ahead := updateProgram("vlan", "linux-amd64", "v0.13.0", at)
+	aheadUI := updateProgram("vlan-ui", "linux-amd64", "v0.13.0", at)
 	both := []service.Role{service.Server, service.Node}
 	for name, test := range map[string]struct {
 		installed string
@@ -93,6 +98,13 @@ func TestUpdate(t *testing.T) {
 		"check newest":          {installed: latest, files: good, check: true, want: "newest version", ok: true},
 		"older":                 {installed: old, files: good, age: time.Hour, want: "Nothing was changed", ok: true},
 		"check older":           {installed: old, files: good, age: time.Hour, check: true, want: "Nothing was changed", ok: true},
+		"equal time downgrade":  {installed: updateProgram("vlan", "linux-amd64", "v0.13.0", at), files: good, want: "Nothing was changed", ok: true},
+		"later downgrade":       {installed: updateProgram("vlan", "linux-amd64", "v0.12.1", at.Add(-time.Hour)), files: good, want: "Nothing was changed", ok: true},
+		"undated downgrade":     {installed: strings.Replace(updateProgram("vlan", "linux-amd64", "v0.13.0", at), "vcs.time", "xxx.time", 1), files: good, want: "Nothing was changed", ok: true},
+		"newer pair":            {installed: ahead, ui: aheadUI, files: withUI, want: "Nothing was changed", ok: true},
+		"check newer pair":      {installed: ahead, ui: aheadUI, files: withUI, check: true, want: "Nothing was changed", ok: true},
+		"newer installed UI":    {installed: old, ui: updateProgram("vlan-ui", "linux-amd64", "v0.13.0", at), files: withUI, want: "older vlan-ui"},
+		"numeric upgrade":       {installed: updateProgram("vlan", "linux-amd64", "v0.9.0", at), files: good, calls: "server node", want: "Updating the node", ok: true},
 		"server fails":          {installed: old, files: good, fail: service.Server, calls: "server", want: "updating the server failed"},
 		"wrong checksum":        {installed: old, files: with("vlan-linux-amd64", "other"), want: "checksum"},
 		"no program":            {installed: old, files: with("vlan-linux-amd64", ""), want: "404"},
@@ -126,6 +138,13 @@ func TestUpdate(t *testing.T) {
 			dir, temp := t.TempDir(), t.TempDir()
 			t.Setenv("TMPDIR", temp)
 			t.Setenv("TMP", temp)
+			if test.age != 0 {
+				test.installed = updateProgram("vlan", "linux-amd64", "v0.11.0", at.Add(test.age))
+			}
+			target := latest
+			if test.platform == "windows-amd64" {
+				target = windows
+			}
 			for file, content := range map[string]string{"vlan": test.installed, "wintun.dll": "library"} {
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600); err != nil {
 					t.Fatal(err)
@@ -143,18 +162,11 @@ func TestUpdate(t *testing.T) {
 			u := updater{
 				url: server.URL + "/x", keys: keys, platform: test.platform, program: filepath.Join(dir, "vlan"), ui: uiFile, roles: both,
 				state: filepath.Join(dir, "update.json"), previous: filepath.Join(dir, "vlan-previous"),
-				builtAt: func(program string) time.Time {
-					if program == filepath.Join(dir, "vlan") {
-						return time.Unix(1e9, 0)
-					}
-					return time.Unix(1e9, 0).Add(-test.age)
-				},
-				versionOf: func(string) string { return "v1.2.3" },
 				install: func(_ context.Context, program string, role service.Role) error {
 					calls = append(calls, string(role))
 					data, err := os.ReadFile(program)
 					library, libraryErr := os.ReadFile(filepath.Join(filepath.Dir(program), "wintun.dll"))
-					if err != nil || libraryErr != nil || string(data) != latest || string(library) != "library" {
+					if err != nil || libraryErr != nil || string(data) != target || string(library) != "library" {
 						t.Errorf("%s: %q, %v, %q, %v", program, data, err, library, libraryErr)
 					}
 					_, uiErr := os.Stat(filepath.Join(filepath.Dir(program), "vlan-ui"))
@@ -180,6 +192,9 @@ func TestUpdate(t *testing.T) {
 			}
 			if _, err := os.Stat(u.state); (err == nil) != (test.fail != "") {
 				t.Errorf("the update is noted as unfinished: %v", err == nil)
+			}
+			if len(calls) == 0 && (exists(u.previous) || exists(u.state)) {
+				t.Fatal("modified recovery state without installation")
 			}
 			if left, _ := os.ReadDir(temp); len(left) != 0 {
 				t.Errorf("files remain: %v", left)
@@ -217,7 +232,9 @@ func TestUpdateIsFinishedLater(t *testing.T) {
 		"newer version": {newer: true, calls: "server node"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			publish("second")
+			at := time.Unix(1e9, 0)
+			second := updateProgram("vlan", "linux-amd64", "v0.10.0", at)
+			publish(second)
 			dir := t.TempDir()
 			read := func(name string) string {
 				data, _ := os.ReadFile(filepath.Join(dir, name)) // empty if it does not exist
@@ -228,9 +245,7 @@ func TestUpdateIsFinishedLater(t *testing.T) {
 			u := updater{
 				url: server.URL, keys: keys, platform: "linux-amd64", program: filepath.Join(dir, "vlan"),
 				state: filepath.Join(dir, "update.json"), previous: filepath.Join(dir, "vlan-previous"),
-				roles:     []service.Role{service.Server, service.Node},
-				builtAt:   func(string) time.Time { return time.Time{} },
-				versionOf: func(string) string { return "" },
+				roles: []service.Role{service.Server, service.Node},
 				install: func(_ context.Context, program string, role service.Role) error {
 					calls = append(calls, string(role))
 					if role == service.Node && broken {
@@ -264,12 +279,12 @@ func TestUpdateIsFinishedLater(t *testing.T) {
 			if err == nil || !test.interrupt && (!strings.Contains(err.Error(), "sudo vlan update") || !strings.Contains(err.Error(), u.previous+"' service install node -config")) {
 				t.Errorf("first attempt: %v", err)
 			}
-			if read("vlan") != "second" || read("vlan-previous") != "first" {
+			if read("vlan") != second || read("vlan-previous") != "first" {
 				t.Errorf("program %q, previous %q", read("vlan"), read("vlan-previous"))
 			}
-			want := "second"
+			want := second
 			if test.newer {
-				want = "third"
+				want = updateProgram("vlan", "linux-amd64", "v0.11.0", at)
 				publish(want)
 			} else if out, err := run(true); err != nil || !strings.Contains(out, "interrupted before the node") || calls != nil {
 				t.Errorf("check: %q, %v, installed %q", out, err, calls)
@@ -280,8 +295,8 @@ func TestUpdateIsFinishedLater(t *testing.T) {
 			}
 			broken = false
 			if test.newer {
-				publish("fourth")
-				want = "fourth"
+				want = updateProgram("vlan", "linux-amd64", "v0.12.0", at)
+				publish(want)
 			}
 			if out, err := run(false); err != nil || strings.Join(calls, " ") != test.calls {
 				t.Errorf("third attempt: %q, %v, installed %q", out, err, calls)
@@ -299,7 +314,12 @@ func TestUpdateIsFinishedLater(t *testing.T) {
 // With Homebrew the service gets the programs that are installed there, and no download.
 func TestUpdateFromHomebrew(t *testing.T) {
 	keys, sign := signer(t)
-	list := release.Checksum([]byte("new")) + "  vlan-darwin-arm64\n" + release.Checksum([]byte("new ui")) + "  vlan-ui-darwin-arm64\n"
+	at := time.Unix(1e9, 0)
+	latest := updateProgram("vlan", "darwin-arm64", "v0.12.0", at)
+	uiProgram := updateProgram("vlan-ui", "darwin-arm64", "v0.12.0", at)
+	ahead := updateProgram("vlan", "darwin-arm64", "v0.13.0", at)
+	aheadUI := updateProgram("vlan-ui", "darwin-arm64", "v0.13.0", at)
+	list := release.Checksum([]byte(latest)) + "  vlan-darwin-arm64\n" + release.Checksum([]byte(uiProgram)) + "  vlan-ui-darwin-arm64\n"
 	for name, test := range map[string]struct {
 		installed, ui string
 		change        map[string]string // of the files of Homebrew
@@ -308,18 +328,24 @@ func TestUpdateFromHomebrew(t *testing.T) {
 		calls, want   string
 	}{
 		"new version":  {installed: "old", ui: "old", calls: "node", want: "Taking vlan-ui from Homebrew"},
-		"newest":       {installed: "new", ui: "new ui", want: "brew upgrade vlan"},
+		"newest":       {installed: latest, ui: uiProgram, want: "brew upgrade vlan"},
 		"no front end": {installed: "old", calls: "node", want: "Taking vlan from Homebrew"},
 		"not signed":   {installed: "old", change: map[string]string{"share/vlan/SHA256SUMS.sig": ""}, want: "the signature is wrong"},
 		"other vlan":   {installed: "old", change: map[string]string{"bin/vlan": "other"}, want: "the checksum of vlan-darwin-arm64 is wrong"},
 		"other ui":     {installed: "old", change: map[string]string{"bin/vlan-ui": "other"}, want: "the checksum of vlan-ui-darwin-arm64 is wrong"},
 		"check":        {installed: "old", ui: "old", check: true, want: "There is a new version"},
+		"newer pair":   {installed: ahead, ui: aheadUI, want: "brew upgrade vlan"},
+		"check pair":   {installed: ahead, ui: aheadUI, check: true, want: "brew upgrade vlan"},
+		"rollback":     {installed: updateProgram("vlan", "darwin-arm64", "v1.0.0", at.Add(-time.Hour)), ui: "old", want: "newer than the one of Homebrew"},
 		"older":        {installed: "old", ui: "old", age: time.Hour, want: "newer than the one of Homebrew"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, brew := t.TempDir(), t.TempDir()
+			if test.age != 0 {
+				test.installed = updateProgram("vlan", "darwin-arm64", "v0.11.0", at.Add(test.age))
+			}
 			files := map[string]string{
-				dir + "/vlan": test.installed, brew + "/bin/vlan": "new", brew + "/bin/vlan-ui": "new ui",
+				dir + "/vlan": test.installed, brew + "/bin/vlan": latest, brew + "/bin/vlan-ui": uiProgram,
 				brew + "/share/vlan/SHA256SUMS": list, brew + "/share/vlan/SHA256SUMS.sig": sign(list),
 			}
 			if test.ui != "" {
@@ -340,13 +366,6 @@ func TestUpdateFromHomebrew(t *testing.T) {
 			u := updater{
 				url: "http://127.0.0.1:1", homebrew: filepath.Join(brew, "bin"), keys: keys, platform: "darwin-arm64", program: filepath.Join(dir, "vlan"), ui: filepath.Join(dir, "vlan-ui"),
 				roles: []service.Role{service.Node}, state: filepath.Join(dir, "update.json"), previous: filepath.Join(dir, "vlan-previous"),
-				builtAt: func(program string) time.Time {
-					if program == filepath.Join(dir, "vlan") {
-						return time.Unix(1e9, 0)
-					}
-					return time.Unix(1e9, 0).Add(-test.age)
-				},
-				versionOf: func(string) string { return "v1.2.3" },
 				install: func(_ context.Context, program string, role service.Role) error {
 					calls = append(calls, string(role))
 					if strings.HasPrefix(program, brew) {
@@ -354,7 +373,7 @@ func TestUpdateFromHomebrew(t *testing.T) {
 					}
 					data, _ := os.ReadFile(program)
 					ui, _ := os.ReadFile(filepath.Join(filepath.Dir(program), "vlan-ui"))
-					if string(data) != "new" || string(ui) != "new ui" {
+					if string(data) != latest || string(ui) != uiProgram {
 						t.Errorf("installs %q and %q", data, ui)
 					}
 					return nil

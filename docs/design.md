@@ -203,8 +203,18 @@ for anything. There is no option to skip this.
   a private key too: without any, every device has to be updated by hand once.
 - To replace a key that was lost or stolen, publish a version without it, signed with another
   one that the devices trust. Until a device has that version, it still trusts a stolen key.
-- `vlan update` never goes back to an older commit, and the date is part of the signed
-  program. So an old version that was published again with its signature is refused.
+- After checking the signed digest, `vlan update` reads the Go build information
+  for each selected CLI and UI, including matching local copies. It requires
+  the expected module, command, GOOS and GOARCH, a release tag, and clean
+  Git metadata. Both programs must agree on tag, revision and commit time.
+  These checks apply before staging, including with Homebrew and `-check`.
+- Each replacement must have a commit time at least as recent as the
+  installed program's known commit time. A lower numeric release version
+  also stops the update, even at a later commit time. Older installations
+  may lack either comparison point. Candidates must provide both.
+  These checks cannot prove freshness, tag ancestry or the actual machine
+  instructions. A same-version replay can pass. The signed list has no
+  independent release version against which to check a consistent pair.
 - This does not help a first installation, whose installer comes from the same place as the
   programs, nor against someone who controls the computer that builds and signs. Someone who
   controls the account can also keep new versions back.
