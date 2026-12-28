@@ -47,12 +47,22 @@ func serveWakeOwner(ctx context.Context, dir string, n wakeRequester) error {
 	}
 	path := filepath.Join(dir, "control")
 	m := wakeMarker{Version: wakeVersion, Slot: freshNonce()}
-	if !safe() || !publishWakeMarker(path, m) {
+	// Cleanup must match the last successful publication even when a
+	// later write fails or shutdown interrupts a pending replacement.
+	var published wakeMarker
+	publish := func() bool {
+		if !safe() || !publishWakeMarker(ctx, path, m) {
+			return false
+		}
+		published = m
+		return true
+	}
+	if !publish() {
 		return errWakeOwner
 	}
 	current := func() bool {
 		var got wakeMarker
-		return safe() && wakeRead(dir, &got) && got == m
+		return safe() && wakeRead(dir, &got) && got == published
 	}
 	defer func() {
 		if current() {
@@ -67,6 +77,9 @@ func serveWakeOwner(ctx context.Context, dir string, n wakeRequester) error {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		order := requestFile(filepath.Join(dir, "request"), m.Slot)
 		if _, err := os.Lstat(order); os.IsNotExist(err) {
@@ -89,7 +102,10 @@ func serveWakeOwner(ctx context.Context, dir string, n wakeRequester) error {
 		} else {
 			if q.valid(m.Slot) && ctx.Err() == nil {
 				m.Active = q.ID
-				if !publishWakeMarker(path, m) {
+				if !publish() {
+					if ctx.Err() != nil {
+						return nil
+					}
 					return errWakeOwner
 				}
 				valid := func() bool {
@@ -98,11 +114,17 @@ func serveWakeOwner(ctx context.Context, dir string, n wakeRequester) error {
 				}
 				update := func(stage node.WakeProgress) bool {
 					m.Stage = stage
-					return publishWakeMarker(path, m)
+					return publish()
 				}
 				stage := node.WakeUnconfirmed
 				if valid() && q.valid(m.Slot) && ctx.Err() == nil {
 					stage = trackWake(ctx, n, q.Alias, valid, update)
+				}
+				// A joined worker may return Written on cancellation. Do
+				// not advertise a final receipt or a new slot on shutdown.
+				if ctx.Err() != nil {
+					withdrawWake(dir, order, q)
+					return nil
 				}
 				if !current() {
 					return errWakeOwner
@@ -113,7 +135,10 @@ func serveWakeOwner(ctx context.Context, dir string, n wakeRequester) error {
 		}
 		badSince = time.Time{}
 		m.Slot, m.Active, m.Stage = freshNonce(), nonce{}, 0
-		if !safe() || !publishWakeMarker(path, m) {
+		if !publish() {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return errWakeOwner
 		}
 	}
@@ -125,7 +150,7 @@ func (q wakeOrder) valid(slot nonce) bool {
 }
 
 // Only this directory's lock holder replaces the marker.
-func publishWakeMarker(path string, m wakeMarker) bool {
+func publishWakeMarker(ctx context.Context, path string, m wakeMarker) bool {
 	dir := filepath.Dir(path)
 	var prior wakeMarker
 	if !wakePrivate(dir) {
@@ -143,7 +168,7 @@ func publishWakeMarker(path string, m wakeMarker) bool {
 		return false
 	}
 	_, err = f.Write(data)
-	if f.Close() != nil || err != nil || !privateBudgetFile(f.Name()) || os.Rename(f.Name(), path) != nil {
+	if f.Close() != nil || err != nil || !privateBudgetFile(f.Name()) || ctx.Err() != nil || os.Rename(f.Name(), path) != nil {
 		removeControl(f.Name())
 		return false
 	}

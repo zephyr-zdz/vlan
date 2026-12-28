@@ -187,7 +187,7 @@ func TestWakeOwnerPrivacy(t *testing.T) {
 			dir := ownerFixture(t)
 			path := filepath.Join(dir, "control")
 			m := wakeMarker{Version: wakeVersion, Slot: freshNonce()}
-			if !publishWakeMarker(path, m) {
+			if !publishWakeMarker(t.Context(), path, m) {
 				t.Fatal("marker")
 			}
 			must := func(err error) {
@@ -227,7 +227,7 @@ func TestWakeOwnerPrivacy(t *testing.T) {
 					go func() {
 						time.Sleep(time.Second)
 						m.Slot, m.Receipt, m.Last = freshNonce(), freshNonce(), wakeCompletion{time.Now().Unix(), node.WakeObserved}
-						if !publishWakeMarker(path, m) {
+						if !publishWakeMarker(t.Context(), path, m) {
 							t.Error("replace")
 						}
 					}()
@@ -242,5 +242,21 @@ func TestWakeOwnerPrivacy(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestWakeOwnerNoShutdownReceipt(t *testing.T) {
+	dir := ownerFixture(t)
+	path := filepath.Join(dir, "control")
+	active := wakeMarker{Version: wakeVersion, Slot: freshNonce(), Active: freshNonce(), Stage: node.WakeWritten}
+	if !publishWakeMarker(t.Context(), path, active) {
+		t.Fatal("marker")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	final := wakeMarker{Version: wakeVersion, Slot: freshNonce(), Receipt: active.Active, Last: wakeCompletion{time.Now().Unix(), node.WakeWritten}}
+	var got wakeMarker
+	if publishWakeMarker(ctx, path, final) || !wakeRead(dir, &got) || got != active {
+		t.Fatal("shutdown published a receipt or new slot")
 	}
 }
