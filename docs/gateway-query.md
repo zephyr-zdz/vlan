@@ -1,7 +1,7 @@
 # Gateway authorization query
 
-Refs #36 and #12. This is coordinator support only. There is no client,
-listener, forwarding, CLI or file setting. An internal caller must pin each
+Refs #36 and #12. The coordinator and node support internal queries.
+There is no listener, forwarding, CLI or file setting. An internal caller must pin each
 gateway's full member key and 1–16 allowed target keys in
 `coord.Config.GatewayTargets`. An absent target may stay pinned after removal
 but receives no grant. Update gateway eligibility when removing a gateway.
@@ -49,17 +49,57 @@ server, not a live connection or a client capability. Existing registration
 replay state is volatile across restart. A replayed target registration
 cannot change configured membership or prove possession at a listener.
 
-A future gateway must explicitly opt in locally and intersect this result
-with its own full-key policy. Use only a live applied registration from the
-pinned coordinator. Keep one outstanding query with a fresh challenge.
-Authenticate the reply and check its operation before parsing. Consume once,
-reject after three seconds or a registration change, and measure each TTL
-from local monotonic **query send time**. Never extend on a retry, restore
-from cache or compare clocks. Fail closed on missing support. Revoke pending
-and active work on denial, removal, conflicting assignment, restart or
-expiry, and drain the old stack before replacement. A partition can delay
-remote revocation until expiry. The [identity experiment](gateway-identity.md)
-covers the isolated ingress boundary. Client enforcement remains separate.
+## Node enforcement
+
+Only an explicit nonempty `node.Config.GatewayKeys` list enables the client.
+It pins up to 16 distinct full keys independently of coordinator policy.
+No grants or challenges are saved. A fresh registration must be applied
+within three seconds of sending it, from the queried coordinator endpoint,
+with a matching observed address family and an unambiguous member list.
+Short IDs and peer reports can veto access but never authorize it.
+
+One random challenge is outstanding at a time. A new registration round
+retires it. Query the latest applied binding every five seconds, including
+when the server ignores queries, stopping at binding expiry. A fresh binding
+can prompt an earlier query. Allow up to one second for the second family
+to answer. Space sends by at least 1.5 seconds to leave 500 ms of margin
+for the coordinator's one-second arrival limit. Larger latency changes or
+packet loss can still interrupt a lease. Only a direct,
+authenticated grant from the pinned coordinator at the same address and
+port can answer. Require an exact match of challenge, binding and ordered
+keys. Reject at three seconds and never extend a deadline on a retry.
+An unchanged live assignment survives successful renewal. Each query caps
+existing grants at the response deadline until renewed.
+
+Use the shorter of the server TTL from local query send time and 32 seconds
+from local registration send time. Check both monotonic and wall elapsed
+time, expiring on a backwards jump before the start. This covers ordinary
+suspend where only the wall clock advances. Simultaneous suspension and
+clock correction cannot be reliably detected by clocks alone. A network
+recheck revokes grants. No remote clock comparison is required.
+
+Denial, removal, conflicting assignments, coordinator goodbye, endpoint
+changes within a family, shutdown and expiry end affected grants.
+Each applied registration replaces the pending challenge. IPv4 and IPv6
+observations are tracked separately so both can renew the same assignment
+without revoking it. Changing the resolved address set resets both families.
+
+An unchanged short-ID list cannot prove absence of a replacement
+across server restarts. Without a timely notification, revocation during
+a partition can take up to the remaining lease. Expiry callbacks can run
+late when suspended, so a consumer must also check validity on use.
+
+## Listener integration still required
+
+A single future owner should read `GatewayChanged()` and take a
+`GatewayGrants()` snapshot independently of ordinary tunnel updates.
+Each grant's `Done` closes permanently on revocation, even if snapshots
+coalesce. Use it to cancel pending work and close live connections.
+Recheck `Valid()` before admission, after preparation and before injection.
+Drain the old stack before replacing a key or address. The
+[identity experiment](gateway-identity.md) demonstrates isolated ingress
+with a fixture roster. A subset grant must never be treated as a complete
+roster or permission to forward arbitrary traffic.
 
 The datagram digest varies per encryption. It cannot acknowledge application
 of a membership list. A future #12 equality acknowledgement needs a separate

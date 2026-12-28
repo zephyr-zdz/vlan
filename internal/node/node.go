@@ -131,6 +131,8 @@ type Conn interface {
 type Config struct {
 	Identity  *wire.Identity
 	ServerKey wire.Key
+	// GatewayKeys opts in to querying these exact member keys. Internal only.
+	GatewayKeys []wire.Key `json:"-"`
 	// Resolve returns the server's addresses: at most one per address family.
 	Resolve func(context.Context) ([]netip.AddrPort, error)
 	// LocalEndpoints returns the endpoints on which the local network can reach
@@ -438,8 +440,9 @@ type registration struct {
 
 // Node is one member of the network.
 type Node struct {
-	cfg    Config
-	server *wire.Channel
+	cfg     Config
+	server  *wire.Channel
+	gateway *gateway
 
 	mu           sync.Mutex
 	conn         Conn
@@ -484,7 +487,11 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server public key: %w", err)
 	}
-	return &Node{cfg: cfg, server: server, peers: map[wire.Key]*peer{}, answeredBy: map[netip.AddrPort]time.Time{}, changed: make(chan struct{}, 1), wake: make(chan struct{}, 1)}, nil
+	g, err := newGateway(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Node{cfg: cfg, server: server, gateway: g, peers: map[wire.Key]*peer{}, answeredBy: map[netip.AddrPort]time.Time{}, changed: make(chan struct{}, 1), wake: make(chan struct{}, 1)}, nil
 }
 
 // Run operates the node on conn until ctx is cancelled. It closes conn.
@@ -537,6 +544,7 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 	conn.Close()
 	n.mu.Lock()
 	n.running = false
+	n.resetGateway()
 	n.mu.Unlock()
 	<-done
 	background.Wait()
@@ -552,6 +560,9 @@ func (n *Node) Run(ctx context.Context, conn Conn) error {
 func (n *Node) SetMapped(public netip.AddrPort) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.mapped != public {
+		n.resetGateway()
+	}
 	n.mapped = public
 	n.registerSoon(0) // so that the others learn about it
 	n.wakeUp()
@@ -569,6 +580,7 @@ func (n *Node) Recheck(reason string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.generation++
+	n.resetGateway()
 	if n.stopLookup != nil {
 		n.stopLookup()
 	}
@@ -825,6 +837,7 @@ func (n *Node) resolve(ctx context.Context) {
 		return
 	}
 	if !slices.Equal(addrs, n.serverAddrs) {
+		n.resetGateway()
 		n.registerSoon(0)
 	}
 	n.serverAddrs, n.unresolved, n.moved = addrs, false, false
@@ -915,13 +928,20 @@ func (n *Node) handle(src netip.AddrPort, packet []byte) {
 	case wire.TypeRegistered:
 		var r wire.Registered
 		if json.Unmarshal(body, &r) == nil {
-			n.handleRegistered(r)
+			if answered, applied := n.handleRegistered(r); applied && n.gateway != nil {
+				n.bindGateway(answered, src, packet)
+			}
+		}
+	case wire.TypeGatewayGrant:
+		if n.gateway != nil {
+			n.applyGrant(src, body)
 		}
 	case wire.TypeGoodbye:
 		// It probably restarts, so register again as soon as it is back. An old
 		// goodbye is a replay.
 		var g wire.Goodbye
 		if json.Unmarshal(body, &g) == nil && g.Time >= n.self.Time {
+			n.resetGateway()
 			n.registerSoon(serverRestart)
 		}
 	case wire.TypePeer:
@@ -1023,15 +1043,15 @@ func (n *Node) handleTunnelFrame(sender wire.Key, frame []byte) {
 	}
 }
 
-func (n *Node) handleRegistered(r wire.Registered) {
+func (n *Node) handleRegistered(r wire.Registered) (registration, bool) {
 	i := slices.IndexFunc(n.unanswered, func(u registration) bool { return u.time == r.Time })
 	if i < 0 {
-		return // for example a replayed answer to an earlier run of this node
+		return registration{}, false // for example a replayed answer to an earlier run of this node
 	}
 	answered := n.unanswered[i]
 	if err := wire.CheckNetwork(r.Network); err != nil || !r.Network.Contains(r.IP) {
 		n.cfg.Log.Error("the server assigned an unusable address", "ip", r.IP, "network", r.Network, "err", err)
-		return
+		return registration{}, false
 	}
 	if r.IP != n.self.IP || r.Network != n.self.Network {
 		n.notify()
@@ -1059,7 +1079,7 @@ func (n *Node) handleRegistered(r wire.Registered) {
 		return u.time <= r.Time && (u.to == answered.to || u.at != answered.at)
 	})
 	if !n.restored && r.Time < n.self.Time {
-		return // the list of members in a newer answer counts
+		return registration{}, false // the list of members in a newer answer counts
 	}
 	n.self = r
 	n.confirmed, n.restored = n.lastAck.Round(0), false
@@ -1068,6 +1088,7 @@ func (n *Node) handleRegistered(r wire.Registered) {
 			n.remove(key)
 		}
 	}
+	return answered, true
 }
 
 // belongs reports whether the server counts a device among the members. Until the
@@ -1141,6 +1162,9 @@ func (n *Node) handlePeerInfo(info wire.Peer) {
 		n.notify()
 	}
 	p.info, p.infoAt, p.told = info, now, nil
+	if n.gateway != nil {
+		n.gateway.checkPeer(info)
+	}
 	n.maintain(p, now)
 }
 
@@ -1491,6 +1515,9 @@ func (n *Node) tick(now time.Time) time.Duration {
 	if n.cfg.Allowance != nil {
 		n.allowanceStatus(time.Now()) // recheck after registration, pause or rollover
 	}
+	if n.gateway != nil {
+		n.queryGateway(time.Now())
+	}
 	n.relay.snapshot(now) // expire idle pairs even without a status reader
 	n.chooseServerAddr(now)
 	n.askSTUN(now)
@@ -1541,6 +1568,11 @@ func (n *Node) register(now time.Time) {
 		return
 	}
 	n.lastRegister, n.registerAt = now, time.Time{}
+	if n.gateway != nil {
+		// Do not race a new registration with a query on its old binding.
+		n.gateway.sent = time.Time{}
+		n.gateway.floor = n.lastTime
+	}
 	endpoints := n.endpoints()
 	for _, addr := range n.serverAddrs {
 		// Strictly increasing even if the clock is coarse or steps back.
