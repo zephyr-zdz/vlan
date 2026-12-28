@@ -101,20 +101,20 @@ func testGatewayIdentity(t *testing.T, count int) {
 	pending := make(chan struct{})
 	drained := make(chan struct{})
 	active := make(chan struct{})
-	handler := gatewayHandler{
-		prepare: func(c context.Context, k wire.Key) error {
+	handler := gatewayHandler{network: network,
+		prepare: func(c context.Context, k wire.Key) (net.Conn, error) {
 			if k != allowed {
 				t.Error("wrong member")
-				return net.ErrClosed
+				return nil, net.ErrClosed
 			}
 			if admitted.Add(1) == 2 {
 				close(pending)
 				<-c.Done()
-				return nil // even a late success cannot promote this session
+				return nil, nil // even a late success cannot promote this session
 			}
-			return nil
+			return nil, nil
 		},
-		serve: func(c context.Context, k wire.Key, conn net.Conn) {
+		serve: func(c context.Context, k wire.Key, conn, _ *guardedConn) {
 			if recovered.Load() {
 				resumed <- struct{}{}
 				_, _ = io.Copy(conn, conn)

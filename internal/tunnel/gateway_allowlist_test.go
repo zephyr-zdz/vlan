@@ -26,18 +26,18 @@ type allowlistTest struct {
 func (a *allowlistTest) handler(t *testing.T, keys []wire.Key) gatewayHandler {
 	a.waiting = make(chan struct{})
 	a.canceled = make(chan error, 1)
-	return gatewayHandler{
-		prepare: func(ctx context.Context, k wire.Key) error {
+	return gatewayHandler{network: network,
+		prepare: func(ctx context.Context, k wire.Key) (net.Conn, error) {
 			a.admitted.Add(1)
 			if k == keys[0] && a.pending.CompareAndSwap(true, false) {
 				close(a.waiting)
 				<-ctx.Done()
 				a.canceled <- ctx.Err()
-				return nil
+				return nil, nil
 			}
-			return nil
+			return nil, nil
 		},
-		serve: func(ctx context.Context, k wire.Key, c net.Conn) {
+		serve: func(ctx context.Context, k wire.Key, c, _ *guardedConn) {
 			if k != keys[0] && k != keys[1] {
 				t.Error("unauthorized member")
 				return
