@@ -272,6 +272,11 @@ func runServer(ctx context.Context, path string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if closeStatus, err := serveMembership(memberServer(path), server.Membership); err == nil {
+		defer closeStatus()
+	} else {
+		log.Warn("local member status unavailable")
+	}
 	log.Info("server started", "listen", conn.LocalAddr(), "public_key", id.Public(), "nodes", len(config.Nodes), "relay", config.Relay)
 	if err := notifyReady(); err != nil {
 		log.Warn("cannot tell systemd that the server is ready", "err", err)

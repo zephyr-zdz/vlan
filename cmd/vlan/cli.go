@@ -82,6 +82,9 @@ func groups() []group {
 			{name: "service uninstall", args: "[node|server]", maxArgs: 1, summary: "stop it for good; keeps configuration and key", setup: uninstallCommand},
 		}},
 		{"Manage the devices, on the VPS", []command{
+			{name: "member status", summary: "show live membership confirmations on the VPS", setup: memberStatusCommand,
+				details: "Use sudo for the installed Linux server. Slots follow the loaded configuration order.\n" +
+					"Applied means a recent report of the compact list and removals. Offline enforcement is unknown."},
 			{name: "member list", summary: "list the devices of the virtual LAN", setup: memberListCommand, details: memberDetails},
 			{name: "member add", args: "NAME PUBLIC-KEY [IP]", maxArgs: 3, summary: "let a device in; picks a free IP by default", setup: memberAddCommand, details: memberDetails},
 			{name: "member rename", args: "OLD NEW", maxArgs: 2, summary: "rename a device and keep its key and IP", setup: memberRenameCommand, details: memberDetails},

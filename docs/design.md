@@ -624,7 +624,28 @@ A receipt is a trusted report about a compact list at application time.
 The coordinator cannot tell if a dishonest sender omitted a peer. Unknown
 positions reveal no full identity, and later peer records may change the
 local view. A receipt grants no access and makes no claim about tunnel
-enforcement. Owner-only local status is a separate follow-up.
+enforcement.
+
+### Local membership status
+
+The packet loop atomically publishes immutable summaries per member.
+A read samples these independently in loaded order. The JSON fields are
+`revision` and `members`, with one-based `slot`, `state`, optional unsupported
+`reason` and optional historical `last_confirmed` and `last_report`. No names,
+keys, addresses or configuration paths cross this socket. A slot is local
+to this server instance. A missing capability can also mean that the node
+omitted the request to stay within its packet budget.
+
+A separate Unix stream accepts one fixed request and returns a versioned
+snapshot up to 1 MiB. It has no mutation operation or node control access.
+One worker handles local requests with a one-second deadline. Socket failure
+leaves registration running. Linux uses abstract sockets with SO_PEERCRED.
+For the DynamicUser service only root can read, and the client checks the
+peer against systemd's MainPID across connection establishment. Foreground
+Linux uses the effective UID and a hash of the absolute configuration path.
+On macOS the socket lives beside the configuration in a private directory.
+Both foreground peers check for the same effective UID. There is no status
+file or polling, and no new traffic to devices.
 
 ### While the server is down
 
