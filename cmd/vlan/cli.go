@@ -65,6 +65,10 @@ func groups() []group {
 			{name: "init wake-helper", summary: "reserve local helper state once on Linux", setup: initWakeCommand,
 				details: "For the owner of the installed node with wake_helper configured. No path options.\n" +
 					"Never resets an existing slot. This does not enable wake requests or delivery."},
+			{name: "wake", args: "ALIAS | -audit", maxArgs: 1, setup: wakeCommand,
+				summary: "request a named wake as the Linux requester owner (inactive)",
+				details: "Example: vlan wake desktop. Requires an activated requester, unavailable in this build.\n" +
+					"Exit 0 for a confirmed helper write or a successful audit read. No result proves boot."},
 			{name: "relay init", summary: "initialize the configured local relay budget once", setup: initBudgetCommand,
 				details: "Set relay_budget.network and relay_budget.bytes_per_utc_hour first (minimum 2132).\n" +
 					"Run as the node owner in the same private state directory. Never overwrites a ledger."},
@@ -146,6 +150,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if err == nil && len(positional) > c.maxArgs {
 		err = fmt.Errorf("unexpected argument %q", positional[c.maxArgs])
+	}
+	if c.name == "wake" && err != nil {
+		return errWakeArgs
 	}
 	if c.name == "init wake-helper" && err != nil {
 		return errors.New("invalid helper initialization arguments, see vlan help init wake-helper")

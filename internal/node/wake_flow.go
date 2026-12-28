@@ -22,6 +22,12 @@ const (
 // RequestWake runs one direct operation, returning no sensitive details.
 // Cancellation cannot retract a request already delivered to the helper.
 func (n *Node) RequestWake(ctx context.Context, alias string) WakeProgress {
+	return n.RequestWakeProgress(ctx, alias, nil)
+}
+
+// RequestWakeProgress also offers intermediate confirmations without
+// waiting for a reader. The caller must leave updates open until return.
+func (n *Node) RequestWakeProgress(ctx context.Context, alias string, updates chan<- WakeProgress) WakeProgress {
 	w := n.wol
 	if w == nil || w.deliver != nil || len(alias) > 32 || ctx.Err() != nil || !n.wakeLock(ctx) {
 		return WakeUnconfirmed
@@ -39,9 +45,13 @@ func (n *Node) RequestWake(ctx context.Context, alias string) WakeProgress {
 	defer cancel()
 	stop := context.AfterFunc(c.run, cancel)
 	defer stop()
-	stage, proof := c.request(limit)
+	stage, proof := c.request(limit, updates)
 	if stage != WakeWritten {
 		return stage
+	}
+	select {
+	case updates <- WakeWritten:
+	default:
 	}
 	// Check only after the authenticated helper reports a successful write.
 	// Each poll uses the latest checked registration and a higher nonce.
@@ -75,7 +85,7 @@ func (n *Node) RequestWake(ctx context.Context, alias string) WakeProgress {
 	return stage
 }
 
-func (c *wakeCall) request(ctx context.Context) (WakeProgress, wire.Wake) {
+func (c *wakeCall) request(ctx context.Context, updates chan<- WakeProgress) (WakeProgress, wire.Wake) {
 	setup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	q := c.ask
@@ -99,6 +109,10 @@ func (c *wakeCall) request(ctx context.Context) (WakeProgress, wire.Wake) {
 	accepted, ok := peerReply(wire.TypeWakeAccepted)
 	if !ok {
 		return WakeUnconfirmed, wire.Wake{}
+	}
+	select {
+	case updates <- WakeAccepted:
+	default:
 	}
 	if !c.send(setup, c.b, wire.TypeWakeAck, accepted.body, true) {
 		return WakeAccepted, wire.Wake{}
