@@ -51,7 +51,9 @@ func (m *member) trackReceipt(family int, src netip.AddrPort, r wire.Register, p
 	defer m.publishReceipt(false, false)
 	a := &m.receipt
 	if !recentReceipt(m.lastSeen, previous, onlineFor) {
-		*a = membershipReceipt{floor: a.floor}
+		// Even a delayed first packet after expiry can hit the response
+		// limit, independently of whether it may establish capability.
+		*a = membershipReceipt{floor: a.floor, limited: !complete}
 	}
 	// A delayed registration on the other family cannot change capability.
 	// The latest registration on this family always replaces its slot,

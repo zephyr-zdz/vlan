@@ -209,3 +209,18 @@ func TestReceiptIncomplete(t *testing.T) {
 func (m *member) receiptStatus(now time.Time) string {
 	return m.report.Load().status(1, now).State
 }
+
+func TestReceiptDelayedFallbackAfterExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newGateway(t)
+		f.keys = nil // no complete roster fits
+		f.receipt(t, addrA, 3)
+		time.Sleep(onlineFor)
+		v6 := netip.MustParseAddrPort("[2001:db8::1]:1")
+		f.silent(t, v6, f.receipt(t, v6, 2))
+		row := f.Membership().Members[0]
+		if row.State != "unsupported" || row.Reason != "packet_limit" || !row.LastConfirmed.IsZero() {
+			t.Fatal(row)
+		}
+	})
+}
