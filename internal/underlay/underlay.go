@@ -33,7 +33,11 @@ const (
 var probe = netip.MustParseAddr("1.1.1.1")
 
 // fakeRange has the addresses that proxies make up as answers to DNS queries.
+// They often give their own interface one of them too.
 var fakeRange = netip.MustParsePrefix("198.18.0.0/15")
+
+// ProxyAddress tells whether ip is one that only a proxy on this machine uses.
+func ProxyAddress(ip netip.Addr) bool { return fakeRange.Contains(ip.Unmap()) }
 
 // Way is how packets leave this machine.
 type Way struct {

@@ -17,6 +17,7 @@ import (
 	"github.com/zephyr-zdz/vlan/internal/control"
 	"github.com/zephyr-zdz/vlan/internal/hosts"
 	"github.com/zephyr-zdz/vlan/internal/node"
+	"github.com/zephyr-zdz/vlan/internal/underlay"
 )
 
 const serviceTimeout = 5 * time.Second
@@ -320,8 +321,13 @@ func (d doctor) examineInterface(s node.Status, p node.PeerStatus) exam {
 		return exam{"interface", examFailed, "no-route", fmt.Sprintf("the system has no way to %v: %v", p.IP, err), "Restart the node: " + nodeCommand("service restart node")}
 	}
 	if source != s.IP {
-		return exam{"interface", examFailed, "other-interface", fmt.Sprintf("the system sends packets for %v from %v and not through %s", p.IP, source, s.Interface),
-			fmt.Sprintf("Look for another VPN or route that covers %v", s.Network)}
+		next := fmt.Sprintf("Look for another VPN or route that covers %v", s.Network)
+		if underlay.ProxyAddress(source) {
+			// The route of vlan can still be there: such options go before all routes.
+			next = fmt.Sprintf("Make your proxy leave out %v. In Shadowrocket, open Settings > Tunnel (设置 > 隧道), "+
+				"turn off Enforce Routes (强制路由) and Include All Networks (包括所有网络), and connect it again", s.Network)
+		}
+		return exam{"interface", examFailed, "other-interface", fmt.Sprintf("the system sends packets for %v from %v and not through %s", p.IP, source, s.Interface), next}
 	}
 	return exam{"interface", examOK, "used", "the system reaches the device through " + s.Interface, ""}
 }
