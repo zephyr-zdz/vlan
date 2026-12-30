@@ -161,7 +161,7 @@ func (s *Server) handleWake(c Conn, from *member, src netip.AddrPort, typ wire.T
 	}
 	// Consume even on a failed write. Never retry a permit.
 	op.phase = reply
-	if !s.write(c, src, from.channel.Seal(reply, w.Body())) {
+	if !s.write(c, from, src, from.channel.Seal(reply, w.Body())) {
 		op.phase = 0
 	}
 }
