@@ -549,6 +549,9 @@ reboot with lingering. Then SOCKS5, and `vlan ping` if it is missed. The install
    family at once. After 30 s without a refresh it can fall back to a registration
    received in the last 30 s. Until a node indicates a preference, including for older nodes,
    the server keeps using the source of the latest registration.
+   On Linux, everything to a node comes from the address of the server that the node
+   registered at. The system alone would choose the source by the way back. For a node behind
+   a proxy on the same VPS that was an internal address, and the node never got the answers.
 3. The server sends one `Peer` message for each other online node. Using one
    message per peer keeps datagrams below the MTU.
 4. The server remembers two observed public IPs per family for up to 80 s

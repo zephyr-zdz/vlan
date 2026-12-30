@@ -81,6 +81,7 @@ type member struct {
 	// registration on one family still tells us its own observed endpoint.
 	observed [2][2]observation // two public addresses per family, plus up to 12 local
 	lastTime [2]int64
+	arrived  [2]arrival // of the latest registration for each family
 	receipt  membershipReceipt
 	report   atomic.Pointer[receiptReport]
 }
@@ -176,6 +177,9 @@ func New(id *wire.Identity, config Config, log *slog.Logger) (*Server, error) {
 // again soon: after a restart, for example to remove a member, they learn about it
 // within seconds. It closes conn.
 func (s *Server) Serve(ctx context.Context, conn Conn) error {
+	if c, ok := conn.(*net.UDPConn); ok {
+		conn = withArrival(c)
+	}
 	defer context.AfterFunc(ctx, func() { conn.SetReadDeadline(time.Now()) })()
 	defer conn.Close()
 	buf := make([]byte, wire.MaxPacket)
@@ -255,7 +259,7 @@ func (s *Server) handle(conn Conn, src netip.AddrPort, packet []byte) {
 		to := s.members[key]
 		origin, sealed := wire.Sender(inner)
 		if ok && sealed && origin == from.PublicKey && to != nil && to != from && to.online() {
-			s.write(conn, to.relayTarget(), to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
+			s.write(conn, to, to.relayTarget(), to.channel.Seal(wire.TypeRelayed, wire.RelayBody(origin, inner)))
 		}
 	}
 }
@@ -277,7 +281,7 @@ func (s *Server) relayTunnel(conn Conn, from *member, frame []byte) {
 	typ, key, message, ok := from.channel.OpenTunnel(frame)
 	to := s.members[key]
 	if ok && typ == wire.TypeRelay && to != nil && to != from && to.online() {
-		s.write(conn, to.relayTarget(), to.channel.SealTunnel(wire.TypeRelayed, from.PublicKey, message))
+		s.write(conn, to, to.relayTarget(), to.channel.SealTunnel(wire.TypeRelayed, from.PublicKey, message))
 	}
 }
 
@@ -315,6 +319,7 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 	previous := m.lastSeen
 	m.lastSeen = time.Now()
 	m.addr = src
+	m.arrive(conn, family, src)
 	// A node numbers its registrations across both families. Only an
 	// explicit preference can supersede one from the other family.
 	if r.Preferred && r.Time > m.relayTime {
@@ -340,7 +345,7 @@ func (s *Server) register(conn Conn, m *member, src netip.AddrPort, r wire.Regis
 		checked := wire.RegisteredCheck{Registered: reply, Check: append(tag[:], byte(len(s.members)))}
 		p, err := m.channel.SealJSON(wire.TypeRegistered, checked)
 		if err == nil && len(p) <= 1280-48 {
-			if s.write(conn, src, p) {
+			if s.write(conn, m, src, p) {
 				packet = p
 			}
 		} else {
@@ -420,14 +425,22 @@ func (s *Server) send(conn Conn, to *member, t wire.Type, message any) []byte {
 		s.log.Error("encode failed", "err", err)
 		return nil
 	}
-	if !s.write(conn, to.addr, packet) {
+	if !s.write(conn, to, to.addr, packet) {
 		return nil
 	}
 	return packet
 }
 
-func (s *Server) write(conn Conn, to netip.AddrPort, packet []byte) bool {
-	n, err := conn.WriteToUDPAddrPort(packet, to)
+// write sends a packet to an address of the member, if possible from the address of this
+// machine at which the member registered from there.
+func (s *Server) write(conn Conn, m *member, to netip.AddrPort, packet []byte) bool {
+	var n int
+	var err error
+	if c, ok := conn.(arrivalConn); ok && m.askedAt(to).IsValid() {
+		n, err = c.writeFrom(packet, to, m.askedAt(to))
+	} else {
+		n, err = conn.WriteToUDPAddrPort(packet, to)
+	}
 	if err != nil {
 		s.log.Debug("write failed", "to", to, "err", err)
 	}

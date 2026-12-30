@@ -93,5 +93,5 @@ func (s *Server) gatewayQuery(conn Conn, from *member, src netip.AddrPort, body 
 			access[i] = wire.GatewayAccess{IP: target.IP, Seconds: byte(ttl / time.Second)}
 		}
 	}
-	s.write(conn, src, from.channel.Seal(wire.TypeGatewayGrant, q.Body(access)))
+	s.write(conn, from, src, from.channel.Seal(wire.TypeGatewayGrant, q.Body(access)))
 }
