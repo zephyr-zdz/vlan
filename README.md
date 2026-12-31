@@ -556,6 +556,10 @@ Proxy:      utun7 takes all traffic; vlan goes past it through en0
 - If nobody answers that way, the node uses the VPN or proxy again and tries once more after 10
   minutes. That can take up to 40 seconds, and helps in networks that only let the VPN through.
 - Only programs that show up as a network interface are noticed.
+- If `vlan doctor` says that the system sends packets from an address like `198.18.0.1`, the
+  proxy also takes the traffic to your devices, whatever `allow_bypass` says. Tell it to leave
+  out the virtual network. In Shadowrocket on macOS, open Settings > Tunnel (设置 > 隧道), turn off
+  both Enforce Routes (强制路由) and Include All Networks (包括所有网络), and connect it again.
 - This needs a version after v0.11.0. On Linux and Windows, or with an older version, tell the
   VPN or proxy to connect directly to the VPS and to the public addresses of your devices.
 

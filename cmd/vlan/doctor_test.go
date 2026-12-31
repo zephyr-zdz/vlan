@@ -58,6 +58,9 @@ func TestDoctor(t *testing.T) {
 		{"other route", "nas", func(_ *node.Status, d *doctor, _ map[string][]netip.Addr) {
 			d.source = func(netip.Addr) (netip.Addr, error) { return other, nil }
 		}, "interface", examFailed, "other-interface", "another VPN", false},
+		{"proxy before all routes", "nas", func(_ *node.Status, d *doctor, _ map[string][]netip.Addr) {
+			d.source = func(netip.Addr) (netip.Addr, error) { return netip.MustParseAddr("198.18.0.1"), nil }
+		}, "interface", examFailed, "other-interface", "Include All Networks", false},
 		{"no interface", "nas", func(s *node.Status, _ *doctor, _ map[string][]netip.Addr) { s.Interface = "" },
 			"interface", examFailed, "none", "no_interface", false},
 		{"without an interface", "nas", func(s *node.Status, d *doctor, e map[string][]netip.Addr) {
