@@ -243,12 +243,35 @@ func TestNodeMTU(t *testing.T) {
 	}
 }
 
+func TestNetworkCategoryConfig(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		ok     bool
+	}{
+		{`{}`, true},
+		{`{"network_category":"private"}`, true},
+		{`{"network_category":"public"}`, true},
+		{`{"network_category":"Private"}`, false},
+		{`{"network_category":"domain"}`, false},
+		{`{"network_category":"private","no_interface":true}`, false},
+	} {
+		var config nodeConfig
+		if err := json.Unmarshal([]byte(tc.fields), &config); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.check(); (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "network_category") {
+			t.Errorf("%s: got %v", tc.fields, err)
+		}
+	}
+}
+
 func TestUserspaceConfig(t *testing.T) {
 	offers := []wire.Offer{{Name: "a", Port: 22, Protocol: "tcp"}, {Name: "b", Port: 80, Protocol: "http"}}
 	for want, config := range map[string]nodeConfig{
 		"":                  {Userspace: true, Services: offers, NoHosts: true, NoDiscovery: true, NoRelay: true},
 		"no_interface":      {Userspace: true, NoInterface: true},
 		"capture_broadcast": {Userspace: true, CaptureBroadcast: true},
+		"network_category":  {Userspace: true, NetworkCategory: "private"},
 		"udp":               {Userspace: true, Services: append(offers, wire.Offer{Name: "c", Port: 53, Protocol: "udp"})},
 	} {
 		if err := config.check(); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
