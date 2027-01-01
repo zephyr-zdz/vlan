@@ -495,6 +495,7 @@ service installation or configuration rewrite from changing the policy.
 | `node.json` | `mtu` | Virtual IPv4 packet size in bytes, 576–1420. Default 1280. Applies to the interface and to userspace. Omit on a relay-only node. |
 | `node.json` | `userspace` | Do without a network interface and root rights; see [above](#on-linux-without-root-rights). `services` then decides what others can reach. Default `false`. |
 | `node.json` | `capture_broadcast` | Send broadcasts without a particular destination network to the virtual LAN instead of the physical one. Many games need this. Linux and Windows only. Default `false`. |
+| `node.json` | `network_category` | `private` or `public`: what Windows takes the virtual LAN for; see [Firewalls](#firewalls). Windows only. Default: Windows decides, normally `public`. |
 | `node.json` | `no_hosts` | Do not add the names of the devices to the hosts file. Default `false`. |
 | `node.json` | `no_discovery` | Disable automatic announcements and local Bonjour display. **Explicit `services` are still advertised**, and peer listings still arrive. Default `false`. |
 | `node.json` | `services` | Services that the other devices list; see [below](#list-your-own-services). Default: none. |
@@ -733,6 +734,17 @@ Get-NetIPAddress -InterfaceAlias vlan-net -AddressFamily IPv4
 Get-NetFirewallRule -Name VLAN-Peer-Echo,VLAN-Peer-SSH -PolicyStore ActiveStore
 Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Enabled True -Action Allow
 ```
+
+These rules apply whether Windows takes the virtual LAN for a private or a public
+network. It normally takes it for public and blocks more. To change that, add
+`"network_category": "private"` to `node.json` and run `vlan service restart node` as
+administrator. It takes effect some seconds after the node connects. Every rule for
+private networks then applies to **all members** that reach this device, such as those
+for file sharing and for programs that you once allowed on private networks. Prefer
+single rules if not all members are your own devices. Windows may remember the category,
+so set `public` to go back instead of removing the field. This needs a version after
+0.13.1. Older versions do not start with the field. If it does not work, for example
+because of a group policy, the log of the node says so.
 
 Add only the rule you need.
 

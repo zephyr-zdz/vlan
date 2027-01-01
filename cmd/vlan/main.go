@@ -79,7 +79,10 @@ type nodeConfig struct {
 	MTU       *int `json:"mtu,omitempty"` // IPv4 packet size on the virtual network
 	// CaptureBroadcast sends general broadcasts to the virtual network.
 	CaptureBroadcast bool `json:"capture_broadcast,omitempty"`
-	NoHosts          bool `json:"no_hosts,omitempty"` // do not add names to the hosts file
+	// NetworkCategory is what Windows takes the virtual network for, private or public.
+	// Without it, the choice stays with Windows.
+	NetworkCategory string `json:"network_category,omitempty"`
+	NoHosts         bool   `json:"no_hosts,omitempty"` // do not add names to the hosts file
 	// NoDiscovery disables automatic announcements and local Bonjour display.
 	// Explicit offers and incoming peer status are independent of this switch.
 	NoDiscovery bool `json:"no_discovery,omitempty"`
@@ -123,6 +126,14 @@ func (c nodeConfig) check() error {
 	}
 	if len(c.Services) > 0 && c.NoInterface {
 		return errors.New("services: with no_interface nobody can reach them")
+	}
+	if c.NetworkCategory != "" {
+		if !slices.Contains(netif.Categories, c.NetworkCategory) {
+			return errors.New(`network_category: expected "private" or "public"`)
+		}
+		if c.NoInterface || c.Userspace {
+			return errors.New("network_category needs a network interface, so it does not go together with userspace or no_interface")
+		}
 	}
 	if !c.Userspace {
 		return nil
@@ -379,6 +390,7 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 	var local discovery.Local
 	var stack *userspace.Stack
 	var n *node.Node
+	configured := make(chan struct{}) // closed when the interface has its address
 	mtu := config.mtu()
 	switch {
 	case config.Userspace:
@@ -413,6 +425,7 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 			return err
 		}
 		data = tunnel.New(id, device, func(ip netip.Addr, network netip.Prefix) error {
+			defer close(configured) // the tunnel calls this once
 			return netif.Configure(netif.Config{
 				Name: name, IP: ip, Network: network, MTU: mtu, CaptureBroadcast: config.CaptureBroadcast,
 			})
@@ -511,6 +524,20 @@ func runNodeWithProtocols(ctx context.Context, path string, socketUser int, log 
 		if manageHosts {
 			parts = append(parts, func() error {
 				hosts.System().Run(ctx, n.Names, func(r hosts.Result) { mappings.Store(&r) }, log)
+				return nil
+			})
+		}
+		if config.NetworkCategory != "" {
+			parts = append(parts, func() error {
+				select {
+				case <-configured:
+					err := netif.SetCategory(ctx, name, config.NetworkCategory)
+					if err != nil && ctx.Err() == nil {
+						log.Warn("cannot set network_category", "category", config.NetworkCategory, "error", err)
+					}
+				case <-ctx.Done():
+				}
+				<-ctx.Done() // a wrong category must not stop the node
 				return nil
 			})
 		}
